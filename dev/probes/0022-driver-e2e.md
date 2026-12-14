@@ -176,3 +176,55 @@ The CLI failed closed before the run and did not fake a key or a decision.
 - The Go Orchestrator path is asserted only at the wiring/unit level (fake
   fetch); the live Go decide remains blocked on exporting `OPENCODE_API_KEY`.
 - CLI fail-closed behavior with the missing key was observed directly.
+
+## Addendum — task 0023: Go session header and User-Agent
+
+After the key was available, a real `harness run` reached the Go API but failed
+at triage with `provider request failed with status 400`. A direct probe of the
+Go endpoint showed the body:
+
+```json
+{"type":"error","error":{"type":"MissingSessionID","message":"Request is missing x-opencode-session and cannot be routed efficiently..."}}
+```
+
+Per the Go docs for coding-agent traffic, every request now carries:
+
+- `x-opencode-session: <sessionId>` when `GoChatClientOptions.sessionId` is
+  provided (sent on every request). `createDecideFn` passes `input.runId`, so
+  each run's conversation has one stable session id.
+- `user-agent: local-harness/0.1` on every request.
+
+All existing behavior (including API key redaction) is unchanged. Unit tests
+assert both headers and the run-id binding with fake fetch; no real network call
+is made in `bun test`.
+
+### Real re-probe via fish
+
+The Go API key lives in fish universal variables and was never printed. Probe
+script (`/tmp/opencode/probe-0023-go-headers.ts`): constructs
+`GoChatClient({apiKey: process.env.OPENCODE_API_KEY, model:
+"deepseek-v4.1-flash", sessionId: "probe-0023"})`, compiles the `triage` schema
+with `compileDecisionSchema`, and calls `complete` with a tiny message asking for
+a TriageDecision for `"create hello.txt containing hello"`.
+
+Command:
+
+```sh
+fish -c 'cd ~/dev/local_harness; set -x PATH $HOME/.bun/bin $PATH; bun /tmp/opencode/probe-0023-go-headers.ts'
+```
+
+Observed stdout (stderr empty), exit code `0`:
+
+```text
+STATUS=ok
+CONTENT={"mode":"solo","task_class":"feature","risk":"low","required_roles":["builder"],"profile":"current","ambiguity_target":"low","reasons":[],
+  "constraint_epoch":1}
+USAGE={"input":78,"output":234,"reasoning":169,"cachedRead":0}
+JSON_PARSE=ok
+SCHEMA_VALID=true
+```
+
+The 400 `MissingSessionID` no longer occurs: the endpoint returned parseable JSON
+content that validates against the compiled triage schema, with usage input 78,
+output 234, reasoning 169 and cached read 0. The live Go Orchestrator path is now
+unblocked with `OPENCODE_API_KEY` exported.

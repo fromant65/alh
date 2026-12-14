@@ -182,6 +182,7 @@ describe("createDecideFn", () => {
     const fake = fakeFetch();
     const decideFn = createDecideFn(
       wiringInput({
+        runId: "run-session-binding",
         apiKey: "sk-test-key",
         orchestratorModel: "opencode-go/deepseek-v4.1-flash",
         fetch: fake.fetchImpl,
@@ -205,9 +206,10 @@ describe("createDecideFn", () => {
     );
     const body = JSON.parse(String(call.init.body)) as Record<string, unknown>;
     expect(body["model"]).toBe("deepseek-v4.1-flash");
-    expect(new Headers(call.init.headers).get("authorization")).toBe(
-      "Bearer sk-test-key",
-    );
+    const headers = new Headers(call.init.headers);
+    expect(headers.get("authorization")).toBe("Bearer sk-test-key");
+    expect(headers.get("user-agent")).toBe("local-harness/0.1");
+    expect(headers.get("x-opencode-session")).toBe("run-session-binding");
 
     expect(result.decision).toEqual(TRIAGE_DECISION);
     expect(result.decisionRef).toMatch(/^artifact:\/\/sha256\/[a-f0-9]{64}$/);

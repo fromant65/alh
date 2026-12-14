@@ -10,6 +10,7 @@ type FetchLike = (
 export interface GoChatClientOptions {
   apiKey: string;
   model: string;
+  sessionId?: string;
   baseUrl?: string;
   fetch?: typeof fetch | FetchLike;
   timeoutMs?: number;
@@ -22,6 +23,7 @@ const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_TOKENS = 4096;
 const DEFAULT_TEMPERATURE = 0;
 const MAX_ERROR_BODY_CHARS = 1000;
+const USER_AGENT = "local-harness/0.1";
 
 export class ProviderError extends Error {
   readonly status?: number;
@@ -145,6 +147,7 @@ function extractUsage(payload: unknown): ChatUsage | undefined {
 export class GoChatClient implements ChatClient {
   readonly #apiKey: string;
   readonly #model: string;
+  readonly #sessionId: string | undefined;
   readonly #baseUrl: string;
   readonly #fetch: FetchLike;
   readonly #timeoutMs: number;
@@ -154,6 +157,7 @@ export class GoChatClient implements ChatClient {
   constructor(options: GoChatClientOptions) {
     this.#apiKey = options.apiKey;
     this.#model = options.model;
+    this.#sessionId = options.sessionId;
     this.#baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.#fetch =
       options.fetch ?? ((input, init) => globalThis.fetch(input, init));
@@ -178,15 +182,20 @@ export class GoChatClient implements ChatClient {
       temperature: this.#temperature,
       max_tokens: this.#maxTokens,
     };
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${this.#apiKey}`,
+      "content-type": "application/json",
+      "user-agent": USER_AGENT,
+    };
+    if (this.#sessionId !== undefined) {
+      headers["x-opencode-session"] = this.#sessionId;
+    }
 
     let response: Response;
     try {
       response = await this.#fetch(url, {
         method: "POST",
-        headers: {
-          authorization: `Bearer ${this.#apiKey}`,
-          "content-type": "application/json",
-        },
+        headers,
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(this.#timeoutMs),
       });

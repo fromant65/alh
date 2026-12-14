@@ -87,6 +87,7 @@ export function createDecideFn(input: WiringInput): DecideFn {
   const client = new GoChatClient({
     apiKey,
     model,
+    sessionId: input.runId,
     ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
   });
 

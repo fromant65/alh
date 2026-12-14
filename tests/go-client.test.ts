@@ -154,6 +154,8 @@ describe("GoChatClient request", () => {
     expect(header(call.init, "authorization")).toBe(`Bearer ${API_KEY}`);
     expect(header(call.init, "content-type")).toBe("application/json");
     expect(header(call.init, "content-type")).not.toContain("multipart");
+    expect(header(call.init, "user-agent")).toBe("local-harness/0.1");
+    expect(header(call.init, "x-opencode-session")).toBeNull();
 
     expect(requestBody(call)).toEqual({
       model: "deepseek-v4.1-flash",
@@ -165,6 +167,27 @@ describe("GoChatClient request", () => {
       temperature: 0,
       max_tokens: 4096,
     });
+  });
+
+  test("A1: sends x-opencode-session on every request when sessionId is provided", async () => {
+    const { fetchImpl, calls } = fakeFetch(async () =>
+      completionResponse("{}"),
+    );
+    const client = new GoChatClient({
+      apiKey: API_KEY,
+      model: "deepseek-v4.1-flash",
+      sessionId: "probe-0023",
+      fetch: fetchImpl,
+    });
+
+    await client.complete({ messages, schemaName: "triage", schema: {} });
+    await client.complete({ messages, schemaName: "plan", schema: {} });
+
+    expect(calls).toHaveLength(2);
+    for (const call of calls) {
+      expect(header(call.init, "x-opencode-session")).toBe("probe-0023");
+      expect(header(call.init, "user-agent")).toBe("local-harness/0.1");
+    }
   });
 
   test("A1: custom base URL, temperature and max_tokens are honored", async () => {

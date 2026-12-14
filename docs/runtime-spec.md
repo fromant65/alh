@@ -258,9 +258,9 @@ El runtime puede agregar claves para landing/profile **solo si el usuario lo apr
 - **TODO-14** — Definir roots y precedencia de config (core vs user vs env vs CLI), y si el repo target puede aportar config. `NEXT` no lo define; por seguridad, esto debe decidirse explícitamente.
 - **TODO-15** — Definir schemas de config y validator (Ajv/Python), y si YAML se parsea a JSON. `NEXT §4` dice que falta el validator.
 - **TODO-16** — Definir formato, ubicación y generación de `models.lock`; semántica exacta de `source` (`provider|override|default`).
-- **TODO-17** — Definir catálogo final de roles (entradas, `model_ref`, triggers, modos, `max_steps`) y mapping tier→model. `NEXT §2.2` da providers/modelos, no mapping final.
+- **TODO-17 — PARCIAL.** El catálogo (entradas, `model_ref`, triggers, modos, `max_steps`) está en `core/roles.yaml`; el mapping final tier→model sigue abierto. `NEXT §2.2` da providers/modelos, no mapping final.
 - **TODO-18** — Definir contenido de `policies/*.yaml`: risk, permissions, gate, landing, profiles, safety, clarify, steps. `NEXT` solo nombra compaction y “policies”.
-- **TODO-19** — Definir si `roles.yaml` incluye `max_steps` (budget real de OpenCode) y cómo se proyecta al agente.
+- **TODO-19 — PARCIAL.** `max_steps` ya existe por rol en `core/roles.yaml`; falta cómo se proyecta al agente OpenCode (campo `steps`).
 - **TODO-20** — Definir auth_ref/secrets en providers.yaml y el deny list de secretos.
 - **TODO-21** — Definir el mecanismo de enforcement de “core no importa OpenCode” (CI, dependency-cruiser, revisión).
 
@@ -286,7 +286,7 @@ roles:
     triggers: [TODO]
     modes: [TODO]
     max_instances: TODO      # first slice secuencial; parallel es fase 4
-    max_steps: TODO
+    max_steps: 60  # per role; see core/roles.yaml
 ```
 
 ---
@@ -569,7 +569,7 @@ Payload (`FSM §10.2`):
   "run_id": "...",
   "task_id": "...",
   "reason": "irreversible|security|ambiguity|repeated_failure|constraint_conflict|permission|safety",
-  "summary": "<=200 words",
+  "summary": "<=2000 characters",
   "evidence_refs": ["artifact://..."],
   "options": ["approve", "reject", "resume", "abort"],
   "risk": "low|medium|high|critical",
@@ -886,9 +886,9 @@ Milestone 1.5 va **al final de Fase 1 y antes de Fase 2**. `NEXT §7` fue correg
 | TODO-14 | Roots/precedencia de config | §3.4 |
 | TODO-15 | Schemas de config/validator | §3.4 |
 | TODO-16 | `models.lock` formato/ubicación/source | §3.4 |
-| TODO-17 | Catálogo final de roles y tier→model | §3.4 |
+| TODO-17 | Catálogo de roles: en roles.yaml; tier→model abierto | §3.4 |
 | TODO-18 | Contenido de policies | §3.4 |
-| TODO-19 | `max_steps` y proyección | §3.4 |
+| TODO-19 | `max_steps` en roles.yaml; proyección a OpenCode pendiente | §3.4 |
 | TODO-20 | Auth/secrets en providers | §3.4 |
 | TODO-21 | Enforcement de “core no OpenCode” | §3.4 |
 | TODO-22 | Interfaz exacta de adapter | §4.5 |

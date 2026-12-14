@@ -391,7 +391,7 @@ El driver valida schema y guards, calcula `to`, ejecuta la acción y escribe el 
   "run_id": "...",
   "task_id": "...",
   "reason": "irreversible|security|ambiguity|repeated_failure|constraint_conflict|permission|safety",
-  "summary": "<=200 words",
+  "summary": "<=2000 characters",
   "evidence_refs": ["artifact://..."],
   "options": ["approve", "reject", "resume", "abort"],
   "risk": "low|medium|high|critical",

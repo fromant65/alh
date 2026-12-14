@@ -2,6 +2,7 @@
 
 Version: 2026-12-12  
 Status: pre-implementation, adversarial review  
+Historical note: this dossier predates the decisions in `docs/OPEN-DECISIONS.md` and the current specs. Where they disagree, those win.
 Audience: independent design reviewers  
 Language: this document is in English; reviews may be written in Spanish.
 

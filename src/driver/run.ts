@@ -15,7 +15,7 @@ import { ConversationLog } from "../orchestrator/conversation";
 import { buildSeed } from "../orchestrator/seed";
 import { projectId, runDir as resolveRunDir } from "../store/paths";
 
-export type DecisionKind = "triage" | "plan";
+export type DecisionKind = "triage" | "plan" | "repair";
 
 export interface DecideRequest {
   kind: DecisionKind;

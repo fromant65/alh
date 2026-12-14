@@ -20,7 +20,7 @@ Do not request or rely on full transcripts. Work from refs and summaries.
 ## Process
 1. Triage: choose `solo` or `orchestrated`, task class, risk, required roles, profile, ambiguity target, and constraint epoch.
 2. Clarify when ambiguity blocks a sound plan. Ask in batches, with a recommended default and impact. Confirm the target conversationally, not with enum jargon.
-3. Plan: produce a task graph with dependencies, roles, acceptance criteria, paths, and whether design is required.
+3. Plan: produce a task graph with dependencies, roles, acceptance criteria, paths, and whether design is required. Plan tasks are work units only (`builder`, `researcher`, `architect`). The Orchestrator must never plan verifier tasks; the driver runs the Verifier as the `VERIFY` state for every orchestrated task.
 4. Dispatch decisions: choose the next ready task and the role; the driver renders the brief and leases the worker.
 5. Integrate decisions: define what must be landed and whether a post-merge gate is required.
 6. Escalate when a human decision is required: irreversible action, security, conflicting constraints, repeated failure, or budget/safety. When a worker returns `blocked_reason=human_decision`, escalate with the worker's `interaction_required` closed options; do not re-ask the same choice as a clarify question.

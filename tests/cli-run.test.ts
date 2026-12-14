@@ -61,4 +61,33 @@ describe("harness run", () => {
     expect(result.stderr).toContain("OPENCODE_API_KEY");
     expect(result.stdout).toBe("");
   });
+
+  test("--help mentions --mode", () => {
+    const result = runCli(["--help"], { cwd: root });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("--mode");
+    expect(result.stdout).toContain("feature");
+  });
+
+  test("--mode feature fails closed before the run when OPENCODE_API_KEY is missing", () => {
+    const repo = tempRepo();
+    const result = runCli(
+      ["run", "--goal", "Create hello.txt", "--mode", "feature"],
+      { cwd: repo, env: envWithoutApiKey() },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("OPENCODE_API_KEY");
+    expect(result.stdout).toBe("");
+  });
+
+  test("invalid --mode exits 1 with an error", () => {
+    const repo = tempRepo();
+    const result = runCli(
+      ["run", "--goal", "Create hello.txt", "--mode", "bogus"],
+      { cwd: repo, env: envWithoutApiKey() },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("--mode");
+    expect(result.stdout).toBe("");
+  });
 });

@@ -184,6 +184,43 @@ describe("buildOrchestratorCharter", () => {
     expect(source).toContain("buildOrchestratorCharter(HARNESS_CORE_DIR)");
     expect(source).not.toContain('"charters", "orchestrator.md"');
   });
+
+  test("D-22: plan tasks are work units only and the plan schema excludes verifier", () => {
+    const composed = buildOrchestratorCharter(coreDir);
+    const charter = readFileSync(
+      path.join(coreDir, "charters", "orchestrator.md"),
+      "utf8",
+    );
+    expect(charter).toContain("work units only");
+    expect(charter).toContain("must never plan verifier tasks");
+    expect(charter).toContain("builder");
+    expect(charter).toContain("researcher");
+    expect(charter).toContain("architect");
+    expect(composed).toContain(charter);
+
+    const decisions = JSON.parse(
+      readFileSync(path.join(coreDir, "schemas", "decisions.v1.json"), "utf8"),
+    ) as {
+      $defs: {
+        plan_decision: {
+          properties: {
+            tasks: {
+              items: {
+                properties: {
+                  role: { enum: string[] };
+                };
+              };
+            };
+          };
+        };
+      };
+    };
+    const roles =
+      decisions.$defs.plan_decision.properties.tasks.items.properties.role.enum;
+    expect(roles).toEqual(["builder", "researcher", "architect"]);
+    expect(roles).not.toContain("verifier");
+    expect(composed).toContain(JSON.stringify(decisions.$defs, null, 2));
+  });
 });
 
 describe("workerSteps", () => {

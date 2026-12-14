@@ -10,6 +10,7 @@ import {
   RUN_MODES,
   RUN_OUTCOMES,
   TRANSITION_ACTORS,
+  VERIFY_VERDICTS,
   type FsmState,
   type GateResult,
   type HandoffStatus,
@@ -18,6 +19,7 @@ import {
   type Role,
   type RunMode,
   type RunOutcome,
+  type VerifyVerdict,
 } from "./events";
 import { FSM_EVENTS } from "../fsm/types";
 import { replay } from "./replay";
@@ -118,6 +120,15 @@ export function parseEventLine(line: string, lineNo: number): LedgerEvent {
       fieldString(raw, "task_id", lineNo);
       fieldEnum(raw, "role", ROLES, lineNo);
       fieldInt(raw, "attempt", lineNo, 0);
+      break;
+    case "verify_dispatched":
+      fieldString(raw, "task_id", lineNo);
+      fieldInt(raw, "attempt", lineNo, 1);
+      break;
+    case "verify_verdict":
+      fieldString(raw, "task_id", lineNo);
+      fieldEnum(raw, "verdict", VERIFY_VERDICTS, lineNo);
+      fieldString(raw, "handoff_ref", lineNo);
       break;
     case "handoff_received":
       fieldString(raw, "task_id", lineNo);
@@ -224,4 +235,12 @@ export class RunLog {
   }
 }
 
-export type { FsmState, GateResult, HandoffStatus, Role, RunMode, RunOutcome };
+export type {
+  FsmState,
+  GateResult,
+  HandoffStatus,
+  Role,
+  RunMode,
+  RunOutcome,
+  VerifyVerdict,
+};

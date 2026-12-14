@@ -13,6 +13,7 @@ export type { DecisionKind };
 
 export type HandoffStatus = "done" | "blocked" | "failed";
 export type GateResult = "pass" | "fail";
+export type VerifyVerdict = "pass" | "fail" | "blocked";
 export type RunOutcome = "done" | "failed" | "aborted";
 export type TransitionActor = "driver" | "worker" | "verifier" | "orchestrator";
 
@@ -20,6 +21,7 @@ export const RUN_MODES: readonly RunMode[] = ["direct", "feature", "bugfix"];
 export const ROLES: readonly Role[] = ["builder", "verifier", "researcher", "architect"];
 export const HANDOFF_STATUSES: readonly HandoffStatus[] = ["done", "blocked", "failed"];
 export const GATE_RESULTS: readonly GateResult[] = ["pass", "fail"];
+export const VERIFY_VERDICTS: readonly VerifyVerdict[] = ["pass", "fail", "blocked"];
 export const RUN_OUTCOMES: readonly RunOutcome[] = ["done", "failed", "aborted"];
 export const TRANSITION_ACTORS: readonly TransitionActor[] = [
   "driver",
@@ -56,6 +58,13 @@ export type NewEvent =
       task_id?: string;
     }
   | { type: "task_dispatched"; task_id: string; role: Role; attempt: number }
+  | { type: "verify_dispatched"; task_id: string; attempt: number }
+  | {
+      type: "verify_verdict";
+      task_id: string;
+      verdict: VerifyVerdict;
+      handoff_ref: string;
+    }
   | { type: "handoff_received"; task_id: string; status: HandoffStatus }
   | {
       type: "gate_sealed";
@@ -79,6 +88,8 @@ export const LEDGER_EVENT_TYPES: readonly LedgerEventType[] = [
   "run_started",
   "state_entered",
   "task_dispatched",
+  "verify_dispatched",
+  "verify_verdict",
   "handoff_received",
   "gate_sealed",
   "run_finished",

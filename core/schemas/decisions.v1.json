@@ -48,7 +48,7 @@
             "properties": {
               "id": { "type": "string", "pattern": "^T-[A-Za-z0-9._-]+$" },
               "title": { "type": "string" },
-              "role": { "enum": ["builder", "verifier", "researcher", "architect"] },
+              "role": { "enum": ["builder", "researcher", "architect"] },
               "deps": {
                 "type": "array",
                 "items": { "type": "string" }

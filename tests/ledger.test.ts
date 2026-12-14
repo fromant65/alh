@@ -360,3 +360,131 @@ describe("ledger transition metadata (D-17)", () => {
     }
   });
 });
+
+describe("feature ledger events", () => {
+  test("A3: re-dispatch with a higher attempt updates attempt and status; non-higher attempt is rejected", () => {
+    const repo = tempRepo();
+    const log = startedLog(repo);
+    log.append({ type: "task_dispatched", task_id: "T-1", role: "builder", attempt: 1 });
+    log.append({ type: "handoff_received", task_id: "T-1", status: "done" });
+    log.append({
+      type: "gate_sealed",
+      task_id: "T-1",
+      command_id: "test.unit",
+      tree_hash: "abc123",
+      result: "fail",
+    });
+    log.append({ type: "task_dispatched", task_id: "T-1", role: "builder", attempt: 2 });
+
+    const state = replay("run-1", readEvents(log.file));
+    expect(state.tasks["T-1"]).toMatchObject({
+      task_id: "T-1",
+      role: "builder",
+      attempt: 2,
+      status: "dispatched",
+    });
+
+    const before = log.all().length;
+    expect(() =>
+      log.append({ type: "task_dispatched", task_id: "T-1", role: "builder", attempt: 2 }),
+    ).toThrow(LedgerInvariantError);
+    expect(() =>
+      log.append({ type: "task_dispatched", task_id: "T-1", role: "builder", attempt: 1 }),
+    ).toThrow(LedgerInvariantError);
+    expect(log.all().length).toBe(before);
+
+    log.append({ type: "task_dispatched", task_id: "T-1", role: "builder", attempt: 3 });
+    const updated = replay("run-1", readEvents(log.file));
+    expect(updated.tasks["T-1"]).toMatchObject({
+      task_id: "T-1",
+      role: "builder",
+      attempt: 3,
+      status: "dispatched",
+    });
+  });
+
+  test("A2: verify_dispatched and verify_verdict parse, replay, and reject unknown tasks", () => {
+    const repo = tempRepo();
+    const log = startedLog(repo);
+    log.append({ type: "task_dispatched", task_id: "T-1", role: "builder", attempt: 1 });
+    log.append({ type: "verify_dispatched", task_id: "T-1", attempt: 1 });
+    log.append({
+      type: "verify_verdict",
+      task_id: "T-1",
+      verdict: "pass",
+      handoff_ref: `artifact://sha256/${"a".repeat(64)}`,
+    });
+
+    expect(() => log.append({ type: "verify_dispatched", task_id: "T-9", attempt: 1 })).toThrow(
+      LedgerInvariantError,
+    );
+    expect(() =>
+      log.append({
+        type: "verify_verdict",
+        task_id: "T-9",
+        verdict: "fail",
+        handoff_ref: `artifact://sha256/${"b".repeat(64)}`,
+      }),
+    ).toThrow(LedgerInvariantError);
+
+    const reopened = RunLog.open(storeRoot(repo), "run-1");
+    const state = replay("run-1", reopened.all());
+    expect(state.tasks["T-1"]).toMatchObject({
+      task_id: "T-1",
+      role: "builder",
+      attempt: 1,
+      status: "dispatched",
+    });
+    expect(state.last_seq).toBe(3);
+  });
+
+  test("A2: parseEventLine strictly validates verify event fields", () => {
+    const baseDispatched = {
+      v: 1,
+      seq: 1,
+      ts: "2026-01-01T00:00:00.000Z",
+      run_id: "run-1",
+      type: "verify_dispatched",
+      task_id: "T-1",
+      attempt: 1,
+    };
+    expect(parseEventLine(JSON.stringify(baseDispatched), 2)).toMatchObject(baseDispatched);
+    const badDispatched: Array<Record<string, unknown>> = [
+      { ...baseDispatched, task_id: "" },
+      { ...baseDispatched, task_id: 42 },
+      { ...baseDispatched, task_id: null },
+      { ...baseDispatched, attempt: 0 },
+      { ...baseDispatched, attempt: -1 },
+      { ...baseDispatched, attempt: 1.5 },
+      { ...baseDispatched, attempt: "1" },
+    ];
+    for (const bad of badDispatched) {
+      expect(() => parseEventLine(JSON.stringify(bad), 2)).toThrow(LedgerCorruptError);
+    }
+
+    const baseVerdict = {
+      v: 1,
+      seq: 1,
+      ts: "2026-01-01T00:00:00.000Z",
+      run_id: "run-1",
+      type: "verify_verdict",
+      task_id: "T-1",
+      verdict: "fail",
+      handoff_ref: `artifact://sha256/${"c".repeat(64)}`,
+    };
+    expect(parseEventLine(JSON.stringify(baseVerdict), 2)).toMatchObject(baseVerdict);
+    const badVerdict: Array<Record<string, unknown>> = [
+      { ...baseVerdict, task_id: "" },
+      { ...baseVerdict, task_id: 42 },
+      { ...baseVerdict, verdict: "bogus" },
+      { ...baseVerdict, verdict: 42 },
+      { ...baseVerdict, verdict: null },
+      { ...baseVerdict, handoff_ref: "" },
+      { ...baseVerdict, handoff_ref: 42 },
+      { ...baseVerdict, handoff_ref: null },
+    ];
+    for (const bad of badVerdict) {
+      expect(() => parseEventLine(JSON.stringify(bad), 2)).toThrow(LedgerCorruptError);
+    }
+  });
+});

@@ -127,9 +127,18 @@ export function replay(runId: string, events: readonly LedgerEvent[]): RunState 
         }
         break;
 
-      case "task_dispatched":
-        if (state.tasks[event.task_id] !== undefined) {
-          throw new LedgerInvariantError(event.seq, `task ${event.task_id} dispatched twice`);
+      case "task_dispatched": {
+        const existing = state.tasks[event.task_id];
+        if (existing !== undefined) {
+          if (event.attempt <= existing.attempt) {
+            throw new LedgerInvariantError(
+              event.seq,
+              `task ${event.task_id} dispatched twice without a higher attempt (got ${event.attempt}, current ${existing.attempt})`,
+            );
+          }
+          existing.attempt = event.attempt;
+          existing.status = "dispatched";
+          break;
         }
         state.tasks[event.task_id] = {
           task_id: event.task_id,
@@ -137,6 +146,25 @@ export function replay(runId: string, events: readonly LedgerEvent[]): RunState 
           attempt: event.attempt,
           status: "dispatched",
         };
+        break;
+      }
+
+      case "verify_dispatched":
+        if (state.tasks[event.task_id] === undefined) {
+          throw new LedgerInvariantError(
+            event.seq,
+            `verify dispatch for unknown task ${event.task_id}`,
+          );
+        }
+        break;
+
+      case "verify_verdict":
+        if (state.tasks[event.task_id] === undefined) {
+          throw new LedgerInvariantError(
+            event.seq,
+            `verify verdict for unknown task ${event.task_id}`,
+          );
+        }
         break;
 
       case "handoff_received": {

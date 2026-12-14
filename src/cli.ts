@@ -10,7 +10,8 @@ import {
   DEFAULT_WORKER_MODEL,
   type WiringInput,
 } from "./driver/wiring";
-import { runDirect } from "./driver/run";
+import { runFeature } from "./driver/feature";
+import { runDirect, type DirectRunInput } from "./driver/run";
 import { readEvents } from "./ledger/log";
 import { replay } from "./ledger/replay";
 import { runLogPath, runsDir, storeRoot } from "./store/paths";
@@ -21,7 +22,7 @@ const HARNESS_CORE_DIR = path.join(HARNESS_ROOT, "core");
 const USAGE = `usage: harness <command> [options]
 
 commands:
-  run --goal <text>       start a Direct run (requires OPENCODE_API_KEY)
+  run --goal <text>       start a run (requires OPENCODE_API_KEY)
   runs                    list runs in the store
   status --run <id>       print replayed run state as JSON
   log --run <id>          print the raw event log
@@ -29,6 +30,7 @@ commands:
 run options:
   --cwd <dir>             project root (default: cwd)
   --goal <text>           run goal (required)
+  --mode <direct|feature> run mode (default: direct)
   --spec-file <path>      verbatim request text from a file (default: goal)
   --run <id>              run id (default: run-<timestamp>)
   --model <provider/model>             worker model (default: ${DEFAULT_WORKER_MODEL})
@@ -119,6 +121,10 @@ async function runCommand(args: readonly string[], cwd: string): Promise<number>
   ] as const);
   const gateCommand = readFlag(args, "--gate-command") ?? "bun test";
   const constraints = readFlags(args, "--constraint");
+  const mode = choice("--mode", readFlag(args, "--mode") ?? "direct", [
+    "direct",
+    "feature",
+  ] as const);
 
   const charter = buildOrchestratorCharter(HARNESS_CORE_DIR);
   const worktreeRoot = resolveWorktreeRoot();
@@ -136,7 +142,7 @@ async function runCommand(args: readonly string[], cwd: string): Promise<number>
   const decide = createDecideFn(wiringInput);
   const runRole = createRunRoleFn(wiringInput);
 
-  const result = await runDirect({
+  const runInput: DirectRunInput = {
     projectRoot: cwd,
     storeRoot: store,
     worktreeRoot,
@@ -155,7 +161,10 @@ async function runCommand(args: readonly string[], cwd: string): Promise<number>
     decide,
     runRole,
     coreDir: HARNESS_CORE_DIR,
-  });
+  };
+
+  const result =
+    mode === "feature" ? await runFeature(runInput) : await runDirect(runInput);
 
   console.log(JSON.stringify(result, null, 2));
   return result.outcome === "done" ? 0 : 1;

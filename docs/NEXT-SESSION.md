@@ -165,8 +165,9 @@ Tres artefactos separados:
 5. ✅ **Slice 0.2**: gate completo (tree hash, pin en `refs/harness/gates/<tree>`, seal, cache key, before/after, maxBuffer 256 MiB) y loop dogfoodeado con `dev-0001`/`dev-0002`; 33 tests, typecheck limpio.
 5b. ✅ **Paquete A del reporte** (`dev-0004`–`dev-0006`): contrato con `spec_ref`/`known_base_failures`/`interaction_required`; protocolo repair/verify R1–R6; turn economy, `tool-output.yaml` y `max_steps`.
 5c. ✅ **Driver design D-16..D-21** (`docs/driver-design.md`): artifact store, event schema, tabla FSM, conversación del Orchestrator, adapter y brief producer.
-6. Pendiente: `docs/tui-spec.md`, config OpenCode V2, Docker evaluator.
-7. Próximo: **slice 0.3** — artifact store (`src/artifacts/store.ts` + tests).
+5d. ✅ **Driver 0.3–0.4b2**: artifact store content-addressed; motor FSM con tabla de **88 filas** del path Direct; **230 tests**. 0.4c (Reproduce/Feature) diferido.
+6. Pendiente: 0.5 conversación del Orchestrator, 0.6 adapter + brief renderer, 0.7 baseline gate, 0.8 driver loop; `docs/tui-spec.md`, config OpenCode V2, Docker evaluator.
+7. Próximo: **slice 0.5** — seed + `conversation.jsonl` + `decide` con provider fake.
 
 Fase 0 restante: driver/FSM sobre el ledger y artifact store. Schemas, charters, roles/models/policies, ledger y gate ya existen.
 

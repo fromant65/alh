@@ -131,6 +131,7 @@ Tres artefactos separados:
 - `docs/fsm-spec.md` — FSM v0.1 cerrada.
 - `docs/runtime-spec.md` — arquitectura del runtime, CLI/API, adapter, controllers.
 - `docs/benchmark-protocol.md` — protocolo experimental, baselines, evaluator, decision rule.
+- `docs/research/harness-comparison.md` — comparación con harnesses/papers y propuestas (P-01..P-12).
 - `docs/OPEN-DECISIONS.md` — **P0/P1/P2 antes de codear**.
 - `core/README.md` — reglas de contratos.
 - `core/schemas/` — common, task-brief v1.1, handoff v1.1, decisions v1; `validate.py`.
@@ -161,6 +162,7 @@ Tres artefactos separados:
 3. ✅ `git init` + commit inicial `79e2b90` (55 archivos).
 4. ✅ **Slice 0.1**: store en `<git-common-dir>/harness/`, ledger JSONL append-only por run, replay determinístico, CLI `harness runs|status|log`; 11 tests.
 5. ✅ **Slice 0.2**: gate completo (tree hash, pin en `refs/harness/gates/<tree>`, seal, cache key, before/after, maxBuffer 256 MiB) y loop dogfoodeado con `dev-0001`/`dev-0002`; 33 tests, typecheck limpio.
+5b. ✅ **Paquete A del reporte** (`dev-0004`–`dev-0006`): contrato con `spec_ref`/`known_base_failures`/`interaction_required`; protocolo repair/verify R1–R6; turn economy, `tool-output.yaml` y `max_steps`.
 6. Pendiente: artifact store, driver/FSM, `docs/tui-spec.md`, config OpenCode V2, Docker evaluator.
 7. Próximo: artifact store + driver skeleton.
 

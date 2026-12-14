@@ -6,6 +6,8 @@ Labels: **[fact]** verified in a file, code, doc, or paper; **[inference]** reas
 
 Our design (shorthand): deterministic harness-owned FSM + append-only JSONL ledger + sealed gate (`tree_hash`, `test_files_hash`, `log_sha256`, `command_id`, `env_hash`), persistent Orchestrator conversation seeded deterministically (≤48 KB) then append-only events, clean-context Builder/Verifier/Researcher workers, harness-owned integration branch, explicit `publish`, TDD, benchmark `H` vs `B1` (mechanism) and `H` vs `B2` (product).
 
+**Status 2026-12-14:** P-11 fixed (40/64-hex tree ids). Adopted: P-04 contract half (`spec_ref`, verbatim fields), P-06 (R1–R6 repair/verify protocol), P-02 (turn economy, tool-output caps, `max_steps`), P-09 contract/routing (`review_focus`, `known_failures`, `interaction_required`, `human_decision`). Deferred until the first benchmark: P-01 (milestone 1.5), P-05, P-07, P-10, P-12.
+
 ---
 
 ## 1. Executive summary

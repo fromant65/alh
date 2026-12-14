@@ -44,23 +44,27 @@ core/
   - `log_sha256` (raw output)
   - `command`, `exit_code`, `started_at`, `ended_at`
 - The worker references sealed artifacts; it does not author the log.
-- `summary` is at most 200 words. No chain-of-thought, no secrets, no raw logs.
+- `summary` is at most 2000 characters. No chain-of-thought, no secrets, no raw logs.
 
 ## Task brief v1.1
 
-Common fields: `brief_version`, `task_id`, `run_id`, `role`, `phase`, `goal`, `context`, `scope`, `non_goals`, `constraints`, `worktree`, `base_commit`, `permission_profile`, `model_resolution`, `expected_output`.
+Common fields: `brief_version`, `task_id`, `run_id`, `role`, `phase`, `goal`, `context`, `scope`, `non_goals`, `constraints`, `worktree`, `base_commit`, `permission_profile`, `model_resolution`, `expected_output`. Builder and Verifier briefs also require `spec_ref` and `known_base_failures`; they are optional for other roles.
 
 Role-specific fields are enforced by `allOf/if-then`:
 
-- Builder: acceptance criteria, allowed paths, temp dir, commands, risk, profile, constraint epoch, attempt.
-- Verifier: acceptance criteria, commands, risk, constraint epoch, changed files, diff ref, baseline test ref, builder assumptions/risks.
+- Builder: acceptance criteria, allowed paths, temp dir, commands, risk, profile, constraint epoch, attempt, spec ref, known base failures.
+- Verifier: acceptance criteria, commands, risk, constraint epoch, changed files, diff ref, baseline test ref, builder assumptions/risks, gate ref, gate command id, spec ref, known base failures.
 - Researcher/Architect: goal, context, scope, constraints.
+
+`context` stays a bounded summary. `spec_ref` is the artifact URI of the verbatim spec or request document. `acceptance_criteria[].text` and `constraints[]` are copied verbatim from that spec or user request; never paraphrase them. `known_base_failures` lists exact commands/tests already failing on the base commit; an empty array is valid.
 
 `constraint_epoch` increments on every accepted constraint/acceptance change. Work with an old epoch is stale and cannot pass.
 
 ## Handoff v1.1
 
 Common fields: `handoff_version`, `task_id`, `run_id`, `role`, `status`, `summary`, `artifacts`, `assumptions`, `open_questions`, `risks`, `next`, `constraint_epoch`, `model_resolution`, `permission_profile`, `attempt`.
+
+Optional coordination fields: `review_focus` lists paths or behaviors the Verifier should scrutinize; `known_failures` lists failures observed but not caused by the change (`{ command, reason, evidence_ref? }`).
 
 Role-specific fields:
 
@@ -69,7 +73,9 @@ Role-specific fields:
 - Researcher: `research`.
 - Architect: `design`.
 
-`status=blocked|failed` requires `blocked_reason`.
+`status=blocked|failed` requires `blocked_reason`. `blocked_reason=human_decision` requires `interaction_required` with at least one closed option (`{ id, label }`); when `interaction_required` is present, `status` must be `blocked` and `blocked_reason` must be `human_decision`.
+
+`finding.severity=critical|blocker` blocks integration; `major`, `minor` and `nit` are advisory. Builder `acceptance.status` maps to Verifier `criteria.status`: `met` ↔ `pass`, `not_met` ↔ `fail`, `untested` ↔ `untested`.
 
 ## Decision contracts
 

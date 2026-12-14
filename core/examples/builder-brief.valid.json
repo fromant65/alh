@@ -6,6 +6,7 @@
   "phase": "implement",
   "goal": "Make POST /invoices idempotent for clients that retry with an Idempotency-Key header.",
   "context": "The billing API creates one invoice per successful POST /invoices call. Clients retry on timeouts, which produces duplicate invoices. The endpoint currently accepts an Idempotency-Key header but ignores it. This task implements request deduplication for that endpoint only and adds focused tests; it does not change the response schema for requests without the header.",
+  "spec_ref": "artifact://run-2026-12-13-7f3a/T-001/spec.md",
   "scope": [
     "src/billing/api/invoices.py",
     "src/billing/idempotency.py",
@@ -78,6 +79,7 @@
       "timeout_s": 120
     }
   ],
+  "known_base_failures": [],
   "risk": "medium",
   "profile": "p4-256k",
   "requires": {

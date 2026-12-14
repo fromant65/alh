@@ -247,8 +247,8 @@ El runtime puede agregar claves para landing/profile **solo si el usuario lo apr
 ### 3.3 Contratos que el runtime debe respetar [D]
 
 - `core/schemas/common.v1.json`: `artifact_ref`, `command`, `test_result`, `acceptance`, `finding`, `model_resolution`, `permission_profile`.
-- `task-brief.v1.1.json`: campos comunes + rol-específicos por `allOf/if-then`; Builder requiere acceptance/allowed_paths/temp_dir/commands/risk/profile/constraint_epoch/attempt; Verifier requiere acceptance/commands/risk/constraint_epoch/changed_files/diff_ref/baseline_test_ref/builder_assumptions/builder_risks.
-- `handoff.v1.1.json`: común + Builder `changes/tests/acceptance/tdd`; Verifier `verdict/criteria/findings/gates/residual_risk/recommendation`; `status=blocked|failed` requiere `blocked_reason`; `summary` max 2000 chars (core README pide ≤200 palabras).
+- `task-brief.v1.1.json`: campos comunes + rol-específicos por `allOf/if-then`; Builder requiere acceptance/allowed_paths/temp_dir/commands/risk/profile/constraint_epoch/attempt/spec_ref/known_base_failures; Verifier requiere acceptance/commands/risk/constraint_epoch/changed_files/diff_ref/baseline_test_ref/builder_assumptions/builder_risks/gate_ref/gate_command_id/spec_ref/known_base_failures; acceptance text y constraints son verbatim del spec.
+- `handoff.v1.1.json`: común + Builder `changes/tests/acceptance/tdd`; Verifier `verdict/criteria/findings/gates/residual_risk/recommendation`; `status=blocked|failed` requiere `blocked_reason`; `blocked_reason=human_decision` requiere `interaction_required` (al menos una opción) y fuerza `status=blocked`; `review_focus`/`known_failures` opcionales; `finding.severity=critical|blocker` bloquea integración; `summary` max 2000 chars.
 - `decisions.v1.json`: `TriageDecision`, `PlanDecision`, `RepairDecision`, `ProfileDecision`, `ClarifyDecision`, `IntegrateDecision`.
 - `confidence` no existe; `next` es advisory; `constraint_epoch` en brief/handoff; evidencia stale no puede pasar (`NEXT §2.7`).
 - Charters no contienen tier/trigger/métricas (`core/README.md`).

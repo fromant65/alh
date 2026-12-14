@@ -20,6 +20,7 @@ digests of files in this repository. No secrets are included.
 | `architect-handoff.valid.json` | `handoff.v1.1.json` | pass |
 | `invalid/missing-required.json` | `task-brief.v1.1.json` | fail: missing `worktree` |
 | `invalid/blocked-without-reason.json` | `handoff.v1.1.json` | fail: blocked without `blocked_reason` |
+| `invalid/human-decision-without-interaction.json` | `handoff.v1.1.json` | fail: `human_decision` without `interaction_required` |
 | `invalid/stale-epoch.json` | `handoff.v1.1.json` | fail: negative `constraint_epoch` |
 | `invalid/bad-tree-hash.json` | `handoff.v1.1.json` | fail: 39-hex `tree_hash` |
 
@@ -30,6 +31,12 @@ provenance reuses the builder's tree and test-file hashes.
 `builder-handoff.sha1.valid.json` mirrors the builder handoff with one
 consistent 40-hex git tree id in `changes`, `tests`, and gate provenance, while
 the other valid handoffs use 64-hex tree ids.
+
+Both briefs carry a placeholder `spec_ref` for the same verbatim spec document.
+Their `known_base_failures` arrays are empty because the base suite passes, and
+the builder handoff's `known_failures` is empty for the same reason. The builder
+handoff's `review_focus` lists the paths and behaviors the Verifier should
+scrutinize.
 
 `invalid/stale-epoch.json` uses `constraint_epoch: -1` as a clearly invalid
 epoch. The schemas only constrain the epoch to an integer `>= 0`; a
@@ -55,8 +62,8 @@ same results as a machine-readable object.
 was not installed for this work. The validator therefore uses its built-in
 subset validator, covering the keywords present in these schemas (`type`,
 `required`, `properties`, `additionalProperties`, `enum`, `const`, `pattern`,
-lengths, `minimum`, `items`, `allOf`, `if`/`then`, and relative `$ref`). It
-does not enforce `format` (matching `jsonschema`'s default annotation
+lengths, `minimum`, `minItems`, `items`, `allOf`, `if`/`then`, and relative
+`$ref`). It does not enforce `format` (matching `jsonschema`'s default annotation
 behavior) and is not a general Draft 2020-12 implementation. Full schema
 validation requires `jsonschema`; when it is importable, the validator uses it
 and a local `referencing` registry instead of the fallback.
@@ -64,14 +71,15 @@ and a local `referencing` registry instead of the fallback.
 Current result (2026-12-14):
 
 ```text
-Summary: 7 valid, 4 invalid, 0 unexpected, 11 total
+Summary: 7 valid, 5 invalid, 0 unexpected, 12 total
 ```
 
-The four invalid files fail for their intended reasons:
+The five invalid files fail for their intended reasons:
 
 ```text
 invalid/missing-required.json: $: 'worktree' is a required property
 invalid/blocked-without-reason.json: $: 'blocked_reason' is a required property
+invalid/human-decision-without-interaction.json: $: 'interaction_required' is a required property
 invalid/stale-epoch.json: $.constraint_epoch: -1 is less than the minimum of 0
 invalid/bad-tree-hash.json: $.changes.tree_hash: '9c4d3a7e5b1f0c2d8e6a4b3f7c9d1e0a2b5c8d7' does not match '^(?:[a-f0-9]{40}|[a-f0-9]{64})$'
 ```

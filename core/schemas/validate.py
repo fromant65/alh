@@ -43,6 +43,12 @@ EXAMPLES = [
         ("blocked_reason",),
     ),
     (
+        "invalid/human-decision-without-interaction.json",
+        "handoff.v1.1.json",
+        "fail",
+        ("interaction_required",),
+    ),
+    (
         "invalid/stale-epoch.json",
         "handoff.v1.1.json",
         "fail",
@@ -268,6 +274,14 @@ class SubsetValidator:
                             pointer,
                             f"{instance!r} is too long "
                             f"(maximum length is {value})",
+                        )
+                    )
+            elif keyword == "minItems":
+                if isinstance(instance, list) and len(instance) < value:
+                    errors.append(
+                        (
+                            pointer,
+                            f"{instance!r} has fewer than {value} items",
                         )
                     )
             elif keyword == "minimum":

@@ -53,9 +53,28 @@
       "type": "array",
       "items": { "$ref": "common.v1.json#/$defs/test_result" }
     },
+    "known_failures": {
+      "type": "array",
+      "description": "Failures observed but not caused by this change, such as pre-existing base failures.",
+      "items": {
+        "type": "object",
+        "required": ["command", "reason"],
+        "properties": {
+          "command": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string", "minLength": 1 },
+          "evidence_ref": { "type": "string", "minLength": 1 }
+        },
+        "additionalProperties": false
+      }
+    },
     "acceptance": {
       "type": "array",
       "items": { "$ref": "common.v1.json#/$defs/acceptance" }
+    },
+    "review_focus": {
+      "type": "array",
+      "description": "Paths or behaviors the Verifier should scrutinize.",
+      "items": { "type": "string" }
     },
     "assumptions": {
       "type": "array",
@@ -90,8 +109,32 @@
         "dependency",
         "scope",
         "test_integrity",
+        "human_decision",
         "other"
       ]
+    },
+    "interaction_required": {
+      "type": "object",
+      "description": "A closed-option question for a human. Required when blocked_reason=human_decision; when present, status must be blocked and blocked_reason must be human_decision.",
+      "required": ["question", "options"],
+      "properties": {
+        "question": { "type": "string", "minLength": 1 },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["id", "label"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "label": { "type": "string", "minLength": 1 }
+            },
+            "additionalProperties": false
+          }
+        },
+        "recommended_id": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": false
     },
     "tdd": {
       "type": "object",
@@ -120,7 +163,10 @@
         "required": ["criterion_id", "status"],
         "properties": {
           "criterion_id": { "type": "string" },
-          "status": { "enum": ["pass", "fail", "untested"] },
+          "status": {
+            "enum": ["pass", "fail", "untested"],
+            "description": "Verifier status. `pass` maps to builder `acceptance.status: met`; `fail` maps to `not_met`; `untested` maps to `untested`."
+          },
           "evidence_ref": { "type": "string" }
         },
         "additionalProperties": false
@@ -276,6 +322,27 @@
       },
       "then": {
         "required": ["blocked_reason"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "blocked_reason": { "const": "human_decision" } },
+        "required": ["blocked_reason"]
+      },
+      "then": {
+        "required": ["interaction_required"]
+      }
+    },
+    {
+      "if": {
+        "required": ["interaction_required"]
+      },
+      "then": {
+        "required": ["status", "blocked_reason"],
+        "properties": {
+          "status": { "const": "blocked" },
+          "blocked_reason": { "const": "human_decision" }
+        }
       }
     },
     {

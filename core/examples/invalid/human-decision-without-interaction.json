@@ -1,0 +1,57 @@
+{
+  "handoff_version": "1.1",
+  "task_id": "T-001",
+  "run_id": "run-2026-12-13-7f3a",
+  "role": "builder",
+  "status": "blocked",
+  "blocked_reason": "human_decision",
+  "summary": "Implementation stopped because the requested behavior conflicts with the published response schema: keeping the current schema means one acceptance criterion cannot be met. A human decision is required on which contract to keep. No files were changed.",
+  "artifacts": [],
+  "changes": {
+    "files": [],
+    "diff_ref": "artifact://run-2026-12-13-7f3a/T-001/empty.diff",
+    "lines_added": 0,
+    "lines_removed": 0,
+    "tree_hash": "a3f9c1e2b7d84f0c6a5e9d2b1c7f8a4e6d3b9c21",
+    "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "tests": [],
+  "acceptance": [
+    {
+      "criterion_id": "AC-1",
+      "status": "untested"
+    }
+  ],
+  "assumptions": [],
+  "open_questions": [
+    "Should the public response schema change, or should the acceptance criterion be relaxed?"
+  ],
+  "risks": [
+    "Proceeding without a decision would either break clients or miss the acceptance criterion."
+  ],
+  "next": "escalate",
+  "constraint_epoch": 4,
+  "model_resolution": {
+    "role": "builder",
+    "tier": "exec",
+    "provider": "strata",
+    "model": "strata/qwen3-coder-30b",
+    "variant": "tools",
+    "source": "default"
+  },
+  "permission_profile": {
+    "read": "repo",
+    "write": "worktree",
+    "shell": "allowlist",
+    "network": "none",
+    "secrets": "deny",
+    "external_dirs": [
+      "/tmp/harness-run-7f3a/T-001"
+    ]
+  },
+  "attempt": 0,
+  "tdd": {
+    "status": "skipped",
+    "reason": "Blocked before implementation; no tests were written."
+  }
+}

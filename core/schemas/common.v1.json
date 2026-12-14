@@ -64,7 +64,10 @@
       "required": ["criterion_id", "status"],
       "properties": {
         "criterion_id": { "type": "string" },
-        "status": { "enum": ["met", "not_met", "untested"] },
+        "status": {
+          "enum": ["met", "not_met", "untested"],
+          "description": "Builder status. `met` maps to verifier `criteria.status: pass`; `not_met` maps to `fail`; `untested` maps to `untested`."
+        },
         "evidence_ref": { "type": "string" }
       },
       "additionalProperties": false
@@ -73,7 +76,10 @@
       "type": "object",
       "required": ["severity", "issue"],
       "properties": {
-        "severity": { "enum": ["blocker", "major", "minor", "nit"] },
+        "severity": {
+          "enum": ["critical", "blocker", "major", "minor", "nit"],
+          "description": "`critical` and `blocker` block integration; `major`, `minor` and `nit` are advisory."
+        },
         "file": { "type": "string" },
         "line": { "type": "integer", "minimum": 0 },
         "issue": { "type": "string" },

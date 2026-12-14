@@ -64,6 +64,7 @@
       "ended_at": "2026-12-13T20:23:52Z"
     }
   ],
+  "known_failures": [],
   "acceptance": [
     {
       "criterion_id": "AC-1",
@@ -80,6 +81,11 @@
       "status": "met",
       "evidence_ref": "artifact://run-2026-12-13-7f3a/T-001/test-green.log"
     }
+  ],
+  "review_focus": [
+    "src/billing/idempotency.py: replay-window behavior and key comparison",
+    "tests/test_invoice_idempotency.py: confirm the new tests fail without the implementation",
+    "tests/test_invoices_api.py: requests without an Idempotency-Key keep the current response shape"
   ],
   "assumptions": [
     "Clients send a stable Idempotency-Key value for the lifetime of a retry sequence.",

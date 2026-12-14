@@ -33,6 +33,11 @@
     },
     "goal": { "type": "string", "minLength": 1, "maxLength": 1000 },
     "context": { "type": "string", "maxLength": 4000 },
+    "spec_ref": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Artifact URI of the verbatim spec or request document. Required in builder and verifier briefs; `context` stays a bounded summary."
+    },
     "scope": {
       "type": "array",
       "items": { "type": "string", "minLength": 1 }
@@ -48,7 +53,11 @@
         "required": ["id", "text", "verification_method"],
         "properties": {
           "id": { "type": "string" },
-          "text": { "type": "string", "minLength": 1 },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Verbatim from the spec or user request; never paraphrased."
+          },
           "verification_method": {
             "enum": ["test", "command", "inspection", "manual"]
           }
@@ -58,7 +67,10 @@
     },
     "constraints": {
       "type": "array",
-      "items": { "type": "string" }
+      "items": {
+        "type": "string",
+        "description": "Verbatim from the spec or user request; never paraphrased."
+      }
     },
     "decisions": {
       "type": "array",
@@ -87,6 +99,19 @@
     "commands": {
       "type": "array",
       "items": { "$ref": "common.v1.json#/$defs/command" }
+    },
+    "known_base_failures": {
+      "type": "array",
+      "description": "Exact commands/tests already failing on the base commit. Required in builder and verifier briefs; an empty array is allowed.",
+      "items": {
+        "type": "object",
+        "required": ["command"],
+        "properties": {
+          "command": { "type": "string", "minLength": 1 },
+          "note": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
     },
     "risk": {
       "enum": ["low", "medium", "high", "critical"]
@@ -183,7 +208,9 @@
           "risk",
           "profile",
           "constraint_epoch",
-          "attempt"
+          "attempt",
+          "spec_ref",
+          "known_base_failures"
         ]
       }
     },
@@ -204,7 +231,9 @@
           "builder_assumptions",
           "builder_risks",
           "gate_ref",
-          "gate_command_id"
+          "gate_command_id",
+          "spec_ref",
+          "known_base_failures"
         ]
       }
     },

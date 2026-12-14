@@ -6,6 +6,7 @@
   "phase": "verify",
   "goal": "Independently verify that T-001 satisfies its acceptance criteria without weakening tests or overstepping allowed paths.",
   "context": "Builder T-001 reports done with a four-file diff, red and green test evidence, and no gate run. The harness sealed the builder artifacts and ran the full suite at the base commit and at the final tree. Verify the production diff, test quality, acceptance mapping, and gate provenance from the sealed artifacts. Do not rely on the builder summary as evidence.",
+  "spec_ref": "artifact://run-2026-12-13-7f3a/T-001/spec.md",
   "scope": [
     "Production changes in src/billing/api/invoices.py and src/billing/idempotency.py",
     "Test changes in tests/test_invoice_idempotency.py and tests/test_invoices_api.py",
@@ -97,6 +98,7 @@
       "timeout_s": 120
     }
   ],
+  "known_base_failures": [],
   "risk": "medium",
   "constraint_epoch": 4,
   "changed_files": [

@@ -90,4 +90,24 @@ describe("harness run", () => {
     expect(result.stderr).toContain("--mode");
     expect(result.stdout).toBe("");
   });
+
+  test("--help mentions direct, feature, and bugfix modes", () => {
+    const result = runCli(["--help"], { cwd: root });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("--mode <direct|feature|bugfix>");
+    expect(result.stdout).toContain("direct");
+    expect(result.stdout).toContain("feature");
+    expect(result.stdout).toContain("bugfix");
+  });
+
+  test("--mode bugfix fails closed before the run when OPENCODE_API_KEY is missing", () => {
+    const repo = tempRepo();
+    const result = runCli(
+      ["run", "--goal", "Fix the bug", "--mode", "bugfix"],
+      { cwd: repo, env: envWithoutApiKey() },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("OPENCODE_API_KEY");
+    expect(result.stdout).toBe("");
+  });
 });

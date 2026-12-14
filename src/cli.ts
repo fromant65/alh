@@ -10,7 +10,7 @@ import {
   DEFAULT_WORKER_MODEL,
   type WiringInput,
 } from "./driver/wiring";
-import { runFeature } from "./driver/feature";
+import { runBugfix, runFeature } from "./driver/feature";
 import { runDirect, type DirectRunInput } from "./driver/run";
 import { readEvents } from "./ledger/log";
 import { replay } from "./ledger/replay";
@@ -30,7 +30,7 @@ commands:
 run options:
   --cwd <dir>             project root (default: cwd)
   --goal <text>           run goal (required)
-  --mode <direct|feature> run mode (default: direct)
+  --mode <direct|feature|bugfix> run mode (default: direct)
   --spec-file <path>      verbatim request text from a file (default: goal)
   --run <id>              run id (default: run-<timestamp>)
   --model <provider/model>             worker model (default: ${DEFAULT_WORKER_MODEL})
@@ -124,6 +124,7 @@ async function runCommand(args: readonly string[], cwd: string): Promise<number>
   const mode = choice("--mode", readFlag(args, "--mode") ?? "direct", [
     "direct",
     "feature",
+    "bugfix",
   ] as const);
 
   const charter = buildOrchestratorCharter(HARNESS_CORE_DIR);
@@ -164,7 +165,11 @@ async function runCommand(args: readonly string[], cwd: string): Promise<number>
   };
 
   const result =
-    mode === "feature" ? await runFeature(runInput) : await runDirect(runInput);
+    mode === "bugfix"
+      ? await runBugfix(runInput)
+      : mode === "feature"
+        ? await runFeature(runInput)
+        : await runDirect(runInput);
 
   console.log(JSON.stringify(result, null, 2));
   return result.outcome === "done" ? 0 : 1;

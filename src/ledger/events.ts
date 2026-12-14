@@ -58,6 +58,15 @@ export type NewEvent =
       task_id?: string;
     }
   | { type: "task_dispatched"; task_id: string; role: Role; attempt: number }
+  | { type: "reproduce_dispatched"; task_id: string; attempt: number }
+  | {
+      type: "reproduce_sealed";
+      task_id: string;
+      attempt: number;
+      command_id: string;
+      tree_hash: string;
+      result: GateResult;
+    }
   | { type: "verify_dispatched"; task_id: string; attempt: number }
   | {
       type: "verify_verdict";
@@ -94,4 +103,6 @@ export const LEDGER_EVENT_TYPES: readonly LedgerEventType[] = [
   "gate_sealed",
   "run_finished",
   "decision",
+  "reproduce_dispatched",
+  "reproduce_sealed",
 ];

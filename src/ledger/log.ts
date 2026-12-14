@@ -121,6 +121,17 @@ export function parseEventLine(line: string, lineNo: number): LedgerEvent {
       fieldEnum(raw, "role", ROLES, lineNo);
       fieldInt(raw, "attempt", lineNo, 0);
       break;
+    case "reproduce_dispatched":
+      fieldString(raw, "task_id", lineNo);
+      fieldInt(raw, "attempt", lineNo, 1);
+      break;
+    case "reproduce_sealed":
+      fieldString(raw, "task_id", lineNo);
+      fieldInt(raw, "attempt", lineNo, 1);
+      fieldString(raw, "command_id", lineNo);
+      fieldString(raw, "tree_hash", lineNo);
+      fieldEnum(raw, "result", GATE_RESULTS, lineNo);
+      break;
     case "verify_dispatched":
       fieldString(raw, "task_id", lineNo);
       fieldInt(raw, "attempt", lineNo, 1);

@@ -11,6 +11,7 @@ import { TABLE } from "../fsm/table";
 import type { FsmEvent, FsmState, TransitionContext } from "../fsm/types";
 import { runGate } from "../gate/run";
 import type { GateSeal } from "../gate/seal";
+import { gitTreeHash } from "../gate/tree";
 import { HANDOFF_STATUSES, type HandoffStatus, type NewEvent } from "../ledger/events";
 import { RunLog } from "../ledger/log";
 import { landTask } from "../landing/land";
@@ -73,6 +74,13 @@ interface CurrentGate {
   seal: GateSeal;
   gateLogStat: ArtifactStat;
   gateSealStat: ArtifactStat;
+}
+
+interface ReproEvidence {
+  baselineTestRef: string;
+  logStat: ArtifactStat;
+  sealStat: ArtifactStat;
+  treeHash: string;
 }
 
 interface HandoffValidation {
@@ -432,6 +440,34 @@ function artifactEntry(stat: ArtifactStat, description: string): BriefArtifactEn
   };
 }
 
+function reproArtifactEntries(repro: ReproEvidence): BriefArtifactEntry[] {
+  return [
+    artifactEntry(repro.logStat, "Sealed red reproduction log on the base commit"),
+    artifactEntry(
+      repro.sealStat,
+      "Sealed red reproduction gate evidence on the base commit",
+    ),
+  ];
+}
+
+function reproBriefGoal(goal: string): string {
+  const text = `Write a failing reproduction test for: ${goal}`;
+  return text.length > 1000 ? text.slice(0, 1000) : text;
+}
+
+function reproBriefContext(attempt: number): string {
+  const core =
+    "REPRODUCE: write or update ONLY the reproduction test so it fails on the unmodified base commit; do not implement the fix. The harness copies the worktree changes to a clean base-commit worktree and runs the task commands there.";
+  const text =
+    attempt > 1
+      ? `The previous reproduction did not fail on base. ${core}`
+      : core;
+  return text.length > 4000 ? text.slice(0, 4000) : text;
+}
+
+const BUGFIX_BUILDER_CONTEXT =
+  "The reproduction test is already in the worktree and failed in the sealed base run; implement the fix and keep the reproduction test.";
+
 function stringArray(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value.filter((item): item is string => typeof item === "string");
@@ -446,6 +482,8 @@ function builderBriefDraft(
     priorFindings?: Finding[];
     artifacts?: BriefArtifactEntry[];
     contextText?: string;
+    goalText?: string;
+    baselineTestRef?: string;
   },
 ): Record<string, unknown> {
   const draft: Record<string, unknown> = {
@@ -454,7 +492,7 @@ function builderBriefDraft(
     run_id: ctx.input.runId,
     role: "builder",
     phase: options.phase,
-    goal: ctx.input.goal,
+    goal: options.goalText ?? ctx.input.goal,
     context: options.contextText ?? ctx.input.goal,
     scope: [...ctx.allowedPaths],
     non_goals: [],
@@ -496,6 +534,9 @@ function builderBriefDraft(
   if (options.artifacts !== undefined) {
     draft["artifacts"] = options.artifacts.map((entry) => ({ ...entry }));
   }
+  if (options.baselineTestRef !== undefined) {
+    draft["baseline_test_ref"] = options.baselineTestRef;
+  }
   return draft;
 }
 
@@ -512,6 +553,8 @@ function verifierBriefDraft(
     changedFiles: string[];
     builderHandoff: Record<string, unknown>;
     priorFindings?: Finding[];
+    baselineTestRef?: string;
+    reproArtifacts?: BriefArtifactEntry[];
   },
 ): Record<string, unknown> {
   const context =
@@ -521,6 +564,15 @@ function verifierBriefDraft(
     `Verify the diff, acceptance criteria, and sealed evidence independently; ` +
     `do not rely on the builder summary.`;
   const boundedContext = context.length > 4000 ? context.slice(0, 4000) : context;
+  const artifacts: BriefArtifactEntry[] = [
+    artifactEntry(options.gateLogStat, "Gate log sealed by the harness"),
+    artifactEntry(options.gateSealStat, "Sealed gate evidence"),
+    artifactEntry(options.baselineLogStat, "Baseline gate log at base commit"),
+    artifactEntry(options.diffStat, "Diff under verification"),
+  ];
+  if (options.reproArtifacts !== undefined) {
+    for (const entry of options.reproArtifacts) artifacts.push({ ...entry });
+  }
   const draft: Record<string, unknown> = {
     brief_version: "1.1",
     task_id: ctx.task.id,
@@ -535,12 +587,7 @@ function verifierBriefDraft(
       ...criterion,
     })),
     constraints: [...ctx.input.constraints],
-    artifacts: [
-      artifactEntry(options.gateLogStat, "Gate log sealed by the harness"),
-      artifactEntry(options.gateSealStat, "Sealed gate evidence"),
-      artifactEntry(options.baselineLogStat, "Baseline gate log at base commit"),
-      artifactEntry(options.diffStat, "Diff under verification"),
-    ],
+    artifacts,
     worktree: ctx.worktree,
     base_commit: ctx.baseCommit,
     temp_dir: options.verifyDir,
@@ -554,7 +601,7 @@ function verifierBriefDraft(
     spec_ref: ctx.specRef,
     gate_ref: options.gateSealStat.ref,
     gate_command_id: options.seal.command_id,
-    baseline_test_ref: options.baselineLogStat.ref,
+    baseline_test_ref: options.baselineTestRef ?? options.baselineLogStat.ref,
     diff_ref: options.diffStat.ref,
     changed_files: [...options.changedFiles],
     builder_assumptions: stringArray(options.builderHandoff["assumptions"]),
@@ -695,6 +742,22 @@ function normalizeVerifierVerdict(
  * artifacts, conversation and ledger are real.
  */
 export async function runFeature(input: DirectRunInput): Promise<FeatureRunResult> {
+  return runFeatureEngine(input, "feature");
+}
+
+/**
+ * Drive one Bugfix run: the same multi-task engine as Feature, with every
+ * task treated as class "bugfix" and required to reproduce on a clean base
+ * worktree before BUILD.
+ */
+export async function runBugfix(input: DirectRunInput): Promise<FeatureRunResult> {
+  return runFeatureEngine(input, "bugfix");
+}
+
+async function runFeatureEngine(
+  input: DirectRunInput,
+  mode: "feature" | "bugfix",
+): Promise<FeatureRunResult> {
   let stage = "resolve";
   try {
     const projectRoot = path.resolve(input.projectRoot);
@@ -738,7 +801,7 @@ export async function runFeature(input: DirectRunInput): Promise<FeatureRunResul
     const log = RunLog.open(storeRoot, input.runId);
     log.append({
       type: "run_started",
-      mode: "feature",
+      mode,
       goal: input.goal,
       constraint_epoch: 0,
     });
@@ -905,6 +968,7 @@ export async function runFeature(input: DirectRunInput): Promise<FeatureRunResul
       let lastRepairBatch: Finding[] | undefined;
       let builderHandoff: Record<string, unknown> = {};
       let currentGate: CurrentGate | undefined;
+      let reproEvidence: ReproEvidence | undefined;
 
       const makeEscalated = (): FeatureRunResult => {
         const result: FeatureRunResult = {
@@ -1054,13 +1118,22 @@ export async function runFeature(input: DirectRunInput): Promise<FeatureRunResul
           `Strategy: `;
         const contextText = `${contextPrefix}${strategy}`.slice(0, 4000);
         stage = "brief";
+        const evidenceEntries = options.evidenceEntries.map((entry) => ({
+          ...entry,
+        }));
+        if (reproEvidence !== undefined) {
+          evidenceEntries.push(...reproArtifactEntries(reproEvidence));
+        }
         const draft = builderBriefDraft(ctx, {
           attempt: nextAttempt,
           phase: "repair",
           tempDir: nextBuildDir,
           priorFindings: options.blockers,
-          artifacts: options.evidenceEntries,
+          artifacts: evidenceEntries,
           contextText,
+          ...(reproEvidence !== undefined
+            ? { baselineTestRef: reproEvidence.baselineTestRef }
+            : {}),
         });
         const briefJson = renderDraft(draft);
         mkdirSync(nextBuildDir, { recursive: true });
@@ -1155,6 +1228,280 @@ export async function runFeature(input: DirectRunInput): Promise<FeatureRunResul
         }
       };
 
+      if (mode === "bugfix") {
+        let reproAttempt = 0;
+        let previousReproLogStat: ArtifactStat | undefined;
+
+        stage = "dispatch";
+        transition(
+          "task_ready",
+          {
+            task: {
+              ready: true,
+              deps_ok: true,
+              role_tier_ok: true,
+              profile_ok: true,
+              class: "bugfix",
+              reproduced: false,
+            },
+          },
+          task.id,
+        );
+
+        while (reproEvidence === undefined) {
+          stage = "reproduce";
+          reproAttempt += 1;
+          const reproDir = path.join(taskDir, `repro-${reproAttempt}`);
+          mkdirSync(reproDir, { recursive: true });
+          const reproBriefPath = path.join(reproDir, "brief.json");
+          const reproHandoffPath = path.join(reproDir, "handoff.json");
+
+          stage = "brief";
+          const reproDraft = builderBriefDraft(ctx, {
+            attempt: reproAttempt,
+            phase: "implement",
+            tempDir: reproDir,
+            goalText: reproBriefGoal(input.goal),
+            contextText: reproBriefContext(reproAttempt),
+            ...(previousReproLogStat !== undefined
+              ? {
+                  artifacts: [
+                    artifactEntry(
+                      previousReproLogStat,
+                      `Reproduction log from attempt ${reproAttempt - 1}: previous reproduction did not fail on base`,
+                    ),
+                  ],
+                }
+              : {}),
+          });
+          writeFileSync(reproBriefPath, renderDraft(reproDraft));
+
+          stage = "reproduce";
+          log.append({
+            type: "reproduce_dispatched",
+            task_id: task.id,
+            attempt: reproAttempt,
+          });
+
+          let correction: string | undefined;
+          let reproHandoffValid = false;
+          while (!reproHandoffValid) {
+            const message =
+              correction ??
+              builderInitialMessage(reproBriefPath, reproHandoffPath, input.coreDir);
+            stage = "run_role";
+            let rawHandoff: unknown;
+            let errors: string[] = [];
+            try {
+              const roleResult = await input.runRole({
+                role: "builder",
+                worktree,
+                tempDir: reproDir,
+                briefPath: reproBriefPath,
+                handoffPath: reproHandoffPath,
+                message,
+                model: input.model,
+              });
+              rawHandoff = roleResult.handoff;
+            } catch (error) {
+              if (error instanceof HandoffInvalidError) {
+                errors = handoffErrorMessages(error);
+              } else {
+                throw error;
+              }
+            }
+            if (errors.length === 0) {
+              const validation = validateRoleHandoff(rawHandoff, {
+                role: "builder",
+                taskId: task.id,
+                runId: input.runId,
+              });
+              if (validation.handoff !== undefined) {
+                stage = "handoff";
+                const handoff = validation.handoff;
+                const rawStatus = handoff["status"];
+                if (
+                  typeof rawStatus !== "string" ||
+                  !(HANDOFF_STATUSES as readonly string[]).includes(rawStatus)
+                ) {
+                  throw new DriverError(
+                    "handoff",
+                    `invalid handoff status: ${JSON.stringify(rawStatus)}`,
+                  );
+                }
+                if (rawStatus !== "done") {
+                  throw new DriverError(
+                    "handoff",
+                    `handoff status '${rawStatus}' is not supported in this slice`,
+                  );
+                }
+                reproHandoffValid = true;
+                break;
+              }
+              errors = validation.errors;
+            }
+
+            stage = "handoff";
+            if (existsSync(reproHandoffPath)) {
+              const invalidPath = path.join(
+                reproDir,
+                `handoff.invalid-${counters.handoff_invalid + 1}.json`,
+              );
+              renameSync(reproHandoffPath, invalidPath);
+            }
+            if (counters.handoff_invalid < 2) {
+              counters.handoff_invalid += 1;
+              correction = builderCorrectionMessage(
+                errors,
+                reproBriefPath,
+                reproHandoffPath,
+                input.coreDir,
+              );
+              continue;
+            }
+            throw new DriverError(
+              "handoff",
+              `invalid repro builder handoff after 2 schema repairs: ${errors.join("; ")}`,
+            );
+          }
+
+          stage = "reproduce";
+          const reproWt = path.join(
+            worktreeRoot,
+            pid,
+            "repro",
+            input.runId,
+            `${task.id}-attempt-${reproAttempt}`,
+          );
+          mkdirSync(path.dirname(reproWt), { recursive: true });
+          git(projectRoot, ["worktree", "add", "--detach", reproWt, baseCommit]);
+          const taskTree = gitTreeHash(worktree);
+          const patchText = gitRaw(worktree, ["diff", baseCommit, taskTree]);
+          const patchPath = path.join(reproDir, "repro.patch");
+          writeFileSync(patchPath, patchText, "utf8");
+
+          let reproLogStat: ArtifactStat | undefined;
+          let reproSealStat: ArtifactStat | undefined;
+          let sealResult: "pass" | "fail" | undefined;
+          let sealTreeHash: string | undefined;
+
+          if (patchText.length > 0) {
+            stage = "reproduce";
+            git(reproWt, ["apply", "--whitespace=nowarn", patchPath]);
+
+            stage = "gate";
+            const reproLogPath = path.join(taskDir, `repro-${reproAttempt}.log`);
+            const reproSealPath = path.join(
+              taskDir,
+              `repro-${reproAttempt}.seal.json`,
+            );
+            const gateResult = runGate({
+              worktree: reproWt,
+              command: input.gateCommand,
+              commandId: input.gateCommandId,
+              logPath: reproLogPath,
+              sealPath: reproSealPath,
+            });
+            const seal = gateResult.seal;
+            if (
+              gateResult.outcome === "invalid" ||
+              seal === null ||
+              (seal.result !== "pass" && seal.result !== "fail")
+            ) {
+              throw new DriverError(
+                "gate",
+                gateResult.reason ??
+                  `gate outcome '${gateResult.outcome}' is not sealed as pass/fail`,
+              );
+            }
+            reproLogStat = artifacts.putFile(reproLogPath, {
+              kind: "log",
+              media_type: "text/plain",
+              producer: "gate",
+              run_id: input.runId,
+              task_id: task.id,
+            });
+            reproSealStat = artifacts.putFile(reproSealPath, {
+              kind: "report",
+              media_type: "application/json",
+              producer: "gate",
+              run_id: input.runId,
+              task_id: task.id,
+            });
+            log.append({
+              type: "reproduce_sealed",
+              task_id: task.id,
+              attempt: reproAttempt,
+              command_id: seal.command_id,
+              tree_hash: seal.tree_hash,
+              result: seal.result,
+            });
+            sealResult = seal.result;
+            sealTreeHash = seal.tree_hash;
+          }
+
+          if (
+            sealResult === "fail" &&
+            reproLogStat !== undefined &&
+            reproSealStat !== undefined &&
+            sealTreeHash !== undefined
+          ) {
+            stage = "reproduce";
+            reproEvidence = {
+              baselineTestRef: reproLogStat.ref,
+              logStat: reproLogStat,
+              sealStat: reproSealStat,
+              treeHash: sealTreeHash,
+            };
+            transition(
+              "reproduced",
+              {
+                reproduce: {
+                  reproduced: true,
+                  test_fails_on_base: true,
+                  attempts: reproAttempt,
+                  ambiguous: false,
+                },
+              },
+              task.id,
+            );
+            break;
+          }
+
+          if (reproLogStat !== undefined) {
+            previousReproLogStat = reproLogStat;
+          }
+          if (reproAttempt < 2) {
+            transition(
+              "not_reproduced",
+              {
+                reproduce: {
+                  reproduced: false,
+                  test_fails_on_base: false,
+                  attempts: reproAttempt,
+                  ambiguous: false,
+                },
+              },
+              task.id,
+            );
+            continue;
+          }
+          transition(
+            "not_reproduced",
+            {
+              reproduce: {
+                reproduced: false,
+                test_fails_on_base: false,
+                attempts: reproAttempt,
+                ambiguous: false,
+              },
+            },
+            task.id,
+          );
+          return makeEscalated();
+        }
+      }
+
       stage = "brief";
       const initialBuildDir = path.join(taskDir, "build-1");
       mkdirSync(initialBuildDir, { recursive: true });
@@ -1162,6 +1509,13 @@ export async function runFeature(input: DirectRunInput): Promise<FeatureRunResul
         attempt: builderAttempt,
         phase: "implement",
         tempDir: initialBuildDir,
+        ...(reproEvidence !== undefined
+          ? {
+              contextText: BUGFIX_BUILDER_CONTEXT,
+              artifacts: reproArtifactEntries(reproEvidence),
+              baselineTestRef: reproEvidence.baselineTestRef,
+            }
+          : {}),
       });
       writeFileSync(
         path.join(initialBuildDir, "brief.json"),
@@ -1169,19 +1523,36 @@ export async function runFeature(input: DirectRunInput): Promise<FeatureRunResul
       );
 
       stage = "dispatch";
-      transition(
-        "task_ready",
-        {
-          task: {
-            ready: true,
-            deps_ok: true,
-            role_tier_ok: true,
-            profile_ok: true,
-            class: "feature",
+      if (mode === "bugfix") {
+        transition(
+          "task_ready",
+          {
+            task: {
+              ready: true,
+              deps_ok: true,
+              role_tier_ok: true,
+              profile_ok: true,
+              class: "bugfix",
+              reproduced: true,
+            },
           },
-        },
-        task.id,
-      );
+          task.id,
+        );
+      } else {
+        transition(
+          "task_ready",
+          {
+            task: {
+              ready: true,
+              deps_ok: true,
+              role_tier_ok: true,
+              profile_ok: true,
+              class: "feature",
+            },
+          },
+          task.id,
+        );
+      }
       log.append({
         type: "task_dispatched",
         task_id: task.id,
@@ -1349,6 +1720,12 @@ export async function runFeature(input: DirectRunInput): Promise<FeatureRunResul
           diffStat,
           changedFiles,
           builderHandoff,
+          ...(reproEvidence !== undefined
+            ? {
+                baselineTestRef: reproEvidence.baselineTestRef,
+                reproArtifacts: reproArtifactEntries(reproEvidence),
+              }
+            : {}),
           ...(lastRepairBatch !== undefined ? { priorFindings: lastRepairBatch } : {}),
         });
         const verifyBriefPath = path.join(verifyDir, "brief.json");

@@ -149,6 +149,12 @@ export function replay(runId: string, events: readonly LedgerEvent[]): RunState 
         break;
       }
 
+      // Reproduction events happen before the task's first task_dispatched:
+      // accept them without requiring or mutating TaskState.
+      case "reproduce_dispatched":
+      case "reproduce_sealed":
+        break;
+
       case "verify_dispatched":
         if (state.tasks[event.task_id] === undefined) {
           throw new LedgerInvariantError(

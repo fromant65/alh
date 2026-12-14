@@ -1,4 +1,5 @@
 import type {
+  DecisionKind,
   FsmState,
   GateResult,
   HandoffStatus,
@@ -29,6 +30,12 @@ export interface TaskState {
   gate?: GateState;
 }
 
+export interface DecisionState {
+  kind: DecisionKind;
+  ref: string;
+  conversation_seq: number;
+}
+
 export interface RunState {
   run_id: string;
   started: boolean;
@@ -37,6 +44,7 @@ export interface RunState {
   constraint_epoch: number;
   state: FsmState | null;
   tasks: Record<string, TaskState>;
+  decisions: DecisionState[];
   last_seq: number;
   outcome: RunOutcome | null;
 }
@@ -50,6 +58,7 @@ export function emptyState(runId: string): RunState {
     constraint_epoch: 0,
     state: null,
     tasks: {},
+    decisions: [],
     last_seq: -1,
     outcome: null,
   };
@@ -135,6 +144,14 @@ export function replay(runId: string, events: readonly LedgerEvent[]): RunState 
 
       case "run_finished":
         state.outcome = event.outcome;
+        break;
+
+      case "decision":
+        state.decisions.push({
+          kind: event.kind,
+          ref: event.decision_ref,
+          conversation_seq: event.conversation_seq,
+        });
         break;
 
       default: {

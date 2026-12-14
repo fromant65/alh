@@ -1,3 +1,4 @@
+import type { DecisionKind } from "../orchestrator/types";
 import type { FsmState } from "../fsm/types";
 
 export const LEDGER_VERSION = 1 as const;
@@ -8,6 +9,7 @@ export type Role = "builder" | "verifier" | "researcher" | "architect";
 // The FSM owns the state vocabulary; the ledger depends on it, never the reverse.
 export { FSM_STATES } from "../fsm/types";
 export type { FsmState };
+export type { DecisionKind };
 
 export type HandoffStatus = "done" | "blocked" | "failed";
 export type GateResult = "pass" | "fail";
@@ -18,6 +20,14 @@ export const ROLES: readonly Role[] = ["builder", "verifier", "researcher", "arc
 export const HANDOFF_STATUSES: readonly HandoffStatus[] = ["done", "blocked", "failed"];
 export const GATE_RESULTS: readonly GateResult[] = ["pass", "fail"];
 export const RUN_OUTCOMES: readonly RunOutcome[] = ["done", "failed", "aborted"];
+export const DECISION_KINDS: readonly DecisionKind[] = [
+  "triage",
+  "plan",
+  "repair",
+  "profile",
+  "clarify",
+  "integrate",
+];
 
 export interface EventEnvelope {
   v: typeof LEDGER_VERSION;
@@ -39,7 +49,13 @@ export type NewEvent =
       tree_hash: string;
       result: GateResult;
     }
-  | { type: "run_finished"; outcome: RunOutcome };
+  | { type: "run_finished"; outcome: RunOutcome }
+  | {
+      type: "decision";
+      kind: DecisionKind;
+      decision_ref: string;
+      conversation_seq: number;
+    };
 
 export type LedgerEvent = EventEnvelope & NewEvent;
 export type LedgerEventType = NewEvent["type"];
@@ -51,4 +67,5 @@ export const LEDGER_EVENT_TYPES: readonly LedgerEventType[] = [
   "handoff_received",
   "gate_sealed",
   "run_finished",
+  "decision",
 ];

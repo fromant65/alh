@@ -1,9 +1,18 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { ArtifactStore } from "../src/artifacts/store";
 import { ConversationCorruptError, ConversationLog } from "../src/orchestrator/conversation";
+import {
+  DecisionInvalidError,
+  decide,
+  type ChatClient,
+  type DecisionKind,
+} from "../src/orchestrator/decide";
+import { compileDecisionSchema } from "../src/orchestrator/schemas";
 import { buildSeed, type SeedInput } from "../src/orchestrator/seed";
+import type { ChatMessage } from "../src/orchestrator/types";
 
 const tempDirs: string[] = [];
 
@@ -371,5 +380,282 @@ describe("ConversationLog", () => {
     ]);
 
     expectCorrupt(runDir, 2);
+  });
+});
+
+interface FakeCall {
+  messages: ChatMessage[];
+  schemaName: string;
+  schema: object;
+  pendingUser: boolean;
+}
+
+function fakeClient(
+  replies: string[],
+  conversation: ConversationLog,
+): ChatClient & { calls: FakeCall[] } {
+  const calls: FakeCall[] = [];
+  return {
+    calls,
+    async complete(input) {
+      calls.push({
+        messages: input.messages,
+        schemaName: input.schemaName,
+        schema: input.schema,
+        pendingUser: conversation.hasPendingUser(),
+      });
+      const reply = replies[calls.length - 1];
+      if (reply === undefined) throw new Error(`unexpected client call ${calls.length}`);
+      return { text: reply };
+    },
+  };
+}
+
+const validTriage = {
+  mode: "solo",
+  task_class: "bugfix",
+  risk: "low",
+  required_roles: ["builder"],
+  profile: "1m",
+  ambiguity_target: "low",
+  constraint_epoch: 0,
+};
+
+function seededRun(): { runDir: string; conversation: ConversationLog; store: ArtifactStore } {
+  const runDir = tempDir();
+  const conversation = ConversationLog.open(runDir);
+  conversation.append({
+    role: "system",
+    kind: "seed",
+    content: "harness/orchestrator-seed/v1\nCharter",
+  });
+  conversation.append({ role: "user", kind: "seed", content: '{"seed_version":1}' });
+  return { runDir, conversation, store: ArtifactStore.open(tempDir()) };
+}
+
+describe("decide", () => {
+  test("A1/A2: appends user event before the call, stores raw text, appends decision", async () => {
+    const { conversation, store } = seededRun();
+    const raw = JSON.stringify(validTriage, null, 2);
+    const client = fakeClient([raw], conversation);
+    const event = { reason: "gate failed", payload: [1, 2] };
+
+    const result = await decide({
+      kind: "triage",
+      event,
+      conversation,
+      artifacts: store,
+      client,
+      runId: "run-1",
+      taskId: "T-1",
+    });
+
+    expect(client.calls).toHaveLength(1);
+    expect(client.calls[0]!.pendingUser).toBe(true);
+    expect(client.calls[0]!.schemaName).toBe("triage");
+    expect(typeof client.calls[0]!.schema).toBe("object");
+    const callMessages = client.calls[0]!.messages;
+    expect(callMessages[callMessages.length - 1]).toEqual({
+      role: "user",
+      content: JSON.stringify({ event_kind: "triage", payload: event }),
+    });
+
+    expect(result.decision).toEqual(validTriage);
+    expect(result.decisionRef).toMatch(/^artifact:\/\/sha256\/[a-f0-9]{64}$/);
+    expect(result.conversationSeq).toBe(3);
+
+    const entries = conversation.all();
+    expect(entries).toHaveLength(4);
+    expect(entries[2]).toMatchObject({
+      seq: 2,
+      role: "user",
+      kind: "event",
+      content: JSON.stringify({ event_kind: "triage", payload: event }),
+    });
+    const decisionEntry = entries[3]!;
+    expect(decisionEntry).toMatchObject({
+      seq: result.conversationSeq,
+      role: "assistant",
+      kind: "decision",
+      content: raw,
+      ref: result.decisionRef,
+    });
+    expect(conversation.hasPendingUser()).toBe(false);
+
+    expect(new TextDecoder().decode(store.get(result.decisionRef))).toBe(raw);
+    const stat = store.stat(result.decisionRef);
+    expect(stat.kind).toBe("report");
+    expect(stat.producer).toBe("orchestrator");
+    expect(stat.run_id).toBe("run-1");
+    expect(stat.task_id).toBe("T-1");
+  });
+
+  test("A2: task_id is omitted when absent and schemaDir is honored", async () => {
+    const { conversation, store } = seededRun();
+    const schemaDir = tempDir();
+    cpSync(path.join(import.meta.dir, "..", "core", "schemas"), schemaDir, { recursive: true });
+    const raw = JSON.stringify(validTriage);
+    const client = fakeClient([raw], conversation);
+
+    const result = await decide({
+      kind: "triage",
+      event: { step: 0 },
+      conversation,
+      artifacts: store,
+      client,
+      schemaDir,
+      runId: "run-2",
+    });
+
+    const stat = store.stat(result.decisionRef);
+    expect(stat.run_id).toBe("run-2");
+    expect("task_id" in stat).toBe(false);
+  });
+
+  test("A3: invalid JSON triggers exactly one repair and accepts the second response", async () => {
+    const { conversation, store } = seededRun();
+    const raw = JSON.stringify(validTriage);
+    const client = fakeClient(["<<<not json>>>", raw], conversation);
+
+    const result = await decide({
+      kind: "triage",
+      event: { step: 1 },
+      conversation,
+      artifacts: store,
+      client,
+      runId: "run-1",
+    });
+
+    expect(result.decision).toEqual(validTriage);
+    expect(client.calls).toHaveLength(2);
+    expect(client.calls[1]!.pendingUser).toBe(true);
+    expect(client.calls[1]!.schemaName).toBe("triage");
+    expect(client.calls[1]!.schema).toEqual(client.calls[0]!.schema);
+    expect(client.calls[1]!.messages).toHaveLength(client.calls[0]!.messages.length + 1);
+
+    const entries = conversation.all();
+    expect(entries).toHaveLength(5);
+    expect(entries[2]!.kind).toBe("event");
+    expect(entries[3]!.kind).toBe("event");
+    const repair = JSON.parse(entries[3]!.content) as Record<string, unknown>;
+    expect(repair["event_kind"]).toBe("triage");
+    expect(repair["repair"]).toBe(true);
+    expect(typeof repair["error"]).toBe("string");
+    expect((repair["error"] as string).length).toBeGreaterThan(0);
+    expect(entries[4]!.kind).toBe("decision");
+    expect(entries[4]!.content).toBe(raw);
+  });
+
+  test("A3: invalid schema triggers exactly one repair and accepts the second response", async () => {
+    const { conversation, store } = seededRun();
+    const bad = JSON.stringify({ ...validTriage, extra: "nope" });
+    const raw = JSON.stringify(validTriage);
+    const client = fakeClient([bad, raw], conversation);
+
+    const result = await decide({
+      kind: "triage",
+      event: { step: 2 },
+      conversation,
+      artifacts: store,
+      client,
+      runId: "run-1",
+    });
+
+    expect(result.decision).toEqual(validTriage);
+    expect(client.calls).toHaveLength(2);
+    expect(client.calls[1]!.schema).toEqual(client.calls[0]!.schema);
+
+    const entries = conversation.all();
+    expect(entries).toHaveLength(5);
+    const repair = JSON.parse(entries[3]!.content) as Record<string, unknown>;
+    expect(repair["event_kind"]).toBe("triage");
+    expect(repair["repair"]).toBe(true);
+    expect(String(repair["error"])).toMatch(/additional|schema/i);
+    expect(entries[4]!.kind).toBe("decision");
+    expect(entries[4]!.content).toBe(raw);
+  });
+
+  test("A3: a second failure throws DecisionInvalidError and leaves the exchange", async () => {
+    const { runDir, conversation, store } = seededRun();
+    const bad = JSON.stringify({ ...validTriage, extra: true });
+    const client = fakeClient([bad, "still { not json"], conversation);
+
+    let thrown: unknown;
+    try {
+      await decide({
+        kind: "triage",
+        event: { step: 3 },
+        conversation,
+        artifacts: store,
+        client,
+        runId: "run-1",
+      });
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(DecisionInvalidError);
+    expect(client.calls).toHaveLength(2);
+    const entries = conversation.all();
+    expect(entries).toHaveLength(5);
+    expect(entries.map((entry) => entry.kind)).toEqual([
+      "seed",
+      "seed",
+      "event",
+      "event",
+      "event",
+    ]);
+    expect(entries[3]!.content).toContain("triage");
+    expect(entries[4]!.content).toContain("triage");
+    expect(entries.some((entry) => entry.kind === "decision")).toBe(false);
+    expect(conversation.hasPendingUser()).toBe(true);
+    expect(ConversationLog.open(runDir).all()).toEqual(entries);
+  });
+});
+
+describe("decision schemas", () => {
+  test("A4: Ajv accepts a valid decision and rejects an extra property", () => {
+    const { schema, validate } = compileDecisionSchema("triage");
+    expect(typeof schema).toBe("object");
+    expect(validate(validTriage)).toBe(true);
+    expect(validate({ ...validTriage, unexpected: true })).toBe(false);
+  });
+
+  test("A4: common.v1.json $ref resolves for a repair decision with a finding", () => {
+    const { validate } = compileDecisionSchema("repair");
+    const validRepair = {
+      task_id: "T-1",
+      prior_findings: [{ severity: "major", issue: "missing test" }],
+      strategy: "add tests",
+      attempt: 1,
+    };
+    expect(validate(validRepair)).toBe(true);
+    expect(
+      validate({
+        ...validRepair,
+        prior_findings: [{ severity: "major", issue: "x", extra: 1 }],
+      }),
+    ).toBe(false);
+    expect(
+      validate({
+        ...validRepair,
+        prior_findings: [{ severity: "nope", issue: "x" }],
+      }),
+    ).toBe(false);
+  });
+
+  test("A4: all six decision kinds compile", () => {
+    const kinds: DecisionKind[] = [
+      "triage",
+      "plan",
+      "repair",
+      "profile",
+      "clarify",
+      "integrate",
+    ];
+    for (const kind of kinds) {
+      const { validate } = compileDecisionSchema(kind);
+      expect(typeof validate).toBe("function");
+    }
   });
 });

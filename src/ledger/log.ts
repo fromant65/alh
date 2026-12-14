@@ -1,6 +1,7 @@
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import * as path from "node:path";
 import {
+  DECISION_KINDS,
   FSM_STATES,
   GATE_RESULTS,
   HANDOFF_STATUSES,
@@ -124,6 +125,11 @@ export function parseEventLine(line: string, lineNo: number): LedgerEvent {
       break;
     case "run_finished":
       fieldEnum(raw, "outcome", RUN_OUTCOMES, lineNo);
+      break;
+    case "decision":
+      fieldEnum(raw, "kind", DECISION_KINDS, lineNo);
+      fieldString(raw, "decision_ref", lineNo);
+      fieldInt(raw, "conversation_seq", lineNo, 0);
       break;
     default:
       fail(lineNo, `unknown event type: ${type}`);

@@ -1,3 +1,11 @@
+export type DecisionKind =
+  | "triage"
+  | "plan"
+  | "repair"
+  | "profile"
+  | "clarify"
+  | "integrate";
+
 export interface ChatMessage {
   role: "system" | "user" | "assistant";
   content: string;

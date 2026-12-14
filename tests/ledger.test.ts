@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { LedgerCorruptError, RunLog, readEvents } from "../src/ledger/log";
+import { LedgerCorruptError, RunLog, parseEventLine, readEvents } from "../src/ledger/log";
 import { LedgerInvariantError, replay } from "../src/ledger/replay";
 import { NotAGitRepoError, runLogPath, storeRoot } from "../src/store/paths";
 
@@ -173,5 +173,70 @@ describe("ledger corruption", () => {
     );
 
     expect(() => replay("run-1", readEvents(file))).toThrow(/expected seq 1/);
+  });
+});
+
+describe("ledger decision events", () => {
+  test("A5: decision events parse and replay into state.decisions in order", () => {
+    const repo = tempRepo();
+    const log = startedLog(repo);
+    log.append({ type: "state_entered", state: "TRIAGE", from: null });
+    log.append({
+      type: "decision",
+      kind: "triage",
+      decision_ref: "artifact://sha256/aaa",
+      conversation_seq: 2,
+    });
+    log.append({
+      type: "decision",
+      kind: "plan",
+      decision_ref: "artifact://sha256/bbb",
+      conversation_seq: 4,
+    });
+
+    const reopened = RunLog.open(storeRoot(repo), "run-1");
+    const state = replay("run-1", reopened.all());
+    expect(state.decisions).toEqual([
+      { kind: "triage", ref: "artifact://sha256/aaa", conversation_seq: 2 },
+      { kind: "plan", ref: "artifact://sha256/bbb", conversation_seq: 4 },
+    ]);
+    expect(state.last_seq).toBe(3);
+  });
+
+  test("A5: old logs without decision events replay with an empty decisions list", () => {
+    const repo = tempRepo();
+    const log = startedLog(repo);
+    log.append({ type: "state_entered", state: "TRIAGE", from: null });
+
+    const state = replay("run-1", readEvents(log.file));
+    expect(state.decisions).toEqual([]);
+  });
+
+  test("A5: parseEventLine validates decision kind, ref, and conversation_seq", () => {
+    const base = {
+      v: 1,
+      seq: 1,
+      ts: "2026-01-01T00:00:00.000Z",
+      run_id: "run-1",
+      type: "decision",
+      kind: "triage",
+      decision_ref: "artifact://sha256/abc",
+      conversation_seq: 2,
+    };
+    const cases: Array<Record<string, unknown>> = [
+      { ...base, kind: "bogus" },
+      { ...base, decision_ref: "" },
+      { ...base, decision_ref: 42 },
+      { ...base, conversation_seq: -1 },
+      { ...base, conversation_seq: 1.5 },
+      { ...base, conversation_seq: "2" },
+    ];
+    for (const bad of cases) {
+      expect(() => parseEventLine(JSON.stringify(bad), 2)).toThrow(LedgerCorruptError);
+    }
+    expect(parseEventLine(JSON.stringify(base), 2)).toMatchObject({
+      type: "decision",
+      kind: "triage",
+    });
   });
 });

@@ -1,0 +1,305 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+import {
+  buildAgent,
+  buildConfigFragment,
+  type AgentConfig,
+  type HarnessRole,
+} from "../src/adapter/agents";
+import { buildRunCommand } from "../src/adapter/command";
+import {
+  HandoffInvalidError,
+  readHandoff,
+  validateHandoff,
+} from "../src/adapter/handoff";
+
+const root = path.resolve(import.meta.dir, "..");
+const tempDirs: string[] = [];
+
+function tempDir(): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "harness-adapter-test-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function charter(role: HarnessRole): string {
+  return readFileSync(path.join(root, "core", "charters", `${role}.md`), "utf8");
+}
+
+function exampleHandoff(name: "builder" | "verifier"): Record<string, unknown> {
+  return JSON.parse(
+    readFileSync(
+      path.join(root, "core", "examples", `${name}-handoff.valid.json`),
+      "utf8",
+    ),
+  ) as Record<string, unknown>;
+}
+
+function expectInvalid(fn: () => unknown): HandoffInvalidError {
+  let thrown: unknown;
+  try {
+    fn();
+  } catch (error) {
+    thrown = error;
+  }
+  expect(thrown).toBeInstanceOf(HandoffInvalidError);
+  const error = thrown as HandoffInvalidError;
+  expect(error.message.length).toBeGreaterThan(0);
+  return error;
+}
+
+describe("buildAgent", () => {
+  const roles: HarnessRole[] = ["builder", "verifier", "researcher", "architect"];
+  const steps: Record<HarnessRole, number> = {
+    builder: 60,
+    verifier: 30,
+    researcher: 25,
+    architect: 25,
+  };
+  const expectedPermissions = {
+    builder: { edit: "allow", write: "allow", bash: "allow", task: "deny" },
+    verifier: { edit: "deny", write: "deny", bash: "allow", task: "deny" },
+    researcher: { edit: "deny", write: "deny", bash: "allow", task: "deny" },
+    architect: { edit: "deny", write: "deny", bash: "deny", task: "deny" },
+  } as const;
+
+  test("A1: builds all four roles with role permissions, model, steps and charter prompt", () => {
+    for (const role of roles) {
+      const text = charter(role);
+      const config = buildAgent(role, {
+        role,
+        charter: text,
+        model: "strata/qwen4-1m",
+        steps: steps[role],
+      });
+
+      expect(config).toEqual({
+        description: `Harness ${role} (local)`,
+        mode: "primary",
+        model: "strata/qwen4-1m",
+        steps: steps[role],
+        permission: expectedPermissions[role],
+        prompt: text,
+      });
+      expect(config.permission.task).toBe("deny");
+    }
+  });
+
+  test("A1: includes variant only when provided and honors a custom description", () => {
+    const withVariant = buildAgent("builder", {
+      role: "builder",
+      charter: "charter",
+      model: "opencode-go/deepseek-v4.1-flash",
+      variant: "high",
+      steps: 60,
+      description: "Custom builder",
+    });
+    expect(withVariant.variant).toBe("high");
+    expect(withVariant.description).toBe("Custom builder");
+
+    const withoutVariant = buildAgent("builder", {
+      role: "builder",
+      charter: "charter",
+      model: "opencode-go/deepseek-v4.1-flash",
+      steps: 60,
+    });
+    expect("variant" in withoutVariant).toBe(false);
+    expect(withoutVariant.description).toBe("Harness builder (local)");
+  });
+});
+
+describe("buildConfigFragment", () => {
+  test("A2: wraps the named harness agents in the OpenCode config shape", () => {
+    const roles: HarnessRole[] = ["builder", "verifier", "researcher", "architect"];
+    const agents: Record<string, AgentConfig> = {};
+    for (const role of roles) {
+      agents[`harness-${role}`] = buildAgent(role, {
+        role,
+        charter: charter(role),
+        model: "strata/qwen4-1m",
+        steps: 10,
+      });
+    }
+
+    const fragment = buildConfigFragment(agents);
+
+    expect(fragment).toEqual({
+      $schema: "https://opencode.ai/config.json",
+      agent: agents,
+    });
+    expect(Object.keys(fragment.agent)).toEqual([
+      "harness-builder",
+      "harness-verifier",
+      "harness-researcher",
+      "harness-architect",
+    ]);
+  });
+});
+
+describe("buildRunCommand", () => {
+  test("A3: builds the base command with the role agent, --archived and message last", () => {
+    const cmd = buildRunCommand({ role: "builder", message: "Implement task 0016" });
+
+    expect(cmd).toEqual([
+      "opencode",
+      "run",
+      "--format",
+      "json",
+      "--agent",
+      "harness-builder",
+      "--archived",
+      "Implement task 0016",
+    ]);
+  });
+
+  test("A3: adds --session and --model when provided and keeps the message last", () => {
+    const cmd = buildRunCommand({
+      role: "verifier",
+      message: "Verify the diff",
+      sessionId: "ses_123",
+      model: "opencode-go/deepseek-v4.1-flash#high",
+    });
+
+    expect(cmd.slice(0, 7)).toEqual([
+      "opencode",
+      "run",
+      "--format",
+      "json",
+      "--agent",
+      "harness-verifier",
+      "--archived",
+    ]);
+    expect(cmd.indexOf("--session")).toBeGreaterThan(6);
+    expect(cmd[cmd.indexOf("--session") + 1]).toBe("ses_123");
+    expect(cmd.indexOf("--model")).toBeGreaterThan(6);
+    expect(cmd[cmd.indexOf("--model") + 1]).toBe("opencode-go/deepseek-v4.1-flash#high");
+    expect(cmd[cmd.length - 1]).toBe("Verify the diff");
+    expect(cmd.filter((arg) => arg === "Verify the diff")).toHaveLength(1);
+  });
+
+  test("A3: never adds --auto, --worktree, -w or --continue", () => {
+    for (const role of ["builder", "verifier", "researcher", "architect"] as const) {
+      for (const sessionId of [undefined, "ses_1"] as const) {
+        const cmd = buildRunCommand(
+          sessionId === undefined
+            ? { role, message: "do it" }
+            : { role, message: "do it", sessionId },
+        );
+
+        expect(cmd).not.toContain("--auto");
+        expect(cmd).not.toContain("--worktree");
+        expect(cmd).not.toContain("-w");
+        expect(cmd).not.toContain("--continue");
+        expect(cmd).toContain(`harness-${role}`);
+        expect(cmd).toContain("--archived");
+        expect(cmd[cmd.length - 1]).toBe("do it");
+      }
+    }
+  });
+
+  test("keeps a multi-line message as one final argument", () => {
+    const message = "line one\nline two with spaces";
+    const cmd = buildRunCommand({ role: "researcher", message });
+
+    expect(cmd[cmd.length - 1]).toBe(message);
+    expect(cmd.filter((arg) => arg.includes("line two"))).toHaveLength(1);
+  });
+});
+
+describe("validateHandoff", () => {
+  test("A4: accepts the valid builder and verifier handoff examples", () => {
+    for (const name of ["builder", "verifier"] as const) {
+      const handoff = exampleHandoff(name);
+      expect(validateHandoff(handoff)).toBe(handoff);
+    }
+  });
+
+  test("A4: rejects a missing required field and names it in the errors", () => {
+    const handoff = exampleHandoff("builder");
+    delete handoff["summary"];
+
+    const error = expectInvalid(() => validateHandoff(handoff));
+
+    expect(error.errors.length).toBeGreaterThan(0);
+    expect(error.errors.some((entry) => entry.includes("summary"))).toBe(true);
+    for (const entry of error.errors) {
+      expect(entry).toMatch(/^.*: .+$/);
+    }
+  });
+
+  test("A4: rejects an unknown top-level property", () => {
+    const handoff = { ...exampleHandoff("builder"), unexpected: true };
+
+    const error = expectInvalid(() => validateHandoff(handoff));
+
+    expect(error.errors.some((entry) => entry.includes("additional"))).toBe(true);
+  });
+
+  test("A4: enforces role-specific required sections", () => {
+    const verifier = exampleHandoff("verifier");
+    delete verifier["verdict"];
+
+    const error = expectInvalid(() => validateHandoff(verifier));
+
+    expect(error.errors.some((entry) => entry.includes("verdict"))).toBe(true);
+  });
+
+  test("A4: honors a custom schemaDir", () => {
+    const schemaDir = tempDir();
+    cpSync(path.join(root, "core", "schemas"), schemaDir, { recursive: true });
+    const handoff = exampleHandoff("verifier");
+
+    expect(validateHandoff(handoff, schemaDir)).toBe(handoff);
+  });
+
+  test("rejects non-object input with HandoffInvalidError", () => {
+    expectInvalid(() => validateHandoff(null));
+    expectInvalid(() => validateHandoff([]));
+  });
+});
+
+describe("readHandoff", () => {
+  test("reads and validates a handoff file", () => {
+    const file = path.join(tempDir(), "handoff.json");
+    const handoff = exampleHandoff("builder");
+    writeFileSync(file, JSON.stringify(handoff, null, 2));
+
+    expect(readHandoff(file)).toEqual(handoff);
+  });
+
+  test("A5: missing file raises HandoffInvalidError", () => {
+    const file = path.join(tempDir(), "does-not-exist.json");
+
+    const error = expectInvalid(() => readHandoff(file));
+
+    expect(error.errors.length).toBeGreaterThan(0);
+  });
+
+  test("A5: malformed JSON raises HandoffInvalidError", () => {
+    const file = path.join(tempDir(), "handoff.json");
+    writeFileSync(file, "{ not valid json");
+
+    const error = expectInvalid(() => readHandoff(file));
+
+    expect(error.errors.length).toBeGreaterThan(0);
+  });
+
+  test("A5: invalid handoff content raises HandoffInvalidError", () => {
+    const file = path.join(tempDir(), "handoff.json");
+    const handoff = exampleHandoff("builder");
+    delete handoff["task_id"];
+    writeFileSync(file, JSON.stringify(handoff));
+
+    const error = expectInvalid(() => readHandoff(file));
+
+    expect(error.errors.some((entry) => entry.includes("task_id"))).toBe(true);
+  });
+});

@@ -24,6 +24,11 @@ function infraRetryOk(ctx: TransitionContext): boolean {
   return ctx.infra?.retry_ok === true && counter(ctx, "infra_retry") < 3;
 }
 
+/** Bugfix tasks must reproduce before the build dispatch (D-02 vs D-01). */
+function unreproducedBugfix(ctx: TransitionContext): boolean {
+  return ctx.task?.class === "bugfix" && ctx.task.reproduced !== true;
+}
+
 /**
  * Pure guard registry. Every guard reads only the transition context: no
  * clock, no I/O, no mutation. Missing context is a false guard (fail closed).
@@ -41,7 +46,8 @@ export const GUARDS: Record<GuardId, (ctx: TransitionContext) => boolean> = {
     ctx.task?.ready === true &&
     ctx.task.deps_ok === true &&
     ctx.task.role_tier_ok === true &&
-    ctx.task.profile_ok === true,
+    ctx.task.profile_ok === true &&
+    !unreproducedBugfix(ctx),
 
   all_tasks_done: (ctx) => ctx.plan?.all_tasks_done === true,
 
@@ -54,8 +60,12 @@ export const GUARDS: Record<GuardId, (ctx: TransitionContext) => boolean> = {
     ctx.gate.tree_match === true &&
     ctx.gate.orchestrated !== true,
 
+  // Kept as the historical guard id for the Direct ledger: it covers the
+  // no-tasks-remaining branch, including contexts that omit the field.
   integrate_ok_direct: (ctx) =>
-    ctx.integrate?.landing_ok === true && ctx.integrate.post_gate_pass === true,
+    ctx.integrate?.landing_ok === true &&
+    ctx.integrate.post_gate_pass === true &&
+    ctx.integrate.tasks_remaining !== true,
 
   schema_repair_ok: (ctx) => counter(ctx, "schema_repair") < 2,
 
@@ -132,7 +142,31 @@ export const GUARDS: Record<GuardId, (ctx: TransitionContext) => boolean> = {
 
   replan_schema_valid: (ctx) => ctx.replan?.schema_valid === true,
 
-  // §3.4 Dispatch / build
+  // §3.4 Dispatch / reproduce / build
+  task_bugfix_unreproduced: unreproducedBugfix,
+
+  all_tasks_done_integration_pending: (ctx) =>
+    ctx.plan?.all_tasks_done === true && ctx.plan.integration_pending === true,
+
+  all_tasks_done_no_integration_pending: (ctx) =>
+    ctx.plan?.all_tasks_done === true && ctx.plan.integration_pending !== true,
+
+  reproduced_on_base: (ctx) =>
+    ctx.reproduce?.reproduced === true && ctx.reproduce.test_fails_on_base === true,
+
+  reproduce_attempts_lt_2: (ctx) =>
+    ctx.reproduce !== undefined && ctx.reproduce.attempts < 2,
+
+  reproduce_attempts_gte_2_ambiguous: (ctx) =>
+    ctx.reproduce !== undefined &&
+    ctx.reproduce.attempts >= 2 &&
+    ctx.reproduce.ambiguous === true,
+
+  reproduce_attempts_gte_2_not_ambiguous: (ctx) =>
+    ctx.reproduce !== undefined &&
+    ctx.reproduce.attempts >= 2 &&
+    ctx.reproduce.ambiguous !== true,
+
   dispatch_blocked: (ctx) =>
     ctx.dispatch?.blocked === true && ctx.plan?.all_tasks_done !== true,
 
@@ -179,6 +213,11 @@ export const GUARDS: Record<GuardId, (ctx: TransitionContext) => boolean> = {
   repair_counter_gte_2: (ctx) => counter(ctx, "repair") >= 2,
 
   // §3.6 Integrate / exceptions
+  integrate_ok_tasks_remaining: (ctx) =>
+    ctx.integrate?.landing_ok === true &&
+    ctx.integrate.post_gate_pass === true &&
+    ctx.integrate.tasks_remaining === true,
+
   integrate_repair_ok: (ctx) => ctx.integrate?.repair_ok === true,
 
   integrate_repair_exhausted: (ctx) => ctx.integrate?.repair_ok === false,

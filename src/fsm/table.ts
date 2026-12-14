@@ -1,28 +1,27 @@
 import type { FsmState, TransitionRow } from "./types";
 
 /**
- * Transition table, slice 0.4b2: the Direct path is complete. It covers the
- * happy path, global abort/safety/pause/override/transition-limit, terminal
- * close, the 0.4b1 control rows (triage repair, profile switch, clarify, plan,
- * design, replan) and the 0.4b2 execution rows (dispatch/build failures, gate,
- * verify, repair, landing, blocked routing, schema/infra/human/pause). Ids
- * match docs/fsm-spec.md §3.
+ * Transition table, slice 0.4c: the Direct path plus the Bugfix reproduce
+ * rows (D-02, D-06..D-08) and the Feature dispatch/integrate branches. It
+ * covers the happy path, global abort/safety/pause/override/transition-limit,
+ * terminal close, the 0.4b1 control rows (triage repair, profile switch,
+ * clarify, plan, design, replan), the 0.4b2 execution rows (dispatch/build
+ * failures, gate, verify, repair, landing, blocked routing,
+ * schema/infra/human/pause) and the 0.4c reproduce/feature rows. Ids match
+ * docs/fsm-spec.md §3.
  *
  * Multi-target spec rows are split into one target per row with a distinct
- * guard and a suffixed id (T-05a/T-05b, C-07a/C-07b, P-04a/P-04b, G-01a/G-01b,
- * X-02a/X-02b, X-04a..X-04c, Z-04a/Z-04b). P-02 is ordered before P-01:
- * `plan_dispatch_ready` excludes design-required plans, so a design-required
- * plan goes to DESIGN and never straight to DISPATCH.
+ * guard and a suffixed id (T-05a/T-05b, C-07a/C-07b, P-04a/P-04b, D-03a/D-03b,
+ * D-08a/D-08b, G-01a/G-01b, I-01a/I-01b, X-02a/X-02b, X-04a..X-04c,
+ * Z-04a/Z-04b). P-02 is ordered before P-01: `plan_dispatch_ready` excludes
+ * design-required plans, so a design-required plan goes to DESIGN and never
+ * straight to DISPATCH. D-02 is ordered before D-01: `task_ready` excludes
+ * unreproduced bugfixes so they go to REPRODUCE instead of BUILD.
  *
  * Specific rows are evaluated first. Global rows (Z-01..Z-05) are fallbacks:
  * they only run when no specific guard holds, so specific user_abort rows
  * (T-02, C-09, D-16, X-14) and the specific D-17 safety row win. Global rows
  * never fire on terminal states.
- *
- * Deferred to 0.4c (do not invent rows here):
- * - §3.4: D-02 and D-06..D-08 (Reproduce is Bugfix-only)
- * - §3.4: D-03 -> DONE for the Feature single-task close
- * - §3.6: the Feature branch of I-01 (INTEGRATE -> DISPATCH when tasks remain)
  */
 
 const TERMINAL: readonly FsmState[] = ["DONE", "FAILED", "ABORTED", "ABORTED_SAFETY"];
@@ -327,7 +326,17 @@ export const TABLE = [
     to: "ESCALATE",
   },
 
-  // §3.4 Dispatch, build
+  // §3.4 Dispatch, reproduce, build. D-02 is ordered before D-01 and the
+  // guards are mutually exclusive. D-03 is split on integration_pending.
+  {
+    id: "D-02",
+    tier: "specific",
+    from: ["DISPATCH"],
+    event: ["task_ready"],
+    guard: "task_bugfix_unreproduced",
+    action: "reproduce",
+    to: "REPRODUCE",
+  },
   {
     id: "D-01",
     tier: "specific",
@@ -338,15 +347,24 @@ export const TABLE = [
     to: "BUILD",
   },
   {
-    id: "D-03",
+    id: "D-03a",
     tier: "specific",
     from: ["DISPATCH"],
     event: ["no_task_ready"],
-    guard: "all_tasks_done",
+    guard: "all_tasks_done_integration_pending",
     action: "integrate",
     to: "INTEGRATE",
   },
-  // D-04 excludes all_tasks_done so D-03 stays the only completed-plan route.
+  {
+    id: "D-03b",
+    tier: "specific",
+    from: ["DISPATCH"],
+    event: ["no_task_ready"],
+    guard: "all_tasks_done_no_integration_pending",
+    action: "finish",
+    to: "DONE",
+  },
+  // D-04 excludes all_tasks_done so D-03a/D-03b stay the completed-plan routes.
   {
     id: "D-04",
     tier: "specific",
@@ -364,6 +382,43 @@ export const TABLE = [
     guard: "schema_repair_ok",
     action: "schema_repair",
     to: "SCHEMA_REPAIR",
+  },
+  // D-06..D-08: reproduce before build. D-08 is split on ambiguity.
+  {
+    id: "D-06",
+    tier: "specific",
+    from: ["REPRODUCE"],
+    event: ["reproduced"],
+    guard: "reproduced_on_base",
+    action: "dispatch",
+    to: "DISPATCH",
+  },
+  {
+    id: "D-07",
+    tier: "specific",
+    from: ["REPRODUCE"],
+    event: ["not_reproduced"],
+    guard: "reproduce_attempts_lt_2",
+    action: "reproduce",
+    to: "REPRODUCE",
+  },
+  {
+    id: "D-08a",
+    tier: "specific",
+    from: ["REPRODUCE"],
+    event: ["not_reproduced"],
+    guard: "reproduce_attempts_gte_2_ambiguous",
+    action: "clarify",
+    to: "CLARIFY",
+  },
+  {
+    id: "D-08b",
+    tier: "specific",
+    from: ["REPRODUCE"],
+    event: ["not_reproduced"],
+    guard: "reproduce_attempts_gte_2_not_ambiguous",
+    action: "escalate",
+    to: "ESCALATE",
   },
   {
     id: "D-09",
@@ -569,10 +624,20 @@ export const TABLE = [
     to: "ESCALATE",
   },
 
-  // §3.6 Integrate. I-01's Feature branch (DISPATCH when tasks remain) and the
-  // D-03 -> DONE close are deferred to 0.4c; Direct lands and closes.
+  // §3.6 Integrate. I-01 is split: re-dispatch while tasks remain, otherwise
+  // close. `integrate_ok_direct` keeps its historical id for the Direct ledger
+  // and covers the no-tasks-remaining branch, including an absent field.
   {
-    id: "I-01",
+    id: "I-01a",
+    tier: "specific",
+    from: ["INTEGRATE"],
+    event: ["integrate_ok"],
+    guard: "integrate_ok_tasks_remaining",
+    action: "integrate",
+    to: "DISPATCH",
+  },
+  {
+    id: "I-01b",
     tier: "specific",
     from: ["INTEGRATE"],
     event: ["integrate_ok"],

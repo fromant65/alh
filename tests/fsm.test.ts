@@ -168,11 +168,17 @@ const EXPECTED_ROW_IDS: readonly string[] = [
   "P-08",
   "P-09",
   "P-10",
-  // §3.4 Dispatch, build (D-02 and D-06..D-08 deferred to 0.4c)
+  // §3.4 Dispatch, reproduce, build (D-03 split into D-03a/D-03b; D-08 split into D-08a/D-08b)
+  "D-02",
   "D-01",
-  "D-03",
+  "D-03a",
+  "D-03b",
   "D-04",
   "D-05",
+  "D-06",
+  "D-07",
+  "D-08a",
+  "D-08b",
   "D-09",
   "D-10",
   "D-11",
@@ -196,8 +202,9 @@ const EXPECTED_ROW_IDS: readonly string[] = [
   "G-10",
   "G-11",
   "G-12",
-  // §3.6 Integrate
-  "I-01",
+  // §3.6 Integrate (I-01 split into I-01a/I-01b)
+  "I-01a",
+  "I-01b",
   "I-02",
   "I-03",
   "I-04",
@@ -297,6 +304,29 @@ function designBlock(
   return { adr_valid: true, ...overrides };
 }
 
+function taskBlock(
+  overrides: Partial<NonNullable<TransitionContext["task"]>> = {},
+): NonNullable<TransitionContext["task"]> {
+  return {
+    ready: true,
+    deps_ok: true,
+    role_tier_ok: true,
+    profile_ok: true,
+    ...overrides,
+  };
+}
+
+function reproduceBlock(
+  overrides: Partial<NonNullable<TransitionContext["reproduce"]>> = {},
+): NonNullable<TransitionContext["reproduce"]> {
+  return {
+    reproduced: true,
+    test_fails_on_base: true,
+    attempts: 0,
+    ...overrides,
+  };
+}
+
 function handoffBlock(
   overrides: Partial<NonNullable<TransitionContext["handoff"]>> = {},
 ): NonNullable<TransitionContext["handoff"]> {
@@ -360,7 +390,7 @@ describe("table validation", () => {
     expect(() => validateTable(TABLE)).not.toThrow();
   });
 
-  test("the table has exactly the 88 slice rows in spec order", () => {
+  test("the table has exactly the 95 slice rows in spec order", () => {
     expect(TABLE.map((row) => row.id).join(",")).toBe(EXPECTED_ROW_IDS.join(","));
   });
 
@@ -817,22 +847,34 @@ describe("the table rows", () => {
       ctx: context({ counters: { ...counters(), replan: 2 } }),
       to: "ESCALATE",
     },
-    // §3.4 Dispatch, build. D-02 and D-06..D-08 are deferred to 0.4c.
+    // §3.4 Dispatch, reproduce, build. D-03 and D-08 are split.
+    {
+      id: "D-02",
+      from: "DISPATCH",
+      event: "task_ready",
+      ctx: context({ task: taskBlock({ class: "bugfix", reproduced: false }) }),
+      to: "REPRODUCE",
+    },
     {
       id: "D-01",
       from: "DISPATCH",
       event: "task_ready",
-      ctx: context({
-        task: { ready: true, deps_ok: true, role_tier_ok: true, profile_ok: true },
-      }),
+      ctx: context({ task: taskBlock({ class: "feature" }) }),
       to: "BUILD",
     },
     {
-      id: "D-03",
+      id: "D-03a",
       from: "DISPATCH",
       event: "no_task_ready",
-      ctx: context({ plan: planBlock({ all_tasks_done: true }) }),
+      ctx: context({ plan: planBlock({ all_tasks_done: true, integration_pending: true }) }),
       to: "INTEGRATE",
+    },
+    {
+      id: "D-03b",
+      from: "DISPATCH",
+      event: "no_task_ready",
+      ctx: context({ plan: planBlock({ all_tasks_done: true, integration_pending: false }) }),
+      to: "DONE",
     },
     {
       id: "D-04",
@@ -847,6 +889,50 @@ describe("the table rows", () => {
       event: "brief_invalid",
       ctx: context({ counters: { ...counters(), schema_repair: 0 } }),
       to: "SCHEMA_REPAIR",
+    },
+    {
+      id: "D-06",
+      from: "REPRODUCE",
+      event: "reproduced",
+      ctx: context({ reproduce: reproduceBlock({ reproduced: true, test_fails_on_base: true }) }),
+      to: "DISPATCH",
+    },
+    {
+      id: "D-07",
+      from: "REPRODUCE",
+      event: "not_reproduced",
+      ctx: context({
+        reproduce: reproduceBlock({ reproduced: false, test_fails_on_base: false, attempts: 1 }),
+      }),
+      to: "REPRODUCE",
+    },
+    {
+      id: "D-08a",
+      from: "REPRODUCE",
+      event: "not_reproduced",
+      ctx: context({
+        reproduce: reproduceBlock({
+          reproduced: false,
+          test_fails_on_base: false,
+          attempts: 2,
+          ambiguous: true,
+        }),
+      }),
+      to: "CLARIFY",
+    },
+    {
+      id: "D-08b",
+      from: "REPRODUCE",
+      event: "not_reproduced",
+      ctx: context({
+        reproduce: reproduceBlock({
+          reproduced: false,
+          test_fails_on_base: false,
+          attempts: 2,
+          ambiguous: false,
+        }),
+      }),
+      to: "ESCALATE",
     },
     {
       id: "D-09",
@@ -1003,13 +1089,19 @@ describe("the table rows", () => {
       ctx: context({ counters: { ...counters(), repair: 2 } }),
       to: "ESCALATE",
     },
-    // §3.6 Integrate. The Feature branch of I-01 (INTEGRATE -> DISPATCH when
-    // tasks remain) is deferred to 0.4c; Direct lands and closes.
+    // §3.6 Integrate. I-01 is split: remaining tasks re-dispatch, otherwise close.
     {
-      id: "I-01",
+      id: "I-01a",
       from: "INTEGRATE",
       event: "integrate_ok",
-      ctx: context({ integrate: integrateBlock() }),
+      ctx: context({ integrate: integrateBlock({ tasks_remaining: true }) }),
+      to: "DISPATCH",
+    },
+    {
+      id: "I-01b",
+      from: "INTEGRATE",
+      event: "integrate_ok",
+      ctx: context({ integrate: integrateBlock({ tasks_remaining: false }) }),
       to: "DONE",
     },
     {
@@ -1257,6 +1349,43 @@ describe("the table rows", () => {
     expect([dispatch.row.id, dispatch.to]).toEqual(["P-01", "DISPATCH"]);
   });
 
+  test("D-02 is ordered before D-01 in the table", () => {
+    const d02 = TABLE.findIndex((row) => row.id === "D-02");
+    const d01 = TABLE.findIndex((row) => row.id === "D-01");
+
+    expect(d02).toBeGreaterThanOrEqual(0);
+    expect(d01).toBeGreaterThanOrEqual(0);
+    expect(d02).toBeLessThan(d01);
+  });
+
+  test("D-01 and D-02 route unreproduced bugfixes to REPRODUCE and everything else to BUILD", () => {
+    const routes = [
+      { task: taskBlock({ class: "bugfix", reproduced: false }), id: "D-02", to: "REPRODUCE" },
+      { task: taskBlock({ class: "bugfix" }), id: "D-02", to: "REPRODUCE" },
+      { task: taskBlock({ class: "bugfix", reproduced: true }), id: "D-01", to: "BUILD" },
+      { task: taskBlock({ class: "feature" }), id: "D-01", to: "BUILD" },
+      { task: taskBlock(), id: "D-01", to: "BUILD" },
+    ] as const;
+
+    for (const c of routes) {
+      const result = step(TABLE, "DISPATCH", "task_ready", context({ task: c.task }));
+      expect(result.row.id).toBe(c.id);
+      expect(result.to).toBe(c.to);
+    }
+  });
+
+  test("I-01b closes DONE when integrate.tasks_remaining is omitted", () => {
+    const result = step(
+      TABLE,
+      "INTEGRATE",
+      "integrate_ok",
+      context({ integrate: integrateBlock() }),
+    );
+
+    expect(result.row.id).toBe("I-01b");
+    expect(result.to).toBe("DONE");
+  });
+
   test("Z-01 covers every non-terminal state except the specific BUILD safety row", () => {
     const nonTerminal = FSM_STATES.filter((state) => !TERMINAL_STATES.includes(state));
     expect(nonTerminal.length).toBe(22);
@@ -1359,7 +1488,7 @@ describe("guards", () => {
     expect(GUARDS.plan_valid(plan(true, true))).toBe(true);
   });
 
-  test("task_ready requires ready, deps, role tier and profile", () => {
+  test("task_ready requires ready, deps, role tier and profile and excludes unreproduced bugfixes", () => {
     const task = (overrides: Partial<NonNullable<TransitionContext["task"]>>) =>
       context({
         task: {
@@ -1377,6 +1506,33 @@ describe("guards", () => {
     expect(GUARDS.task_ready(task({ deps_ok: false }))).toBe(false);
     expect(GUARDS.task_ready(task({ role_tier_ok: false }))).toBe(false);
     expect(GUARDS.task_ready(task({ profile_ok: false }))).toBe(false);
+    expect(GUARDS.task_ready(task({ class: "feature" }))).toBe(true);
+    expect(GUARDS.task_ready(task({ class: "bugfix", reproduced: true }))).toBe(true);
+    expect(GUARDS.task_ready(task({ class: "bugfix", reproduced: false }))).toBe(false);
+    expect(GUARDS.task_ready(task({ class: "bugfix" }))).toBe(false);
+  });
+
+  test("task_bugfix_unreproduced requires a bugfix task without reproduced true", () => {
+    expect(GUARDS.task_bugfix_unreproduced(empty)).toBe(false);
+    expect(
+      GUARDS.task_bugfix_unreproduced(context({ task: taskBlock({ class: "feature" }) })),
+    ).toBe(false);
+    expect(
+      GUARDS.task_bugfix_unreproduced(context({ task: taskBlock({ class: "refactor" }) })),
+    ).toBe(false);
+    expect(
+      GUARDS.task_bugfix_unreproduced(
+        context({ task: taskBlock({ class: "bugfix", reproduced: true }) }),
+      ),
+    ).toBe(false);
+    expect(
+      GUARDS.task_bugfix_unreproduced(
+        context({ task: taskBlock({ class: "bugfix", reproduced: false }) }),
+      ),
+    ).toBe(true);
+    expect(
+      GUARDS.task_bugfix_unreproduced(context({ task: taskBlock({ class: "bugfix" }) })),
+    ).toBe(true);
   });
 
   test("all_tasks_done", () => {
@@ -1385,6 +1541,73 @@ describe("guards", () => {
     expect(GUARDS.all_tasks_done(empty)).toBe(false);
     expect(GUARDS.all_tasks_done(plan(false))).toBe(false);
     expect(GUARDS.all_tasks_done(plan(true))).toBe(true);
+  });
+
+  test("all_tasks_done split guards require a done plan and split on integration_pending", () => {
+    const pending = (all_tasks_done: boolean, integration_pending?: boolean) =>
+      context({
+        plan: planBlock({
+          all_tasks_done,
+          ...(integration_pending === undefined ? {} : { integration_pending }),
+        }),
+      });
+
+    expect(GUARDS.all_tasks_done_integration_pending(empty)).toBe(false);
+    expect(GUARDS.all_tasks_done_no_integration_pending(empty)).toBe(false);
+    expect(GUARDS.all_tasks_done_integration_pending(pending(false, true))).toBe(false);
+    expect(GUARDS.all_tasks_done_no_integration_pending(pending(false))).toBe(false);
+    expect(GUARDS.all_tasks_done_integration_pending(pending(true, true))).toBe(true);
+    expect(GUARDS.all_tasks_done_no_integration_pending(pending(true, true))).toBe(false);
+    expect(GUARDS.all_tasks_done_integration_pending(pending(true, false))).toBe(false);
+    expect(GUARDS.all_tasks_done_no_integration_pending(pending(true, false))).toBe(true);
+    expect(GUARDS.all_tasks_done_integration_pending(pending(true))).toBe(false);
+    expect(GUARDS.all_tasks_done_no_integration_pending(pending(true))).toBe(true);
+  });
+
+  test("reproduced_on_base requires reproduced and test_fails_on_base", () => {
+    expect(GUARDS.reproduced_on_base(empty)).toBe(false);
+    expect(
+      GUARDS.reproduced_on_base(
+        context({ reproduce: reproduceBlock({ reproduced: true, test_fails_on_base: false }) }),
+      ),
+    ).toBe(false);
+    expect(
+      GUARDS.reproduced_on_base(
+        context({ reproduce: reproduceBlock({ reproduced: false, test_fails_on_base: true }) }),
+      ),
+    ).toBe(false);
+    expect(
+      GUARDS.reproduced_on_base(
+        context({ reproduce: reproduceBlock({ reproduced: true, test_fails_on_base: true }) }),
+      ),
+    ).toBe(true);
+  });
+
+  test("reproduce attempt guards split at two and on ambiguity", () => {
+    const repro = (attempts: number, ambiguous?: boolean) =>
+      context({
+        reproduce: reproduceBlock({
+          reproduced: false,
+          test_fails_on_base: false,
+          attempts,
+          ...(ambiguous === undefined ? {} : { ambiguous }),
+        }),
+      });
+
+    expect(GUARDS.reproduce_attempts_lt_2(empty)).toBe(false);
+    expect(GUARDS.reproduce_attempts_gte_2_ambiguous(empty)).toBe(false);
+    expect(GUARDS.reproduce_attempts_gte_2_not_ambiguous(empty)).toBe(false);
+    expect(GUARDS.reproduce_attempts_lt_2(repro(0))).toBe(true);
+    expect(GUARDS.reproduce_attempts_lt_2(repro(1))).toBe(true);
+    expect(GUARDS.reproduce_attempts_gte_2_ambiguous(repro(1, true))).toBe(false);
+    expect(GUARDS.reproduce_attempts_gte_2_not_ambiguous(repro(1, false))).toBe(false);
+    expect(GUARDS.reproduce_attempts_lt_2(repro(2))).toBe(false);
+    expect(GUARDS.reproduce_attempts_gte_2_ambiguous(repro(2, true))).toBe(true);
+    expect(GUARDS.reproduce_attempts_gte_2_not_ambiguous(repro(2, true))).toBe(false);
+    expect(GUARDS.reproduce_attempts_gte_2_ambiguous(repro(2, false))).toBe(false);
+    expect(GUARDS.reproduce_attempts_gte_2_not_ambiguous(repro(2, false))).toBe(true);
+    expect(GUARDS.reproduce_attempts_gte_2_ambiguous(repro(2))).toBe(false);
+    expect(GUARDS.reproduce_attempts_gte_2_not_ambiguous(repro(2))).toBe(true);
   });
 
   test("handoff_done_valid requires status done and a valid schema", () => {
@@ -1426,6 +1649,43 @@ describe("guards", () => {
     expect(GUARDS.integrate_ok_direct(integrate(false, true))).toBe(false);
     expect(GUARDS.integrate_ok_direct(integrate(true, false))).toBe(false);
     expect(GUARDS.integrate_ok_direct(integrate(true, true))).toBe(true);
+  });
+
+  test("integrate_ok split guards require landing and a post gate and split on tasks_remaining", () => {
+    const integrate = (tasks_remaining?: boolean) =>
+      context({
+        integrate: {
+          landing_ok: true,
+          post_gate_pass: true,
+          repair_ok: true,
+          ...(tasks_remaining === undefined ? {} : { tasks_remaining }),
+        },
+      });
+
+    expect(GUARDS.integrate_ok_tasks_remaining(empty)).toBe(false);
+    expect(GUARDS.integrate_ok_direct(empty)).toBe(false);
+    expect(GUARDS.integrate_ok_tasks_remaining(integrate(true))).toBe(true);
+    expect(GUARDS.integrate_ok_direct(integrate(true))).toBe(false);
+    expect(GUARDS.integrate_ok_tasks_remaining(integrate(false))).toBe(false);
+    expect(GUARDS.integrate_ok_direct(integrate(false))).toBe(true);
+    expect(GUARDS.integrate_ok_tasks_remaining(integrate())).toBe(false);
+    expect(GUARDS.integrate_ok_direct(integrate())).toBe(true);
+    expect(
+      GUARDS.integrate_ok_tasks_remaining(
+        context({ integrate: integrateBlock({ landing_ok: false, tasks_remaining: true }) }),
+      ),
+    ).toBe(false);
+    expect(
+      GUARDS.integrate_ok_tasks_remaining(
+        context({ integrate: integrateBlock({ post_gate_pass: false, tasks_remaining: true }) }),
+      ),
+    ).toBe(false);
+    expect(
+      GUARDS.integrate_ok_direct(context({ integrate: integrateBlock({ landing_ok: false }) })),
+    ).toBe(false);
+    expect(
+      GUARDS.integrate_ok_direct(context({ integrate: integrateBlock({ post_gate_pass: false }) })),
+    ).toBe(false);
   });
 });
 
@@ -1672,6 +1932,14 @@ describe("execution guards", () => {
 
   test("every execution guard fails closed on a missing context", () => {
     const guards: readonly GuardId[] = [
+      "task_bugfix_unreproduced",
+      "all_tasks_done_integration_pending",
+      "all_tasks_done_no_integration_pending",
+      "reproduced_on_base",
+      "reproduce_attempts_lt_2",
+      "reproduce_attempts_gte_2_ambiguous",
+      "reproduce_attempts_gte_2_not_ambiguous",
+      "integrate_ok_tasks_remaining",
       "dispatch_blocked",
       "handoff_blocked",
       "handoff_failed_repair_ok",
@@ -2051,13 +2319,83 @@ describe("split rows are mutually exclusive", () => {
     ).toHaveLength(0);
   });
 
-  test("D-03 and D-04 never hold together", () => {
-    const ctx = context({ dispatch: { blocked: true }, plan: planBlock({ all_tasks_done: true }) });
+  test("D-01 and D-02 pick exactly one task_ready route", () => {
+    for (const task of [
+      taskBlock({ class: "bugfix", reproduced: false }),
+      taskBlock({ class: "bugfix" }),
+      taskBlock({ class: "bugfix", reproduced: true }),
+      taskBlock({ class: "feature" }),
+      taskBlock(),
+    ]) {
+      const ctx = context({ task });
+      const hits = [GUARDS.task_ready(ctx), GUARDS.task_bugfix_unreproduced(ctx)].filter(Boolean);
 
-    expect([GUARDS.all_tasks_done(ctx), GUARDS.dispatch_blocked(ctx)].filter(Boolean)).toHaveLength(
-      1,
-    );
-    expect(GUARDS.all_tasks_done(ctx)).toBe(true);
+      expect(hits).toHaveLength(1);
+    }
+  });
+
+  test("D-03a, D-03b and D-04 never hold together", () => {
+    for (const integration_pending of [true, false, undefined] as const) {
+      const ctx = context({
+        dispatch: { blocked: true },
+        plan: planBlock({
+          all_tasks_done: true,
+          ...(integration_pending === undefined ? {} : { integration_pending }),
+        }),
+      });
+      const hits = [
+        GUARDS.all_tasks_done_integration_pending(ctx),
+        GUARDS.all_tasks_done_no_integration_pending(ctx),
+        GUARDS.dispatch_blocked(ctx),
+      ].filter(Boolean);
+
+      expect(hits).toHaveLength(1);
+      expect(GUARDS.all_tasks_done_integration_pending(ctx)).toBe(integration_pending === true);
+      expect(GUARDS.all_tasks_done_no_integration_pending(ctx)).toBe(integration_pending !== true);
+    }
+  });
+
+  test("D-07, D-08a and D-08b pick exactly one not_reproduced route", () => {
+    for (const attempts of [0, 1, 2, 3]) {
+      for (const ambiguous of [true, false, undefined] as const) {
+        const ctx = context({
+          reproduce: reproduceBlock({
+            reproduced: false,
+            test_fails_on_base: false,
+            attempts,
+            ...(ambiguous === undefined ? {} : { ambiguous }),
+          }),
+        });
+        const hits = [
+          GUARDS.reproduce_attempts_lt_2(ctx),
+          GUARDS.reproduce_attempts_gte_2_ambiguous(ctx),
+          GUARDS.reproduce_attempts_gte_2_not_ambiguous(ctx),
+        ].filter(Boolean);
+
+        expect(hits).toHaveLength(1);
+      }
+    }
+  });
+
+  test("I-01a and I-01b pick exactly one integrate_ok route", () => {
+    for (const tasks_remaining of [true, false, undefined] as const) {
+      const ctx = context({
+        integrate: {
+          landing_ok: true,
+          post_gate_pass: true,
+          repair_ok: true,
+          ...(tasks_remaining === undefined ? {} : { tasks_remaining }),
+        },
+      });
+      const hits = [
+        GUARDS.integrate_ok_tasks_remaining(ctx),
+        GUARDS.integrate_ok_direct(ctx),
+      ].filter(Boolean);
+
+      expect(hits).toHaveLength(1);
+      expect(GUARDS.integrate_ok_tasks_remaining(ctx)).toBe(tasks_remaining === true);
+      expect(GUARDS.integrate_ok_direct(ctx)).toBe(tasks_remaining !== true);
+    }
   });
 
   test("D-09, D-10, D-11 and D-12 pick exactly one handoff route", () => {
@@ -2171,6 +2509,7 @@ describe("actions", () => {
       "design",
       "replan",
       "dispatch",
+      "reproduce",
       "gate",
       "verify",
       "integrate",

@@ -206,7 +206,16 @@ export type GuardId =
   | "no_critical_write"
   | "constraint_ambiguous"
   | "constraint_not_ambiguous"
-  | "transitions_gte_40";
+  | "transitions_gte_40"
+  // 0.4c reproduce and feature rows
+  | "task_bugfix_unreproduced"
+  | "all_tasks_done_integration_pending"
+  | "all_tasks_done_no_integration_pending"
+  | "reproduced_on_base"
+  | "reproduce_attempts_lt_2"
+  | "reproduce_attempts_gte_2_ambiguous"
+  | "reproduce_attempts_gte_2_not_ambiguous"
+  | "integrate_ok_tasks_remaining";
 
 /** Actions implemented in this slice. Descriptors live in actions.ts. */
 export type ActionId =
@@ -219,6 +228,7 @@ export type ActionId =
   | "design"
   | "replan"
   | "dispatch"
+  | "reproduce"
   | "gate"
   | "verify"
   | "integrate"
@@ -287,11 +297,25 @@ export interface TransitionContext {
     deps_ok: boolean;
     design_required: boolean;
     all_tasks_done: boolean;
+    integration_pending?: boolean;
     blocker?: "ambiguity" | "other";
   };
   design?: { adr_valid: boolean; blocked_reason?: "ambiguity" | "architecture" };
   replan?: { schema_valid: boolean };
-  task?: { ready: boolean; deps_ok: boolean; role_tier_ok: boolean; profile_ok: boolean };
+  task?: {
+    ready: boolean;
+    deps_ok: boolean;
+    role_tier_ok: boolean;
+    profile_ok: boolean;
+    class?: "bugfix" | "feature" | "refactor" | "research" | "review";
+    reproduced?: boolean;
+  };
+  reproduce?: {
+    reproduced: boolean;
+    test_fails_on_base: boolean;
+    attempts: number;
+    ambiguous?: boolean;
+  };
   dispatch?: { blocked: boolean };
   handoff?: {
     status: "done" | "blocked" | "failed";
@@ -311,7 +335,12 @@ export interface TransitionContext {
     repair_ok: boolean;
     blocked_reason?: "environment" | "ambiguity";
   };
-  integrate?: { landing_ok: boolean; post_gate_pass: boolean; repair_ok: boolean };
+  integrate?: {
+    landing_ok: boolean;
+    post_gate_pass: boolean;
+    repair_ok: boolean;
+    tasks_remaining?: boolean;
+  };
   infra?: { retry_ok: boolean };
   constraint?: { epoch_mismatch: boolean; ambiguous: boolean };
   blocked?: {

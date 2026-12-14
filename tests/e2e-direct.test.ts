@@ -281,7 +281,7 @@ describe("e2e direct path", () => {
       state,
       "integrate_ok",
       context({ integrate: integrateBlock({ landing_ok: true, post_gate_pass: true }) }),
-      "I-01",
+      "I-01b",
       "DONE",
       log,
     );

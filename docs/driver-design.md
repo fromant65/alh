@@ -106,17 +106,19 @@ src/driver/{run,dispatch,gate}.ts
 
 ## First slices
 
-Status (2026-12-14): 0.3 and 0.4a/0.4b1/0.4b2 are integrated. 0.4c (Reproduce +
-Feature branches) is deferred until the driver uses those paths.
+Status (2026-12-14): 0.3, 0.4a/b1/b2, 0.5a/b and 0.7a/b are integrated. 0.4c
+(Reproduce + Feature branches) is deferred until the driver uses those paths.
 
 1. ✅ **0.3 Artifact store**: put/get/stat, dedupe, atomic write, sidecar; tests.
 2. ✅ **0.4 FSM table**: states/events/table/guards/actions/step; 88 Direct rows;
    table tests. Split into 0.4a (engine + happy path), 0.4b1 (control rows),
    0.4b2 (execution/exception rows).
-3. ⏳ **0.5 Orchestrator conversation**: seed + conversation + fake decide; tests.
-4. ⏳ **0.6 Adapter + brief renderer**: CLI run, handoff file, agent config;
-   integration against OpenCode.
-5. ⏳ **0.7 Baseline gate**: run on base, cache by the gate key.
+3. ✅ **0.5 Orchestrator**: deterministic seed, conversation log, decide with
+   Ajv validation, one repair, decision event.
+4. ⏳ **0.6 Adapter**: CLI run, handoff file, agent config; integration against
+   OpenCode.
+5. ✅ **0.7 Brief**: spec artifact, verbatim check, ordered renderer with
+   validation, cached baseline gate.
 6. ⏳ **0.8 Driver loop**: wire FSM + ledger + gate + artifacts + adapter +
    conversation; first end-to-end Direct task.
 

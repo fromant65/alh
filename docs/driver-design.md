@@ -114,12 +114,13 @@ src/driver/{run,dispatch,gate}.ts
 ## First slices
 
 Status (2026-12-14): 0.3, 0.4 (a/b1/b2/c), 0.5a/b/c, 0.6a/b/c, 0.7a/b and
-0.8a/b are integrated. **Full real run verified**: `real-e2e-5`/`real-e2e-6`
+0.8a/b/c1a are integrated. **Full real run verified**: `real-e2e-5`/`real-e2e-6`
 used the real Go Orchestrator, the local OpenCode worker, the real gate and
 landing, and reached DONE (`dev/probes/0022-driver-e2e.md`). FSM has 95 rows
-(Direct, Feature, Bugfix); the driver loop is still Direct-only. Still open:
-Feature/Bugfix driver loop, TUI spec, OpenCode V2 setup, Docker evaluator,
-benchmark.
+(Direct, Feature, Bugfix); `runDirect` stays Direct-only and `runFeature`
+covers a single task through VERIFY + repair. Still open: Feature multi-task
+plans with deps (0.8c1b), Bugfix/REPRODUCE (0.8c2), TUI spec, OpenCode V2
+setup, Docker evaluator, benchmark.
 
 1. ✅ **0.3 Artifact store**: put/get/stat, dedupe, atomic write, sidecar; tests.
 2. ✅ **0.4 FSM table**: 95 rows across Direct, Feature and Reproduce/Bugfix;
@@ -133,7 +134,11 @@ benchmark.
 5. ✅ **0.7 Brief**: spec artifact, verbatim check, ordered renderer with
    validation, cached baseline gate.
 6. ✅ **0.8 Driver**: `runDirect`, real wiring, `harness run`; e2e probe DONE
-   with local model, real gate and landing. Feature/Bugfix driver loop pending.
+   with local model, real gate and landing. ✅ **0.8c1a**: `runFeature`
+   single-task with VERIFY (read-only verifier), repair R1–R6, synthetic gate
+   blockers, `SCHEMA_REPAIR`, verification artifacts and verify ledger events;
+   plan contract excludes verifier tasks. Pending: 0.8c1b multi-task, 0.8c2
+   Bugfix/REPRODUCE.
 
 ## Open questions for implementation
 

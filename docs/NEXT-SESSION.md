@@ -171,8 +171,9 @@ Tres artefactos separados:
 5g. ✅ **Driver 0.5c/0.6c/0.8**: cliente Go real con schemas self-contained; lock + land + publish; `runDirect`, wiring y `harness run`; **376 tests**. **Primer e2e real del driver**: modelo local, gate y landing reales, `DONE` (ver `dev/probes/0022-driver-e2e.md`).
 5h. ✅ **Run real completo** (`real-e2e-5`, y `real-e2e-6` sin `max_tokens`): Orchestrator Go real + worker OpenCode local + gate + landing. Go requiere `x-opencode-session` y user-agent propio; los contratos de decisión van en el system prompt; **sin cap de completion inventado** (lo aplica el provider/modelo). Resultado `DONE`, landed `7561c40…` en `harness/integration`; **381 tests**.
 5i. ✅ **FSM 0.4c**: **95 filas** con Reproduce y ramas Feature (`D-02`, `D-03a/b`, `D-06..D-08b`, `I-01a/b`); driver Direct sigue verde; **399 tests**.
-6. Pendiente: driver Feature/Bugfix loop, `docs/tui-spec.md`, config OpenCode V2, Docker evaluator, benchmark.
-7. Próximo: **slice 0.8c** — driver Feature/Bugfix + Verifier como estado FSM + repair R1–R6; Clarify diferido (D-22). El setup (TUI spec + evaluator Docker) va después.
+5j. ✅ **Driver 0.8c1a** (`dev-0028`): `runFeature` single-task con `VERIFY` (Verifier read-only T2 local), repair R1–R6 (batch único, `RepairDecision`, recheck blocker-scoped, findings nuevos advisory), blocker sintético del gate, `SCHEMA_REPAIR` máx 2, baseline/diff/gate/handoff como artifacts, ledger `verify_dispatched`/`verify_verdict`/re-dispatch por attempt, plan contract sin tareas verifier, CLI `--mode direct|feature`; Direct intacto; **417 tests**.
+6. Pendiente: 0.8c1b (Feature multi-tarea con deps), 0.8c2 (Bugfix/REPRODUCE), `docs/tui-spec.md`, config OpenCode V2, Docker evaluator, benchmark.
+7. Próximo: **0.8c1b** — plan multi-tarea con deps, selección ready determinística, worktree/base por tarea, landing por tarea (`I-01a` → `DISPATCH` / `I-01b` → `DONE`). Después 0.8c2. El setup (TUI spec + evaluator Docker) va después.
 
 Fase 0 restante: driver/FSM sobre el ledger y artifact store. Schemas, charters, roles/models/policies, ledger y gate ya existen.
 

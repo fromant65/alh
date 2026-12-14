@@ -113,16 +113,17 @@ src/driver/{run,dispatch,gate}.ts
 
 ## First slices
 
-Status (2026-12-14): 0.3, 0.4a/b1/b2, 0.5a/b/c, 0.6a/b/c, 0.7a/b and 0.8a/b are
-integrated. **Full real run verified**: `real-e2e-5` used the real Go
-Orchestrator, the local OpenCode worker, the real gate and landing, and reached
-DONE (`dev/probes/0022-driver-e2e.md`). Still open: 0.4c (Reproduce + Feature
-branches), TUI spec, OpenCode V2 setup, Docker evaluator, benchmark.
+Status (2026-12-14): 0.3, 0.4 (a/b1/b2/c), 0.5a/b/c, 0.6a/b/c, 0.7a/b and
+0.8a/b are integrated. **Full real run verified**: `real-e2e-5`/`real-e2e-6`
+used the real Go Orchestrator, the local OpenCode worker, the real gate and
+landing, and reached DONE (`dev/probes/0022-driver-e2e.md`). FSM has 95 rows
+(Direct, Feature, Bugfix); the driver loop is still Direct-only. Still open:
+Feature/Bugfix driver loop, TUI spec, OpenCode V2 setup, Docker evaluator,
+benchmark.
 
 1. ✅ **0.3 Artifact store**: put/get/stat, dedupe, atomic write, sidecar; tests.
-2. ✅ **0.4 FSM table**: states/events/table/guards/actions/step; 88 Direct rows;
-   table tests. Split into 0.4a (engine + happy path), 0.4b1 (control rows),
-   0.4b2 (execution/exception rows).
+2. ✅ **0.4 FSM table**: 95 rows across Direct, Feature and Reproduce/Bugfix;
+   guards/actions/step; table tests.
 3. ✅ **0.5 Orchestrator**: deterministic seed, conversation log, decide with
    Ajv validation, one repair, decision event; real Go client with bundled
    schemas and usage.
@@ -132,7 +133,7 @@ branches), TUI spec, OpenCode V2 setup, Docker evaluator, benchmark.
 5. ✅ **0.7 Brief**: spec artifact, verbatim check, ordered renderer with
    validation, cached baseline gate.
 6. ✅ **0.8 Driver**: `runDirect`, real wiring, `harness run`; e2e probe DONE
-   with local model, real gate and landing. 0.4c pending (Reproduce/Feature).
+   with local model, real gate and landing. Feature/Bugfix driver loop pending.
 
 ## Open questions for implementation
 

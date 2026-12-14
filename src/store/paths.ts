@@ -1,4 +1,6 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
 import * as path from "node:path";
 
 export class NotAGitRepoError extends Error {
@@ -48,4 +50,10 @@ export function runDir(root: string, runId: string): string {
 
 export function runLogPath(root: string, runId: string): string {
   return path.join(runDir(root, runId), "events.jsonl");
+}
+
+/** Stable project id: sha256(realpath(git-common-dir))[:16], shared by worktrees. */
+export function projectId(cwd: string): string {
+  const common = realpathSync(gitCommonDir(cwd));
+  return createHash("sha256").update(common).digest("hex").slice(0, 16);
 }

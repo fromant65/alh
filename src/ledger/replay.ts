@@ -36,6 +36,15 @@ export interface DecisionState {
   conversation_seq: number;
 }
 
+export interface LastTransition {
+  from: FsmState | null;
+  to: FsmState;
+  event?: string;
+  guard?: string;
+  actor?: string;
+  task_id?: string;
+}
+
 export interface RunState {
   run_id: string;
   started: boolean;
@@ -45,6 +54,7 @@ export interface RunState {
   state: FsmState | null;
   tasks: Record<string, TaskState>;
   decisions: DecisionState[];
+  last_transition: LastTransition | null;
   last_seq: number;
   outcome: RunOutcome | null;
 }
@@ -59,6 +69,7 @@ export function emptyState(runId: string): RunState {
     state: null,
     tasks: {},
     decisions: [],
+    last_transition: null,
     last_seq: -1,
     outcome: null,
   };
@@ -106,6 +117,14 @@ export function replay(runId: string, events: readonly LedgerEvent[]): RunState 
           );
         }
         state.state = event.state;
+        {
+          const transition: LastTransition = { from: event.from, to: event.state };
+          if (event.event !== undefined) transition.event = event.event;
+          if (event.guard !== undefined) transition.guard = event.guard;
+          if (event.actor !== undefined) transition.actor = event.actor;
+          if (event.task_id !== undefined) transition.task_id = event.task_id;
+          state.last_transition = transition;
+        }
         break;
 
       case "task_dispatched":

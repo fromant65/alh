@@ -9,6 +9,7 @@ import {
   ROLES,
   RUN_MODES,
   RUN_OUTCOMES,
+  TRANSITION_ACTORS,
   type FsmState,
   type GateResult,
   type HandoffStatus,
@@ -18,6 +19,7 @@ import {
   type RunMode,
   type RunOutcome,
 } from "./events";
+import { FSM_EVENTS } from "../fsm/types";
 import { replay } from "./replay";
 import { runLogPath } from "../store/paths";
 
@@ -107,6 +109,10 @@ export function parseEventLine(line: string, lineNo: number): LedgerEvent {
     case "state_entered":
       fieldEnum(raw, "state", FSM_STATES, lineNo);
       fieldNullableEnum(raw, "from", FSM_STATES, lineNo);
+      if (raw["event"] !== undefined) fieldEnum(raw, "event", FSM_EVENTS, lineNo);
+      if (raw["guard"] !== undefined) fieldString(raw, "guard", lineNo);
+      if (raw["actor"] !== undefined) fieldEnum(raw, "actor", TRANSITION_ACTORS, lineNo);
+      if (raw["task_id"] !== undefined) fieldString(raw, "task_id", lineNo);
       break;
     case "task_dispatched":
       fieldString(raw, "task_id", lineNo);

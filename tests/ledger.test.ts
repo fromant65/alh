@@ -240,3 +240,123 @@ describe("ledger decision events", () => {
     });
   });
 });
+
+describe("ledger transition metadata (D-17)", () => {
+  test("A3: state_entered metadata roundtrips and replay exposes last_transition", () => {
+    const repo = tempRepo();
+    const log = startedLog(repo);
+    log.append({ type: "state_entered", state: "INTAKE", from: null });
+    log.append({
+      type: "state_entered",
+      state: "TRIAGE",
+      from: "INTAKE",
+      event: "run_start",
+      guard: "always",
+      actor: "driver",
+    });
+    log.append({
+      type: "state_entered",
+      state: "PROFILE",
+      from: "TRIAGE",
+      event: "triage_decision",
+      guard: "decision_schema_valid",
+      actor: "driver",
+      task_id: "T-1",
+    });
+
+    const reopened = RunLog.open(storeRoot(repo), "run-1");
+    const events = readEvents(reopened.file);
+    expect(events[2]).toMatchObject({
+      type: "state_entered",
+      state: "TRIAGE",
+      from: "INTAKE",
+      event: "run_start",
+      guard: "always",
+      actor: "driver",
+    });
+    expect(events[3]).toMatchObject({
+      type: "state_entered",
+      state: "PROFILE",
+      from: "TRIAGE",
+      event: "triage_decision",
+      guard: "decision_schema_valid",
+      actor: "driver",
+      task_id: "T-1",
+    });
+
+    const state = replay("run-1", reopened.all());
+    expect(state.state).toBe("PROFILE");
+    expect(state.last_transition).toEqual({
+      from: "TRIAGE",
+      to: "PROFILE",
+      event: "triage_decision",
+      guard: "decision_schema_valid",
+      actor: "driver",
+      task_id: "T-1",
+    });
+    expect(replay("run-1", reopened.all().slice(0, 2)).last_transition).toEqual({
+      from: null,
+      to: "INTAKE",
+    });
+    expect(replay("run-1", []).last_transition).toBeNull();
+  });
+
+  test("A3: legacy state_entered events without metadata replay as {from,to} only", () => {
+    const repo = tempRepo();
+    const log = startedLog(repo);
+    log.append({ type: "state_entered", state: "INTAKE", from: null });
+    log.append({ type: "state_entered", state: "TRIAGE", from: "INTAKE" });
+
+    const state = replay("run-1", readEvents(log.file));
+    expect(state.state).toBe("TRIAGE");
+    expect(state.last_transition).toEqual({ from: "INTAKE", to: "TRIAGE" });
+    expect(Object.keys(state.last_transition ?? {}).sort()).toEqual(["from", "to"]);
+  });
+
+  test("A3: parseEventLine validates optional transition metadata", () => {
+    const base = {
+      v: 1,
+      seq: 1,
+      ts: "2026-01-01T00:00:00.000Z",
+      run_id: "run-1",
+      type: "state_entered",
+      state: "PROFILE",
+      from: "TRIAGE",
+      event: "triage_decision",
+      guard: "decision_schema_valid",
+      actor: "driver",
+      task_id: "T-1",
+    };
+
+    expect(parseEventLine(JSON.stringify(base), 2)).toMatchObject(base);
+
+    const legacy = {
+      v: 1,
+      seq: 1,
+      ts: "2026-01-01T00:00:00.000Z",
+      run_id: "run-1",
+      type: "state_entered",
+      state: "TRIAGE",
+      from: "INTAKE",
+    };
+    expect(parseEventLine(JSON.stringify(legacy), 2)).toMatchObject(legacy);
+
+    const cases: Array<Record<string, unknown>> = [
+      { ...base, event: "not_an_event" },
+      { ...base, event: 42 },
+      { ...base, event: null },
+      { ...base, guard: "" },
+      { ...base, guard: 42 },
+      { ...base, guard: null },
+      { ...base, actor: "human" },
+      { ...base, actor: 42 },
+      { ...base, actor: null },
+      { ...base, task_id: "" },
+      { ...base, task_id: 42 },
+      { ...base, task_id: null },
+    ];
+    for (const bad of cases) {
+      expect(() => parseEventLine(JSON.stringify(bad), 2)).toThrow(LedgerCorruptError);
+    }
+  });
+});

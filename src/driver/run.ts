@@ -1,0 +1,563 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import * as path from "node:path";
+import { ArtifactStore } from "../artifacts/store";
+import { renderBrief } from "../brief/render";
+import { persistSpec } from "../brief/spec";
+import { step } from "../fsm/step";
+import { TABLE } from "../fsm/table";
+import type { FsmEvent, FsmState, TransitionContext } from "../fsm/types";
+import { runGate } from "../gate/run";
+import { HANDOFF_STATUSES, type HandoffStatus, type NewEvent } from "../ledger/events";
+import { RunLog } from "../ledger/log";
+import { landTask } from "../landing/land";
+import { ConversationLog } from "../orchestrator/conversation";
+import { buildSeed } from "../orchestrator/seed";
+import { projectId, runDir as resolveRunDir } from "../store/paths";
+
+export type DecisionKind = "triage" | "plan";
+
+export interface DecideRequest {
+  kind: DecisionKind;
+  event: unknown;
+  conversation: ConversationLog;
+  artifacts: ArtifactStore;
+  runId: string;
+}
+export type DecideFn = (input: DecideRequest) => Promise<{
+  decision: unknown;
+  decisionRef: string;
+  conversationSeq: number;
+}>;
+
+export interface RoleRunRequest {
+  role: "builder" | "verifier" | "researcher" | "architect";
+  worktree: string;
+  tempDir: string;
+  briefPath: string;
+  handoffPath: string;
+  message: string;
+  model: string;
+}
+export type RunRoleFn = (input: RoleRunRequest) => Promise<{
+  handoff: Record<string, unknown>;
+}>;
+
+export interface DirectRunInput {
+  projectRoot: string;
+  storeRoot: string;
+  worktreeRoot: string;
+  runId: string;
+  goal: string;
+  requestText: string;
+  constraints: readonly string[];
+  charter: string;
+  model: string;
+  risk: "low" | "medium";
+  profile: "1m" | "p4-256k" | "current";
+  requires: { min_context_tokens: number; slots: number; tool_calling: boolean };
+  commands: Array<{ id: string; cmd: string; cwd: string; timeout_s: number }>;
+  gateCommand: string[];
+  gateCommandId: string;
+  decide: DecideFn;
+  runRole: RunRoleFn;
+  baseCommit?: string;
+  branch?: string;
+}
+export interface DirectRunResult {
+  runId: string;
+  outcome: "done" | "escalated";
+  finalState: FsmState;
+  landedCommit?: string;
+  integrationRef?: string;
+  gateTree?: string;
+}
+
+export class DriverError extends Error {
+  constructor(
+    readonly step: string,
+    message: string,
+  ) {
+    super(`${step}: ${message}`);
+    this.name = "DriverError";
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function git(cwd: string, args: readonly string[]): string {
+  try {
+    return execFileSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: 256 * 1024 * 1024,
+    }).trim();
+  } catch (error) {
+    throw new Error(`git ${args.join(" ")} failed in ${cwd}: ${messageOf(error)}`);
+  }
+}
+
+function initialCounters(): TransitionContext["counters"] {
+  return {
+    repair: 0,
+    verify: 0,
+    replan: 0,
+    schema_repair: 0,
+    handoff_invalid: 0,
+    infra_retry: 0,
+    stall: 0,
+    transitions: 0,
+  };
+}
+
+interface PlanTask {
+  id: string;
+  acceptance: string[];
+  paths?: string[];
+}
+
+function parseFirstPlanTask(decision: unknown): PlanTask {
+  if (!isRecord(decision)) {
+    throw new DriverError("task", "plan decision must be an object");
+  }
+  const tasks = decision["tasks"];
+  if (!Array.isArray(tasks) || tasks.length === 0) {
+    throw new DriverError("task", "plan decision must contain at least one task");
+  }
+  const raw = tasks[0];
+  if (!isRecord(raw)) {
+    throw new DriverError("task", "first plan task must be an object");
+  }
+  const id = raw["id"];
+  if (typeof id !== "string" || id.length === 0) {
+    throw new DriverError("task", "first plan task must have a non-empty id");
+  }
+  const role = raw["role"];
+  if (role !== "builder") {
+    throw new DriverError(
+      "task",
+      `first plan task must have role 'builder', got ${JSON.stringify(role)}`,
+    );
+  }
+  const deps = raw["deps"];
+  if (!Array.isArray(deps) || deps.length !== 0) {
+    throw new DriverError("task", "first plan task must have no dependencies");
+  }
+  const acceptanceRaw = raw["acceptance"];
+  if (
+    !Array.isArray(acceptanceRaw) ||
+    acceptanceRaw.some((item) => typeof item !== "string")
+  ) {
+    throw new DriverError("task", "first plan task acceptance must be an array of strings");
+  }
+  const acceptance = acceptanceRaw as string[];
+
+  let paths: string[] | undefined;
+  const pathsRaw = raw["paths"];
+  if (pathsRaw !== undefined) {
+    if (
+      !Array.isArray(pathsRaw) ||
+      pathsRaw.some((item) => typeof item !== "string")
+    ) {
+      throw new DriverError("task", "first plan task paths must be an array of strings");
+    }
+    if (pathsRaw.length > 0) paths = pathsRaw as string[];
+  }
+
+  const task: PlanTask = { id, acceptance };
+  if (paths !== undefined) task.paths = paths;
+  return task;
+}
+
+function resolveModel(model: string): { provider: string; model: string } {
+  const slash = model.indexOf("/");
+  return {
+    provider: slash > 0 ? model.slice(0, slash) : model,
+    model,
+  };
+}
+
+/**
+ * Drive one Direct run end to end. The Orchestrator decisions and role
+ * execution are injected; git worktrees, gate, landing, artifacts, conversation
+ * and ledger are real.
+ */
+export async function runDirect(input: DirectRunInput): Promise<DirectRunResult> {
+  let stage = "resolve";
+  try {
+    const projectRoot = path.resolve(input.projectRoot);
+    const storeRoot = path.resolve(input.storeRoot);
+    const worktreeRoot = path.resolve(input.worktreeRoot);
+    const baseCommit = input.baseCommit ?? git(projectRoot, ["rev-parse", "HEAD"]);
+    const branch =
+      input.branch ?? git(projectRoot, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    const pid = projectId(projectRoot);
+
+    stage = "spec";
+    const runDirPath = resolveRunDir(storeRoot, input.runId);
+    mkdirSync(runDirPath, { recursive: true });
+    const artifacts = ArtifactStore.open(storeRoot);
+    const specStat = persistSpec(artifacts, input.requestText, { runId: input.runId });
+    const specRef = specStat.ref;
+
+    stage = "seed";
+    const seed = buildSeed({
+      charter: input.charter,
+      goal: input.goal,
+      constraints: input.constraints,
+      repo: {
+        base_commit: baseCommit,
+        branch,
+        worktree: projectRoot,
+      },
+      spec_ref: specRef,
+      constraint_epoch: 0,
+    });
+    const conversation = ConversationLog.open(runDirPath);
+    for (const message of seed) {
+      conversation.append({
+        role: message.role,
+        kind: "seed",
+        content: message.content,
+      });
+    }
+
+    stage = "ledger";
+    const log = RunLog.open(storeRoot, input.runId);
+    log.append({
+      type: "run_started",
+      mode: "direct",
+      goal: input.goal,
+      constraint_epoch: 0,
+    });
+    log.append({ type: "state_entered", state: "INTAKE", from: null });
+
+    let state: FsmState = "INTAKE";
+    const counters = initialCounters();
+
+    const transition = (
+      event: FsmEvent,
+      overrides: Omit<Partial<TransitionContext>, "counters"> = {},
+      taskId?: string,
+    ): void => {
+      const result = step(TABLE, state, event, { ...overrides, counters });
+      if (result.to === "origin" || result.to === "terminal") {
+        throw new DriverError(
+          "fsm",
+          `row ${result.row.id} produced unsupported target ${result.to}`,
+        );
+      }
+      const from = state;
+      state = result.to;
+      counters.transitions += 1;
+      const ledgerEvent: Extract<NewEvent, { type: "state_entered" }> = {
+        type: "state_entered",
+        state,
+        from,
+        event,
+        guard: result.row.guard,
+        actor: "driver",
+        ...(taskId !== undefined ? { task_id: taskId } : {}),
+      };
+      log.append(ledgerEvent);
+    };
+
+    stage = "intake";
+    transition("run_start", {}, undefined);
+
+    stage = "triage";
+    const triageResult = await input.decide({
+      kind: "triage",
+      event: { goal: input.goal, spec_ref: specRef },
+      conversation,
+      artifacts,
+      runId: input.runId,
+    });
+    log.append({
+      type: "decision",
+      kind: "triage",
+      decision_ref: triageResult.decisionRef,
+      conversation_seq: triageResult.conversationSeq,
+    });
+    transition("triage_decision", { decision: { schema_valid: true } });
+
+    stage = "profile";
+    transition("profile_ok", {
+      profile: {
+        matches_task: true,
+        no_active_workers: true,
+        switch_attempts: 0,
+        props_match: true,
+        ambiguity_target: "high",
+      },
+    });
+
+    stage = "plan";
+    const planResult = await input.decide({
+      kind: "plan",
+      event: { goal: input.goal, spec_ref: specRef },
+      conversation,
+      artifacts,
+      runId: input.runId,
+    });
+    log.append({
+      type: "decision",
+      kind: "plan",
+      decision_ref: planResult.decisionRef,
+      conversation_seq: planResult.conversationSeq,
+    });
+    transition("plan_ready", {
+      plan: {
+        valid: true,
+        deps_ok: true,
+        design_required: false,
+        all_tasks_done: false,
+      },
+    });
+
+    stage = "task";
+    const task = parseFirstPlanTask(planResult.decision);
+
+    stage = "worktree";
+    const worktree = path.join(worktreeRoot, pid, "tasks", input.runId);
+    const taskBranch = `harness/task/${input.runId}`;
+    mkdirSync(path.dirname(worktree), { recursive: true });
+    git(projectRoot, ["worktree", "add", "-b", taskBranch, worktree, baseCommit]);
+    const tempDir = path.join(runDirPath, "tasks", task.id, "tmp");
+    mkdirSync(tempDir, { recursive: true });
+
+    stage = "brief";
+    const allowedPaths = task.paths !== undefined ? task.paths : ["."];
+    const acceptanceCriteria = task.acceptance.map((text, index) => ({
+      id: `${task.id}-AC${index + 1}`,
+      text,
+      verification_method: "test",
+    }));
+    const resolvedModel = resolveModel(input.model);
+    const draft: Record<string, unknown> = {
+      brief_version: "1.1",
+      task_id: task.id,
+      run_id: input.runId,
+      role: "builder",
+      phase: "implement",
+      goal: input.goal,
+      context: input.goal,
+      scope: [...allowedPaths],
+      non_goals: [],
+      acceptance_criteria: acceptanceCriteria,
+      constraints: [...input.constraints],
+      allowed_paths: [...allowedPaths],
+      spec_ref: specRef,
+      worktree,
+      base_commit: baseCommit,
+      temp_dir: tempDir,
+      commands: input.commands.map((command) => ({ ...command })),
+      requires: { ...input.requires },
+      known_base_failures: [],
+      risk: input.risk,
+      profile: input.profile,
+      constraint_epoch: 0,
+      attempt: 1,
+      model_resolution: {
+        role: "builder",
+        tier: "exec",
+        provider: resolvedModel.provider,
+        model: resolvedModel.model,
+      },
+      permission_profile: {
+        read: "repo",
+        write: "worktree",
+        shell: "allowlist",
+        network: "none",
+        secrets: "deny",
+        external_dirs: [tempDir],
+      },
+      expected_output: "builder_handoff_v1.1",
+    };
+
+    let briefJson: string;
+    try {
+      briefJson = renderBrief(draft).json;
+    } catch (error) {
+      throw new DriverError("brief", messageOf(error));
+    }
+    const briefPath = path.join(tempDir, "brief.json");
+    const handoffPath = path.join(tempDir, "handoff.json");
+    writeFileSync(briefPath, briefJson);
+
+    stage = "dispatch";
+    transition(
+      "task_ready",
+      {
+        task: {
+          ready: true,
+          deps_ok: true,
+          role_tier_ok: true,
+          profile_ok: true,
+        },
+      },
+      task.id,
+    );
+    log.append({
+      type: "task_dispatched",
+      task_id: task.id,
+      role: "builder",
+      attempt: 1,
+    });
+
+    const message =
+      `Read the task brief at ${briefPath} and follow it. ` +
+      `Write your Builder handoff JSON to ${handoffPath}. Do not commit.`;
+    stage = "run_role";
+    const roleResult = await input.runRole({
+      role: "builder",
+      worktree,
+      tempDir,
+      briefPath,
+      handoffPath,
+      message,
+      model: input.model,
+    });
+
+    stage = "handoff";
+    const handoff = roleResult.handoff;
+    if (!isRecord(handoff)) {
+      throw new DriverError("handoff", "runRole returned an invalid handoff");
+    }
+    const rawStatus = handoff["status"];
+    if (
+      typeof rawStatus !== "string" ||
+      !(HANDOFF_STATUSES as readonly string[]).includes(rawStatus)
+    ) {
+      throw new DriverError(
+        "handoff",
+        `invalid handoff status: ${JSON.stringify(rawStatus)}`,
+      );
+    }
+    const status = rawStatus as HandoffStatus;
+    log.append({
+      type: "handoff_received",
+      task_id: task.id,
+      status,
+    });
+    if (status !== "done") {
+      throw new DriverError(
+        "handoff",
+        `handoff status '${status}' is not supported in this slice`,
+      );
+    }
+
+    transition(
+      "worker_handoff",
+      { handoff: { status: "done", schema_valid: true, repair_ok: false } },
+      task.id,
+    );
+
+    stage = "gate";
+    const gateDir = path.join(runDirPath, "gate");
+    const gateResult = runGate({
+      worktree,
+      command: input.gateCommand,
+      commandId: input.gateCommandId,
+      logPath: path.join(gateDir, "gate.log"),
+      sealPath: path.join(gateDir, "gate.seal.json"),
+    });
+    const seal = gateResult.seal;
+    if (
+      gateResult.outcome === "invalid" ||
+      seal === null ||
+      (seal.result !== "pass" && seal.result !== "fail")
+    ) {
+      throw new DriverError(
+        "gate",
+        gateResult.reason ?? `gate outcome '${gateResult.outcome}' is not sealed as pass/fail`,
+      );
+    }
+    log.append({
+      type: "gate_sealed",
+      task_id: task.id,
+      command_id: seal.command_id,
+      tree_hash: seal.tree_hash,
+      result: seal.result,
+    });
+
+    if (seal.result === "fail") {
+      // Repair is out of scope for 0.8a: exhausted repair budget selects G-03.
+      counters.repair = 2;
+      transition(
+        "gate_fail",
+        {
+          gate: {
+            result: "fail",
+            test_integrity: true,
+            tree_match: true,
+            orchestrated: false,
+          },
+        },
+        task.id,
+      );
+      return {
+        runId: input.runId,
+        outcome: "escalated",
+        finalState: state,
+        gateTree: seal.tree_hash,
+      };
+    }
+
+    transition(
+      "gate_pass",
+      {
+        gate: {
+          result: "pass",
+          test_integrity: true,
+          tree_match: true,
+          orchestrated: false,
+        },
+      },
+      task.id,
+    );
+
+    stage = "integrate";
+    const landed = landTask({
+      projectRoot,
+      storeRoot,
+      worktreeRoot,
+      projectId: pid,
+      baseCommit,
+      verifiedTree: seal.tree_hash,
+      taskId: task.id,
+      message: `land ${input.runId} ${task.id}`,
+      postGate: {
+        command: input.gateCommand,
+        commandId: input.gateCommandId,
+      },
+    });
+
+    stage = "finish";
+    transition(
+      "integrate_ok",
+      { integrate: { landing_ok: true, post_gate_pass: true, repair_ok: false } },
+      task.id,
+    );
+    log.append({ type: "run_finished", outcome: "done" });
+
+    return {
+      runId: input.runId,
+      outcome: "done",
+      finalState: state,
+      landedCommit: landed.landedCommit,
+      integrationRef: landed.integrationRef,
+      gateTree: seal.tree_hash,
+    };
+  } catch (error) {
+    if (error instanceof DriverError) throw error;
+    throw new DriverError(stage, messageOf(error));
+  }
+}

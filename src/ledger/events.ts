@@ -1,5 +1,5 @@
 import type { DecisionKind } from "../orchestrator/types";
-import type { FsmState } from "../fsm/types";
+import type { FsmEvent, FsmState } from "../fsm/types";
 
 export const LEDGER_VERSION = 1 as const;
 
@@ -8,18 +8,25 @@ export type Role = "builder" | "verifier" | "researcher" | "architect";
 
 // The FSM owns the state vocabulary; the ledger depends on it, never the reverse.
 export { FSM_STATES } from "../fsm/types";
-export type { FsmState };
+export type { FsmEvent, FsmState };
 export type { DecisionKind };
 
 export type HandoffStatus = "done" | "blocked" | "failed";
 export type GateResult = "pass" | "fail";
 export type RunOutcome = "done" | "failed" | "aborted";
+export type TransitionActor = "driver" | "worker" | "verifier" | "orchestrator";
 
 export const RUN_MODES: readonly RunMode[] = ["direct", "feature", "bugfix"];
 export const ROLES: readonly Role[] = ["builder", "verifier", "researcher", "architect"];
 export const HANDOFF_STATUSES: readonly HandoffStatus[] = ["done", "blocked", "failed"];
 export const GATE_RESULTS: readonly GateResult[] = ["pass", "fail"];
 export const RUN_OUTCOMES: readonly RunOutcome[] = ["done", "failed", "aborted"];
+export const TRANSITION_ACTORS: readonly TransitionActor[] = [
+  "driver",
+  "worker",
+  "verifier",
+  "orchestrator",
+];
 export const DECISION_KINDS: readonly DecisionKind[] = [
   "triage",
   "plan",
@@ -39,7 +46,15 @@ export interface EventEnvelope {
 /** Event payloads accepted by RunLog.append. The envelope is added by the writer. */
 export type NewEvent =
   | { type: "run_started"; mode: RunMode; goal: string; constraint_epoch: number }
-  | { type: "state_entered"; state: FsmState; from: FsmState | null }
+  | {
+      type: "state_entered";
+      state: FsmState;
+      from: FsmState | null;
+      event?: FsmEvent;
+      guard?: string;
+      actor?: TransitionActor;
+      task_id?: string;
+    }
   | { type: "task_dispatched"; task_id: string; role: Role; attempt: number }
   | { type: "handoff_received"; task_id: string; status: HandoffStatus }
   | {

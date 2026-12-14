@@ -172,7 +172,7 @@ Tres artefactos separados:
 5h. ✅ **Run real completo** (`real-e2e-5`, y `real-e2e-6` sin `max_tokens`): Orchestrator Go real + worker OpenCode local + gate + landing. Go requiere `x-opencode-session` y user-agent propio; los contratos de decisión van en el system prompt; **sin cap de completion inventado** (lo aplica el provider/modelo). Resultado `DONE`, landed `7561c40…` en `harness/integration`; **381 tests**.
 5i. ✅ **FSM 0.4c**: **95 filas** con Reproduce y ramas Feature (`D-02`, `D-03a/b`, `D-06..D-08b`, `I-01a/b`); driver Direct sigue verde; **399 tests**.
 6. Pendiente: driver Feature/Bugfix loop, `docs/tui-spec.md`, config OpenCode V2, Docker evaluator, benchmark.
-7. Próximo: setup (TUI spec + evaluator Docker) o driver Feature/Bugfix.
+7. Próximo: **slice 0.8c** — driver Feature/Bugfix + Verifier como estado FSM + repair R1–R6; Clarify diferido (D-22). El setup (TUI spec + evaluator Docker) va después.
 
 Fase 0 restante: driver/FSM sobre el ledger y artifact store. Schemas, charters, roles/models/policies, ledger y gate ya existen.
 

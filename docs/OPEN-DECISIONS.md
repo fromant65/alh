@@ -117,6 +117,12 @@ Convención: `[P0]` bloquea el primer código; `[P1]` se decide durante el prime
 - Driver renderiza el brief; `spec_ref` lo persiste el driver al inicio; acceptance/constraints verbatim con check de substring; `known_base_failures` desde baseline gate cacheado por `(base_commit, command_id, env_hash)`; orden de render fijo con golden test.
 - **Detalle completo:** `docs/driver-design.md`.
 
+### D-22 — Driver 0.8c: Feature/Bugfix loop — ✅ RESUELTO (a implementar)
+- **Verifier = estado FSM `VERIFY` (G-01a)** para toda tarea orquestada; el Orchestrator no planifica tareas de verificación. Los planes son unidades de trabajo (builder/researcher/architect).
+- **Clarify diferido:** no hay canal `ask_user` en el CLI headless; ambigüedad → assumptions o `ESCALATE`. Las filas C quedan en la tabla para el setup de la TUI.
+- **Findings sintéticos del gate:** un gate fail se convierte en `{severity:"blocker", issue:"gate failed: <command>", evidence_ref:<seal>}` para alimentar R1/RepairDecision, sin inventar un Verifier.
+- **Próximo slice:** 0.8c (driver Feature/Bugfix + Verifier + repair).
+
 ---
 
 ## P1 — decidir durante el primer slice

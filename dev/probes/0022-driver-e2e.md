@@ -354,3 +354,29 @@ Result details:
   the integration tree contains `hello.txt` whose content is `hello`.
 - Main worktree unchanged: HEAD `940de41e2ed00dc5dd37058139322e2f62a0d9bd` on
   `main`, `git status --porcelain` empty.
+
+## Addendum — task 0026: no harness-invented completion cap
+
+The 16384 default introduced in task 0024 was still a harness-invented cap. A
+real API probe with the same composed charter + seed + triage event prompt
+compared omitting `max_tokens` against an explicit ceiling:
+
+| Request | HTTP | finish_reason | content | reasoning | usage |
+| --- | --- | --- | --- | --- | --- |
+| no `max_tokens` (provider applies model limit) | 200 | `stop` | 379 chars | 461 chars | completion 198 / reasoning 111 |
+| `max_tokens: 131072` | 200 | `stop` | 395 chars | — | completion 165 / reasoning 73 |
+
+Both return valid content with `finish_reason: "stop"`: the Go provider already
+applies the model's own output limit when `max_tokens` is omitted. Context window
+and output ceiling are different things: 1M is the total context window, while
+the model's output limit is in the catalog (DeepSeek 384k, local Qwen 65k).
+
+Rule: **no harness-invented completion cap**. `GoChatClient` omits `max_tokens`
+from the request body unless a caller explicitly passes `maxTokens`. If a
+completion cap is ever needed, derive it from the model's catalog
+`limit.output`, never from the context window (e.g. never `context/8`).
+
+Fix: removed `DEFAULT_MAX_TOKENS` and the `#maxTokens` default; the optional
+`maxTokens` override is preserved and included only when provided. Fake-fetch
+tests assert the default body has no `max_tokens` key and an explicit
+`maxTokens: 131072` is sent.

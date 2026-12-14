@@ -20,7 +20,6 @@ export interface GoChatClientOptions {
 
 const DEFAULT_BASE_URL = "https://opencode.ai/inference/go";
 const DEFAULT_TIMEOUT_MS = 120_000;
-const DEFAULT_MAX_TOKENS = 16384;
 const DEFAULT_TEMPERATURE = 0;
 const MAX_ERROR_BODY_CHARS = 1000;
 const USER_AGENT = "local-harness/0.1";
@@ -151,7 +150,7 @@ export class GoChatClient implements ChatClient {
   readonly #baseUrl: string;
   readonly #fetch: FetchLike;
   readonly #timeoutMs: number;
-  readonly #maxTokens: number;
+  readonly #maxTokens: number | undefined;
   readonly #temperature: number;
 
   constructor(options: GoChatClientOptions) {
@@ -162,7 +161,7 @@ export class GoChatClient implements ChatClient {
     this.#fetch =
       options.fetch ?? ((input, init) => globalThis.fetch(input, init));
     this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    this.#maxTokens = options.maxTokens ?? DEFAULT_MAX_TOKENS;
+    this.#maxTokens = options.maxTokens;
     this.#temperature = options.temperature ?? DEFAULT_TEMPERATURE;
   }
 
@@ -180,7 +179,9 @@ export class GoChatClient implements ChatClient {
         json_schema: { name: input.schemaName, schema: input.schema },
       },
       temperature: this.#temperature,
-      max_tokens: this.#maxTokens,
+      // No default completion cap: the provider applies the model's own
+      // output limit. Include max_tokens only when a caller passes one.
+      ...(this.#maxTokens !== undefined ? { max_tokens: this.#maxTokens } : {}),
     };
     const headers: Record<string, string> = {
       authorization: `Bearer ${this.#apiKey}`,

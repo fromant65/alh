@@ -9,6 +9,22 @@ function counter(ctx: TransitionContext, key: keyof TransitionContext["counters"
 }
 
 /**
+ * `repair_ok` is the spec ceiling, not a step to exhaust: below two repair
+ * cycles there is budget, at two or more the row escalates.
+ */
+function repairBudgetAvailable(ctx: TransitionContext): boolean {
+  return counter(ctx, "repair") < 2;
+}
+
+/**
+ * `infra.retry_ok` is the driver's precomputed retry signal; the counter is
+ * added as the spec ceiling (`infra_retry < 3`) so a stale signal cannot loop.
+ */
+function infraRetryOk(ctx: TransitionContext): boolean {
+  return ctx.infra?.retry_ok === true && counter(ctx, "infra_retry") < 3;
+}
+
+/**
  * Pure guard registry. Every guard reads only the transition context: no
  * clock, no I/O, no mutation. Missing context is a false guard (fail closed).
  */
@@ -35,7 +51,8 @@ export const GUARDS: Record<GuardId, (ctx: TransitionContext) => boolean> = {
   gate_pass_direct: (ctx) =>
     ctx.gate?.result === "pass" &&
     ctx.gate.test_integrity === true &&
-    ctx.gate.tree_match === true,
+    ctx.gate.tree_match === true &&
+    ctx.gate.orchestrated !== true,
 
   integrate_ok_direct: (ctx) =>
     ctx.integrate?.landing_ok === true && ctx.integrate.post_gate_pass === true,
@@ -114,4 +131,99 @@ export const GUARDS: Record<GuardId, (ctx: TransitionContext) => boolean> = {
   replan_counter_gte_2: (ctx) => counter(ctx, "replan") >= 2,
 
   replan_schema_valid: (ctx) => ctx.replan?.schema_valid === true,
+
+  // §3.4 Dispatch / build
+  dispatch_blocked: (ctx) =>
+    ctx.dispatch?.blocked === true && ctx.plan?.all_tasks_done !== true,
+
+  handoff_blocked: (ctx) => ctx.handoff?.status === "blocked",
+
+  handoff_failed_repair_ok: (ctx) =>
+    ctx.handoff?.status === "failed" && ctx.handoff.repair_ok === true,
+
+  handoff_failed_repair_exhausted: (ctx) =>
+    ctx.handoff?.status === "failed" && ctx.handoff.repair_ok === false,
+
+  handoff_invalid_lt_2: (ctx) => counter(ctx, "handoff_invalid") < 2,
+
+  handoff_invalid_gte_2: (ctx) => counter(ctx, "handoff_invalid") >= 2,
+
+  infra_retry_ok: infraRetryOk,
+
+  // §3.5 Gate / verify / repair
+  gate_pass_orchestrated: (ctx) =>
+    ctx.gate?.result === "pass" &&
+    ctx.gate.test_integrity === true &&
+    ctx.gate.tree_match === true &&
+    ctx.gate.orchestrated === true,
+
+  gate_repair_ok: repairBudgetAvailable,
+
+  gate_repair_exhausted: (ctx) => counter(ctx, "repair") >= 2,
+
+  verify_pass_ready: (ctx) =>
+    ctx.verify?.no_blocking_findings === true && ctx.verify.criteria_met === true,
+
+  verify_repair_ok: (ctx) => ctx.verify?.repair_ok === true,
+
+  verify_repair_exhausted: (ctx) => ctx.verify?.repair_ok === false,
+
+  verify_blocked_environment: (ctx) => ctx.verify?.blocked_reason === "environment",
+
+  verify_blocked_ambiguity: (ctx) => ctx.verify?.blocked_reason === "ambiguity",
+
+  constraint_epoch_mismatch: (ctx) => ctx.constraint?.epoch_mismatch === true,
+
+  repair_counter_lt_2: repairBudgetAvailable,
+
+  repair_counter_gte_2: (ctx) => counter(ctx, "repair") >= 2,
+
+  // §3.6 Integrate / exceptions
+  integrate_repair_ok: (ctx) => ctx.integrate?.repair_ok === true,
+
+  integrate_repair_exhausted: (ctx) => ctx.integrate?.repair_ok === false,
+
+  blocked_ambiguity: (ctx) => ctx.blocked?.reason === "ambiguity",
+
+  blocked_brief_or_artifact_repairable: (ctx) => {
+    const blocked = ctx.blocked;
+    return (
+      blocked !== undefined &&
+      (blocked.reason === "brief" || blocked.reason === "artifact") &&
+      blocked.repairable === true
+    );
+  },
+
+  blocked_brief_or_artifact_unrepairable: (ctx) => {
+    const blocked = ctx.blocked;
+    return (
+      blocked !== undefined &&
+      (blocked.reason === "brief" || blocked.reason === "artifact") &&
+      blocked.repairable === false
+    );
+  },
+
+  blocked_architecture: (ctx) => ctx.blocked?.reason === "architecture",
+
+  blocked_environment_retry_ok: (ctx) =>
+    ctx.blocked?.reason === "environment" && infraRetryOk(ctx),
+
+  blocked_environment_retry_exhausted: (ctx) =>
+    ctx.blocked?.reason === "environment" && ctx.infra !== undefined && !infraRetryOk(ctx),
+
+  blocked_permission: (ctx) => ctx.blocked?.reason === "permission",
+
+  blocked_dependency_or_scope: (ctx) =>
+    ctx.blocked?.reason === "dependency" || ctx.blocked?.reason === "scope",
+
+  blocked_human_decision: (ctx) => ctx.blocked?.reason === "human_decision",
+
+  // §3.7 Global
+  no_critical_write: (ctx) => ctx.pause?.no_critical_write === true,
+
+  constraint_ambiguous: (ctx) => ctx.constraint?.ambiguous === true,
+
+  constraint_not_ambiguous: (ctx) => ctx.constraint?.ambiguous === false,
+
+  transitions_gte_40: (ctx) => counter(ctx, "transitions") >= 40,
 };

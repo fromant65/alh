@@ -1,24 +1,28 @@
 import type { FsmState, TransitionRow } from "./types";
 
 /**
- * Transition table, slice 0.4b1: Direct happy path, global abort/safety,
- * terminal close and the control rows (triage repair, profile switch, clarify,
- * plan, design, replan). Ids match docs/fsm-spec.md §3.
+ * Transition table, slice 0.4b2: the Direct path is complete. It covers the
+ * happy path, global abort/safety/pause/override/transition-limit, terminal
+ * close, the 0.4b1 control rows (triage repair, profile switch, clarify, plan,
+ * design, replan) and the 0.4b2 execution rows (dispatch/build failures, gate,
+ * verify, repair, landing, blocked routing, schema/infra/human/pause). Ids
+ * match docs/fsm-spec.md §3.
  *
  * Multi-target spec rows are split into one target per row with a distinct
- * guard and a suffixed id (T-05a/T-05b, C-07a/C-07b, P-04a/P-04b). P-02 is
- * ordered before P-01: `plan_dispatch_ready` excludes design-required plans,
- * so a design-required plan goes to DESIGN and never straight to DISPATCH.
+ * guard and a suffixed id (T-05a/T-05b, C-07a/C-07b, P-04a/P-04b, G-01a/G-01b,
+ * X-02a/X-02b, X-04a..X-04c, Z-04a/Z-04b). P-02 is ordered before P-01:
+ * `plan_dispatch_ready` excludes design-required plans, so a design-required
+ * plan goes to DESIGN and never straight to DISPATCH.
  *
- * Specific rows are evaluated first. Global rows (Z-01/Z-02) are fallbacks:
+ * Specific rows are evaluated first. Global rows (Z-01..Z-05) are fallbacks:
  * they only run when no specific guard holds, so specific user_abort rows
- * (T-02, C-09, ...) win without touching this table.
+ * (T-02, C-09, D-16, X-14) and the specific D-17 safety row win. Global rows
+ * never fire on terminal states.
  *
- * Pending (0.4b2, not implemented here — do not invent rows):
- * - §3.4: D-02, D-04..D-17
- * - §3.5: G-02..G-12
- * - §3.6: I-02..I-05, X-01..X-16
- * - §3.7: Z-03..Z-05
+ * Deferred to 0.4c (do not invent rows here):
+ * - §3.4: D-02 and D-06..D-08 (Reproduce is Bugfix-only)
+ * - §3.4: D-03 -> DONE for the Feature single-task close
+ * - §3.6: the Feature branch of I-01 (INTEGRATE -> DISPATCH when tasks remain)
  */
 
 const TERMINAL: readonly FsmState[] = ["DONE", "FAILED", "ABORTED", "ABORTED_SAFETY"];
@@ -342,6 +346,25 @@ export const TABLE = [
     action: "integrate",
     to: "INTEGRATE",
   },
+  // D-04 excludes all_tasks_done so D-03 stays the only completed-plan route.
+  {
+    id: "D-04",
+    tier: "specific",
+    from: ["DISPATCH"],
+    event: ["no_task_ready"],
+    guard: "dispatch_blocked",
+    action: "block",
+    to: "BLOCKED",
+  },
+  {
+    id: "D-05",
+    tier: "specific",
+    from: ["DISPATCH"],
+    event: ["brief_invalid"],
+    guard: "schema_repair_ok",
+    action: "schema_repair",
+    to: "SCHEMA_REPAIR",
+  },
   {
     id: "D-09",
     tier: "specific",
@@ -351,11 +374,94 @@ export const TABLE = [
     action: "gate",
     to: "GATE",
   },
-
-  // §3.5 Gate. The orchestrated VERIFY branch is deferred; Direct lands the
-  // verified tree directly.
   {
-    id: "G-01",
+    id: "D-10",
+    tier: "specific",
+    from: ["BUILD"],
+    event: ["worker_handoff"],
+    guard: "handoff_blocked",
+    action: "block",
+    to: "BLOCKED",
+  },
+  {
+    id: "D-11",
+    tier: "specific",
+    from: ["BUILD"],
+    event: ["worker_handoff"],
+    guard: "handoff_failed_repair_ok",
+    action: "repair",
+    to: "REPAIR",
+  },
+  {
+    id: "D-12",
+    tier: "specific",
+    from: ["BUILD"],
+    event: ["worker_handoff"],
+    guard: "handoff_failed_repair_exhausted",
+    action: "escalate",
+    to: "ESCALATE",
+  },
+  {
+    id: "D-13",
+    tier: "specific",
+    from: ["BUILD"],
+    event: ["handoff_invalid"],
+    guard: "handoff_invalid_lt_2",
+    action: "dispatch",
+    to: "BUILD",
+  },
+  {
+    id: "D-14",
+    tier: "specific",
+    from: ["BUILD"],
+    event: ["handoff_invalid"],
+    guard: "handoff_invalid_gte_2",
+    action: "escalate",
+    to: "ESCALATE",
+  },
+  {
+    id: "D-15",
+    tier: "specific",
+    from: ["BUILD"],
+    event: ["worker_timeout", "worker_lost"],
+    guard: "infra_retry_ok",
+    action: "infra_retry",
+    to: "INFRA_RETRY",
+  },
+  // D-16/D-17 are specific so they win over the global Z-02/Z-01 fallbacks.
+  {
+    id: "D-16",
+    tier: "specific",
+    from: ["BUILD"],
+    event: ["user_abort"],
+    guard: "always",
+    action: "abort",
+    to: "ABORTED",
+  },
+  {
+    id: "D-17",
+    tier: "specific",
+    from: ["BUILD"],
+    event: ["safety_trip"],
+    guard: "always",
+    action: "abort_safety",
+    to: "ABORTED_SAFETY",
+  },
+
+  // §3.5 Gate, verify, repair. G-01 is split: orchestrated runs pass through
+  // VERIFY, Direct re-validates and lands. `gate_pass_direct` excludes the
+  // orchestrated flag so both rows are mutually exclusive.
+  {
+    id: "G-01a",
+    tier: "specific",
+    from: ["GATE"],
+    event: ["gate_pass"],
+    guard: "gate_pass_orchestrated",
+    action: "gate",
+    to: "VERIFY",
+  },
+  {
+    id: "G-01b",
     tier: "specific",
     from: ["GATE"],
     event: ["gate_pass"],
@@ -363,9 +469,108 @@ export const TABLE = [
     action: "gate",
     to: "INTEGRATE",
   },
+  {
+    id: "G-02",
+    tier: "specific",
+    from: ["GATE"],
+    event: ["gate_fail"],
+    guard: "gate_repair_ok",
+    action: "repair",
+    to: "REPAIR",
+  },
+  {
+    id: "G-03",
+    tier: "specific",
+    from: ["GATE"],
+    event: ["gate_fail"],
+    guard: "gate_repair_exhausted",
+    action: "escalate",
+    to: "ESCALATE",
+  },
+  {
+    id: "G-04",
+    tier: "specific",
+    from: ["GATE"],
+    event: ["gate_error"],
+    guard: "infra_retry_ok",
+    action: "infra_retry",
+    to: "INFRA_RETRY",
+  },
+  {
+    id: "G-05",
+    tier: "specific",
+    from: ["VERIFY"],
+    event: ["verify_pass"],
+    guard: "verify_pass_ready",
+    action: "verify",
+    to: "INTEGRATE",
+  },
+  {
+    id: "G-06",
+    tier: "specific",
+    from: ["VERIFY"],
+    event: ["verify_fail"],
+    guard: "verify_repair_ok",
+    action: "repair",
+    to: "REPAIR",
+  },
+  {
+    id: "G-07",
+    tier: "specific",
+    from: ["VERIFY"],
+    event: ["verify_fail"],
+    guard: "verify_repair_exhausted",
+    action: "escalate",
+    to: "ESCALATE",
+  },
+  {
+    id: "G-08",
+    tier: "specific",
+    from: ["VERIFY"],
+    event: ["verify_blocked"],
+    guard: "verify_blocked_environment",
+    action: "infra_retry",
+    to: "INFRA_RETRY",
+  },
+  {
+    id: "G-09",
+    tier: "specific",
+    from: ["VERIFY"],
+    event: ["verify_blocked"],
+    guard: "verify_blocked_ambiguity",
+    action: "clarify",
+    to: "CLARIFY",
+  },
+  {
+    id: "G-10",
+    tier: "specific",
+    from: ["VERIFY"],
+    event: ["stale_work"],
+    guard: "constraint_epoch_mismatch",
+    action: "replan",
+    to: "REPLAN",
+  },
+  {
+    id: "G-11",
+    tier: "specific",
+    from: ["REPAIR"],
+    event: ["repair_ready"],
+    guard: "repair_counter_lt_2",
+    action: "repair",
+    to: "BUILD",
+  },
+  {
+    id: "G-12",
+    tier: "specific",
+    from: ["REPAIR"],
+    event: ["repair_exhausted"],
+    guard: "repair_counter_gte_2",
+    action: "escalate",
+    to: "ESCALATE",
+  },
 
-  // §3.6 Integrate. I-01 also has a DISPATCH target when tasks remain; this
-  // slice implements the Direct single-task branch.
+  // §3.6 Integrate. I-01's Feature branch (DISPATCH when tasks remain) and the
+  // D-03 -> DONE close are deferred to 0.4c; Direct lands and closes.
   {
     id: "I-01",
     tier: "specific",
@@ -374,6 +579,212 @@ export const TABLE = [
     guard: "integrate_ok_direct",
     action: "integrate",
     to: "DONE",
+  },
+  {
+    id: "I-02",
+    tier: "specific",
+    from: ["INTEGRATE"],
+    event: ["integrate_conflict"],
+    guard: "integrate_repair_ok",
+    action: "repair",
+    to: "REPAIR",
+  },
+  {
+    id: "I-03",
+    tier: "specific",
+    from: ["INTEGRATE"],
+    event: ["integrate_conflict"],
+    guard: "integrate_repair_exhausted",
+    action: "escalate",
+    to: "ESCALATE",
+  },
+  {
+    id: "I-04",
+    tier: "specific",
+    from: ["INTEGRATE"],
+    event: ["post_gate_fail"],
+    guard: "integrate_repair_ok",
+    action: "repair",
+    to: "REPAIR",
+  },
+  {
+    id: "I-05",
+    tier: "specific",
+    from: ["INTEGRATE"],
+    event: ["post_gate_fail"],
+    guard: "integrate_repair_exhausted",
+    action: "escalate",
+    to: "ESCALATE",
+  },
+
+  // §3.6 Blocked routes. `test_integrity` and `other` intentionally have no
+  // row: they fail closed at BLOCKED and the driver escalates, not this table.
+  {
+    id: "X-01",
+    tier: "specific",
+    from: ["BLOCKED"],
+    event: ["blocked"],
+    guard: "blocked_ambiguity",
+    action: "clarify",
+    to: "CLARIFY",
+  },
+  {
+    id: "X-02a",
+    tier: "specific",
+    from: ["BLOCKED"],
+    event: ["blocked"],
+    guard: "blocked_brief_or_artifact_repairable",
+    action: "dispatch",
+    to: "DISPATCH",
+  },
+  {
+    id: "X-02b",
+    tier: "specific",
+    from: ["BLOCKED"],
+    event: ["blocked"],
+    guard: "blocked_brief_or_artifact_unrepairable",
+    action: "replan",
+    to: "REPLAN",
+  },
+  {
+    id: "X-03",
+    tier: "specific",
+    from: ["BLOCKED"],
+    event: ["blocked"],
+    guard: "blocked_architecture",
+    action: "design",
+    to: "DESIGN",
+  },
+  {
+    id: "X-04a",
+    tier: "specific",
+    from: ["BLOCKED"],
+    event: ["blocked"],
+    guard: "blocked_environment_retry_ok",
+    action: "infra_retry",
+    to: "INFRA_RETRY",
+  },
+  {
+    id: "X-04b",
+    tier: "specific",
+    from: ["BLOCKED"],
+    event: ["blocked"],
+    guard: "blocked_environment_retry_exhausted",
+    action: "escalate",
+    to: "ESCALATE",
+  },
+  {
+    id: "X-04c",
+    tier: "specific",
+    from: ["BLOCKED"],
+    event: ["blocked"],
+    guard: "blocked_permission",
+    action: "escalate",
+    to: "ESCALATE",
+  },
+  {
+    id: "X-05",
+    tier: "specific",
+    from: ["BLOCKED"],
+    event: ["blocked"],
+    guard: "blocked_dependency_or_scope",
+    action: "replan",
+    to: "REPLAN",
+  },
+  {
+    id: "X-16",
+    tier: "specific",
+    from: ["BLOCKED"],
+    event: ["blocked"],
+    guard: "blocked_human_decision",
+    action: "escalate",
+    to: "ESCALATE",
+  },
+
+  // §3.6 Schema, infra, human, pause. X-06/X-08/X-13 return to the recorded
+  // origin. X-09 pauses (resumable is safer than FAILED for this slice; the
+  // spec allows PAUSED/FAILED). X-10 re-validates and lands (spec allows
+  // INTEGRATE/DONE/REPLAN); X-11 fails (spec allows REPLAN/FAILED/ABORTED).
+  {
+    id: "X-06",
+    tier: "specific",
+    from: ["SCHEMA_REPAIR"],
+    event: ["schema_fixed"],
+    guard: "always",
+    action: "schema_repair",
+    to: "origin",
+  },
+  {
+    id: "X-07",
+    tier: "specific",
+    from: ["SCHEMA_REPAIR"],
+    event: ["schema_exhausted"],
+    guard: "always",
+    action: "escalate",
+    to: "ESCALATE",
+  },
+  {
+    id: "X-08",
+    tier: "specific",
+    from: ["INFRA_RETRY"],
+    event: ["infra_ready"],
+    guard: "always",
+    action: "infra_retry",
+    to: "origin",
+  },
+  {
+    id: "X-09",
+    tier: "specific",
+    from: ["INFRA_RETRY"],
+    event: ["infra_exhausted"],
+    guard: "always",
+    action: "pause",
+    to: "PAUSED",
+  },
+  {
+    id: "X-10",
+    tier: "specific",
+    from: ["ESCALATE", "AWAIT_HUMAN"],
+    event: ["human_approved"],
+    guard: "always",
+    action: "integrate",
+    to: "INTEGRATE",
+  },
+  {
+    id: "X-11",
+    tier: "specific",
+    from: ["ESCALATE", "AWAIT_HUMAN"],
+    event: ["human_rejected"],
+    guard: "always",
+    action: "fail",
+    to: "FAILED",
+  },
+  {
+    id: "X-12",
+    tier: "specific",
+    from: ["ESCALATE", "AWAIT_HUMAN"],
+    event: ["human_timeout"],
+    guard: "always",
+    action: "pause",
+    to: "PAUSED",
+  },
+  {
+    id: "X-13",
+    tier: "specific",
+    from: ["PAUSED"],
+    event: ["user_resume"],
+    guard: "always",
+    action: "resume",
+    to: "origin",
+  },
+  {
+    id: "X-14",
+    tier: "specific",
+    from: ["PAUSED"],
+    event: ["user_abort"],
+    guard: "always",
+    action: "abort",
+    to: "ABORTED",
   },
 
   // §3.7 Global transitions. These are fallbacks over any non-terminal state.
@@ -394,6 +805,42 @@ export const TABLE = [
     guard: "always",
     action: "abort",
     to: "ABORTED",
+  },
+  {
+    id: "Z-03",
+    tier: "global",
+    from: "any",
+    event: ["user_pause"],
+    guard: "no_critical_write",
+    action: "pause",
+    to: "PAUSED",
+  },
+  {
+    id: "Z-04a",
+    tier: "global",
+    from: "any",
+    event: ["constraint_override"],
+    guard: "constraint_ambiguous",
+    action: "clarify",
+    to: "CLARIFY",
+  },
+  {
+    id: "Z-04b",
+    tier: "global",
+    from: "any",
+    event: ["constraint_override"],
+    guard: "constraint_not_ambiguous",
+    action: "replan",
+    to: "REPLAN",
+  },
+  {
+    id: "Z-05",
+    tier: "global",
+    from: "any",
+    event: ["transition_limit"],
+    guard: "transitions_gte_40",
+    action: "abort_safety",
+    to: "ABORTED_SAFETY",
   },
 
   // §3.6 Terminal close

@@ -105,6 +105,7 @@ const SPEC_EVENTS: readonly FsmEvent[] = [
   "worker_timeout",
   "worker_lost",
   "no_task_ready",
+  "brief_invalid",
   // Gate / verify
   "gate_pass",
   "gate_fail",
@@ -128,6 +129,7 @@ const SPEC_EVENTS: readonly FsmEvent[] = [
   "human_approved",
   "human_rejected",
   "human_timeout",
+  "transition_limit",
 ];
 
 const EXPECTED_ROW_IDS: readonly string[] = [
@@ -166,17 +168,67 @@ const EXPECTED_ROW_IDS: readonly string[] = [
   "P-08",
   "P-09",
   "P-10",
-  // §3.4 Dispatch, build
+  // §3.4 Dispatch, build (D-02 and D-06..D-08 deferred to 0.4c)
   "D-01",
   "D-03",
+  "D-04",
+  "D-05",
   "D-09",
-  // §3.5 Gate
-  "G-01",
+  "D-10",
+  "D-11",
+  "D-12",
+  "D-13",
+  "D-14",
+  "D-15",
+  "D-16",
+  "D-17",
+  // §3.5 Gate, verify, repair (G-01 split into G-01a/G-01b)
+  "G-01a",
+  "G-01b",
+  "G-02",
+  "G-03",
+  "G-04",
+  "G-05",
+  "G-06",
+  "G-07",
+  "G-08",
+  "G-09",
+  "G-10",
+  "G-11",
+  "G-12",
   // §3.6 Integrate
   "I-01",
+  "I-02",
+  "I-03",
+  "I-04",
+  "I-05",
+  // §3.6 Blocked routes (X-02/X-04 split; X-16 next to its siblings)
+  "X-01",
+  "X-02a",
+  "X-02b",
+  "X-03",
+  "X-04a",
+  "X-04b",
+  "X-04c",
+  "X-05",
+  "X-16",
+  // §3.6 Schema, infra, human, pause
+  "X-06",
+  "X-07",
+  "X-08",
+  "X-09",
+  "X-10",
+  "X-11",
+  "X-12",
+  "X-13",
+  "X-14",
   // §3.7 Global transitions
   "Z-01",
   "Z-02",
+  "Z-03",
+  "Z-04a",
+  "Z-04b",
+  "Z-05",
   // §3.6 Terminal close
   "X-15",
 ];
@@ -245,6 +297,47 @@ function designBlock(
   return { adr_valid: true, ...overrides };
 }
 
+function handoffBlock(
+  overrides: Partial<NonNullable<TransitionContext["handoff"]>> = {},
+): NonNullable<TransitionContext["handoff"]> {
+  return { status: "done", schema_valid: true, repair_ok: true, ...overrides };
+}
+
+function gateBlock(
+  overrides: Partial<NonNullable<TransitionContext["gate"]>> = {},
+): NonNullable<TransitionContext["gate"]> {
+  return { result: "pass", test_integrity: true, tree_match: true, ...overrides };
+}
+
+function verifyBlock(
+  overrides: Partial<NonNullable<TransitionContext["verify"]>> = {},
+): NonNullable<TransitionContext["verify"]> {
+  return {
+    no_blocking_findings: true,
+    criteria_met: true,
+    repair_ok: true,
+    ...overrides,
+  };
+}
+
+function integrateBlock(
+  overrides: Partial<NonNullable<TransitionContext["integrate"]>> = {},
+): NonNullable<TransitionContext["integrate"]> {
+  return { landing_ok: true, post_gate_pass: true, repair_ok: true, ...overrides };
+}
+
+function blockedBlock(
+  overrides: Partial<NonNullable<TransitionContext["blocked"]>> = {},
+): NonNullable<TransitionContext["blocked"]> {
+  return { reason: "ambiguity", repairable: false, ...overrides };
+}
+
+function constraintBlock(
+  overrides: Partial<NonNullable<TransitionContext["constraint"]>> = {},
+): NonNullable<TransitionContext["constraint"]> {
+  return { epoch_mismatch: false, ambiguous: false, ...overrides };
+}
+
 describe("state and event vocabulary", () => {
   test("FsmState covers §1 including INTAKE", () => {
     expect([...FSM_STATES].sort()).toEqual([...SPEC_STATES].sort());
@@ -267,18 +360,18 @@ describe("table validation", () => {
     expect(() => validateTable(TABLE)).not.toThrow();
   });
 
-  test("the table has exactly the 40 slice rows in spec order", () => {
+  test("the table has exactly the 88 slice rows in spec order", () => {
     expect(TABLE.map((row) => row.id).join(",")).toBe(EXPECTED_ROW_IDS.join(","));
   });
 
-  test("only Z-01 and Z-02 are global fallbacks with from 'any'", () => {
+  test("only the Z rows are global fallbacks with from 'any'", () => {
     const global = TABLE.filter((row) => row.tier === "global");
-    expect(global.map((row) => row.id).join(",")).toBe("Z-01,Z-02");
+    expect(global.map((row) => row.id).join(",")).toBe("Z-01,Z-02,Z-03,Z-04a,Z-04b,Z-05");
     for (const row of global) {
       expect(row.from).toBe("any");
     }
     for (const row of TABLE) {
-      if (row.id !== "Z-01" && row.id !== "Z-02") {
+      if (!row.id.startsWith("Z-")) {
         expect(row.tier).toBe("specific");
       }
     }
@@ -425,18 +518,9 @@ describe("step", () => {
     expect(step(table, "TRIAGE", "triage_decision", invalid).row.id).toBe("S-1");
   });
 
-  test("a specific row beats the global Z-02 fallback", () => {
-    const specific: TransitionRow = {
-      id: "D-16",
-      tier: "specific",
-      from: ["BUILD"],
-      event: ["user_abort"],
-      guard: "always",
-      action: "abort",
-      to: "ABORTED",
-    };
-
-    expect(step([...TABLE, specific], "BUILD", "user_abort", empty).row.id).toBe("D-16");
+  test("the specific D-16 row beats the global Z-02 fallback", () => {
+    expect(step(TABLE, "BUILD", "user_abort", empty).row.id).toBe("D-16");
+    expect(step(TABLE, "BUILD", "user_abort", empty).to).toBe("ABORTED");
   });
 
   test("a state with no specific row falls back to Z-02", () => {
@@ -733,7 +817,7 @@ describe("the table rows", () => {
       ctx: context({ counters: { ...counters(), replan: 2 } }),
       to: "ESCALATE",
     },
-    // §3.4 Dispatch, build
+    // §3.4 Dispatch, build. D-02 and D-06..D-08 are deferred to 0.4c.
     {
       id: "D-01",
       from: "DISPATCH",
@@ -751,37 +835,383 @@ describe("the table rows", () => {
       to: "INTEGRATE",
     },
     {
+      id: "D-04",
+      from: "DISPATCH",
+      event: "no_task_ready",
+      ctx: context({ dispatch: { blocked: true } }),
+      to: "BLOCKED",
+    },
+    {
+      id: "D-05",
+      from: "DISPATCH",
+      event: "brief_invalid",
+      ctx: context({ counters: { ...counters(), schema_repair: 0 } }),
+      to: "SCHEMA_REPAIR",
+    },
+    {
       id: "D-09",
       from: "BUILD",
       event: "worker_handoff",
-      ctx: context({ handoff: { status: "done", schema_valid: true } }),
+      ctx: context({ handoff: handoffBlock({ status: "done" }) }),
       to: "GATE",
     },
-    // §3.5 Gate
     {
-      id: "G-01",
-      from: "GATE",
-      event: "gate_pass",
-      ctx: context({ gate: { result: "pass", test_integrity: true, tree_match: true } }),
-      to: "INTEGRATE",
+      id: "D-10",
+      from: "BUILD",
+      event: "worker_handoff",
+      ctx: context({ handoff: handoffBlock({ status: "blocked" }) }),
+      to: "BLOCKED",
     },
-    // §3.6 Integrate
     {
-      id: "I-01",
-      from: "INTEGRATE",
-      event: "integrate_ok",
-      ctx: context({ integrate: { landing_ok: true, post_gate_pass: true } }),
-      to: "DONE",
+      id: "D-11",
+      from: "BUILD",
+      event: "worker_handoff",
+      ctx: context({ handoff: handoffBlock({ status: "failed", repair_ok: true }) }),
+      to: "REPAIR",
     },
-    // §3.7 Global
     {
-      id: "Z-01",
+      id: "D-12",
+      from: "BUILD",
+      event: "worker_handoff",
+      ctx: context({ handoff: handoffBlock({ status: "failed", repair_ok: false }) }),
+      to: "ESCALATE",
+    },
+    {
+      id: "D-13",
+      from: "BUILD",
+      event: "handoff_invalid",
+      ctx: context({ counters: { ...counters(), handoff_invalid: 1 } }),
+      to: "BUILD",
+    },
+    {
+      id: "D-14",
+      from: "BUILD",
+      event: "handoff_invalid",
+      ctx: context({ counters: { ...counters(), handoff_invalid: 2 } }),
+      to: "ESCALATE",
+    },
+    {
+      id: "D-15",
+      from: "BUILD",
+      event: "worker_timeout",
+      ctx: context({ counters: { ...counters(), infra_retry: 0 }, infra: { retry_ok: true } }),
+      to: "INFRA_RETRY",
+    },
+    {
+      id: "D-16",
+      from: "BUILD",
+      event: "user_abort",
+      ctx: context(),
+      to: "ABORTED",
+    },
+    {
+      id: "D-17",
       from: "BUILD",
       event: "safety_trip",
       ctx: context(),
       to: "ABORTED_SAFETY",
     },
-    { id: "Z-02", from: "BUILD", event: "user_abort", ctx: context(), to: "ABORTED" },
+    // §3.5 Gate, verify, repair. G-01a is the orchestrated branch, G-01b Direct.
+    {
+      id: "G-01a",
+      from: "GATE",
+      event: "gate_pass",
+      ctx: context({ gate: gateBlock({ orchestrated: true }) }),
+      to: "VERIFY",
+    },
+    {
+      id: "G-01b",
+      from: "GATE",
+      event: "gate_pass",
+      ctx: context({ gate: gateBlock({ orchestrated: false }) }),
+      to: "INTEGRATE",
+    },
+    {
+      id: "G-02",
+      from: "GATE",
+      event: "gate_fail",
+      ctx: context({ counters: { ...counters(), repair: 1 } }),
+      to: "REPAIR",
+    },
+    {
+      id: "G-03",
+      from: "GATE",
+      event: "gate_fail",
+      ctx: context({ counters: { ...counters(), repair: 2 } }),
+      to: "ESCALATE",
+    },
+    {
+      id: "G-04",
+      from: "GATE",
+      event: "gate_error",
+      ctx: context({ counters: { ...counters(), infra_retry: 0 }, infra: { retry_ok: true } }),
+      to: "INFRA_RETRY",
+    },
+    {
+      id: "G-05",
+      from: "VERIFY",
+      event: "verify_pass",
+      ctx: context({ verify: verifyBlock() }),
+      to: "INTEGRATE",
+    },
+    {
+      id: "G-06",
+      from: "VERIFY",
+      event: "verify_fail",
+      ctx: context({ verify: verifyBlock({ repair_ok: true }) }),
+      to: "REPAIR",
+    },
+    {
+      id: "G-07",
+      from: "VERIFY",
+      event: "verify_fail",
+      ctx: context({ verify: verifyBlock({ repair_ok: false }) }),
+      to: "ESCALATE",
+    },
+    {
+      id: "G-08",
+      from: "VERIFY",
+      event: "verify_blocked",
+      ctx: context({ verify: verifyBlock({ blocked_reason: "environment" }) }),
+      to: "INFRA_RETRY",
+    },
+    {
+      id: "G-09",
+      from: "VERIFY",
+      event: "verify_blocked",
+      ctx: context({ verify: verifyBlock({ blocked_reason: "ambiguity" }) }),
+      to: "CLARIFY",
+    },
+    {
+      id: "G-10",
+      from: "VERIFY",
+      event: "stale_work",
+      ctx: context({ constraint: constraintBlock({ epoch_mismatch: true }) }),
+      to: "REPLAN",
+    },
+    {
+      id: "G-11",
+      from: "REPAIR",
+      event: "repair_ready",
+      ctx: context({ counters: { ...counters(), repair: 1 } }),
+      to: "BUILD",
+    },
+    {
+      id: "G-12",
+      from: "REPAIR",
+      event: "repair_exhausted",
+      ctx: context({ counters: { ...counters(), repair: 2 } }),
+      to: "ESCALATE",
+    },
+    // §3.6 Integrate. The Feature branch of I-01 (INTEGRATE -> DISPATCH when
+    // tasks remain) is deferred to 0.4c; Direct lands and closes.
+    {
+      id: "I-01",
+      from: "INTEGRATE",
+      event: "integrate_ok",
+      ctx: context({ integrate: integrateBlock() }),
+      to: "DONE",
+    },
+    {
+      id: "I-02",
+      from: "INTEGRATE",
+      event: "integrate_conflict",
+      ctx: context({ integrate: integrateBlock({ repair_ok: true }) }),
+      to: "REPAIR",
+    },
+    {
+      id: "I-03",
+      from: "INTEGRATE",
+      event: "integrate_conflict",
+      ctx: context({ integrate: integrateBlock({ repair_ok: false }) }),
+      to: "ESCALATE",
+    },
+    {
+      id: "I-04",
+      from: "INTEGRATE",
+      event: "post_gate_fail",
+      ctx: context({ integrate: integrateBlock({ repair_ok: true }) }),
+      to: "REPAIR",
+    },
+    {
+      id: "I-05",
+      from: "INTEGRATE",
+      event: "post_gate_fail",
+      ctx: context({ integrate: integrateBlock({ repair_ok: false }) }),
+      to: "ESCALATE",
+    },
+    // §3.6 Blocked routes. test_integrity and other fail closed (no row).
+    {
+      id: "X-01",
+      from: "BLOCKED",
+      event: "blocked",
+      ctx: context({ blocked: blockedBlock({ reason: "ambiguity" }) }),
+      to: "CLARIFY",
+    },
+    {
+      id: "X-02a",
+      from: "BLOCKED",
+      event: "blocked",
+      ctx: context({ blocked: blockedBlock({ reason: "brief", repairable: true }) }),
+      to: "DISPATCH",
+    },
+    {
+      id: "X-02b",
+      from: "BLOCKED",
+      event: "blocked",
+      ctx: context({ blocked: blockedBlock({ reason: "artifact", repairable: false }) }),
+      to: "REPLAN",
+    },
+    {
+      id: "X-03",
+      from: "BLOCKED",
+      event: "blocked",
+      ctx: context({ blocked: blockedBlock({ reason: "architecture" }) }),
+      to: "DESIGN",
+    },
+    {
+      id: "X-04a",
+      from: "BLOCKED",
+      event: "blocked",
+      ctx: context({
+        counters: { ...counters(), infra_retry: 0 },
+        blocked: blockedBlock({ reason: "environment" }),
+        infra: { retry_ok: true },
+      }),
+      to: "INFRA_RETRY",
+    },
+    {
+      id: "X-04b",
+      from: "BLOCKED",
+      event: "blocked",
+      ctx: context({
+        blocked: blockedBlock({ reason: "environment" }),
+        infra: { retry_ok: false },
+      }),
+      to: "ESCALATE",
+    },
+    {
+      id: "X-04c",
+      from: "BLOCKED",
+      event: "blocked",
+      ctx: context({ blocked: blockedBlock({ reason: "permission" }) }),
+      to: "ESCALATE",
+    },
+    {
+      id: "X-05",
+      from: "BLOCKED",
+      event: "blocked",
+      ctx: context({ blocked: blockedBlock({ reason: "dependency" }) }),
+      to: "REPLAN",
+    },
+    {
+      id: "X-16",
+      from: "BLOCKED",
+      event: "blocked",
+      ctx: context({ blocked: blockedBlock({ reason: "human_decision" }) }),
+      to: "ESCALATE",
+    },
+    // §3.6 Schema, infra, human, pause
+    {
+      id: "X-06",
+      from: "SCHEMA_REPAIR",
+      event: "schema_fixed",
+      ctx: context(),
+      to: "origin",
+    },
+    {
+      id: "X-07",
+      from: "SCHEMA_REPAIR",
+      event: "schema_exhausted",
+      ctx: context(),
+      to: "ESCALATE",
+    },
+    {
+      id: "X-08",
+      from: "INFRA_RETRY",
+      event: "infra_ready",
+      ctx: context(),
+      to: "origin",
+    },
+    {
+      id: "X-09",
+      from: "INFRA_RETRY",
+      event: "infra_exhausted",
+      ctx: context(),
+      to: "PAUSED",
+    },
+    {
+      id: "X-10",
+      from: "ESCALATE",
+      event: "human_approved",
+      ctx: context(),
+      to: "INTEGRATE",
+    },
+    {
+      id: "X-11",
+      from: "ESCALATE",
+      event: "human_rejected",
+      ctx: context(),
+      to: "FAILED",
+    },
+    {
+      id: "X-12",
+      from: "ESCALATE",
+      event: "human_timeout",
+      ctx: context(),
+      to: "PAUSED",
+    },
+    {
+      id: "X-13",
+      from: "PAUSED",
+      event: "user_resume",
+      ctx: context(),
+      to: "origin",
+    },
+    {
+      id: "X-14",
+      from: "PAUSED",
+      event: "user_abort",
+      ctx: context(),
+      to: "ABORTED",
+    },
+    // §3.7 Global
+    {
+      id: "Z-01",
+      from: "GATE",
+      event: "safety_trip",
+      ctx: context(),
+      to: "ABORTED_SAFETY",
+    },
+    { id: "Z-02", from: "GATE", event: "user_abort", ctx: context(), to: "ABORTED" },
+    {
+      id: "Z-03",
+      from: "BUILD",
+      event: "user_pause",
+      ctx: context({ pause: { no_critical_write: true } }),
+      to: "PAUSED",
+    },
+    {
+      id: "Z-04a",
+      from: "BUILD",
+      event: "constraint_override",
+      ctx: context({ constraint: constraintBlock({ ambiguous: true }) }),
+      to: "CLARIFY",
+    },
+    {
+      id: "Z-04b",
+      from: "BUILD",
+      event: "constraint_override",
+      ctx: context({ constraint: constraintBlock({ ambiguous: false }) }),
+      to: "REPLAN",
+    },
+    {
+      id: "Z-05",
+      from: "BUILD",
+      event: "transition_limit",
+      ctx: context({ counters: { ...counters(), transitions: 40 } }),
+      to: "ABORTED_SAFETY",
+    },
     // §3.6 Terminal close
     {
       id: "X-15",
@@ -827,11 +1257,12 @@ describe("the table rows", () => {
     expect([dispatch.row.id, dispatch.to]).toEqual(["P-01", "DISPATCH"]);
   });
 
-  test("Z-01 covers every non-terminal state", () => {
+  test("Z-01 covers every non-terminal state except the specific BUILD safety row", () => {
     const nonTerminal = FSM_STATES.filter((state) => !TERMINAL_STATES.includes(state));
     expect(nonTerminal.length).toBe(22);
     for (const state of nonTerminal) {
-      expect(step(TABLE, state, "safety_trip", context()).row.id).toBe("Z-01");
+      const expected = state === "BUILD" ? "D-17" : "Z-01";
+      expect(step(TABLE, state, "safety_trip", context()).row.id).toBe(expected);
     }
   });
 
@@ -839,8 +1270,31 @@ describe("the table rows", () => {
     const nonTerminal = FSM_STATES.filter((state) => !TERMINAL_STATES.includes(state));
     expect(nonTerminal.length).toBe(22);
     for (const state of nonTerminal) {
-      const expected = state === "INTAKE" ? "T-02" : state === "AWAIT_USER" ? "C-09" : "Z-02";
+      const expected =
+        state === "INTAKE"
+          ? "T-02"
+          : state === "AWAIT_USER"
+            ? "C-09"
+            : state === "BUILD"
+              ? "D-16"
+              : state === "PAUSED"
+                ? "X-14"
+                : "Z-02";
       expect(step(TABLE, state, "user_abort", context()).row.id).toBe(expected);
+    }
+  });
+
+  test("D-15 covers both worker_timeout and worker_lost", () => {
+    const ctx = context({ counters: { ...counters(), infra_retry: 0 }, infra: { retry_ok: true } });
+    expect(step(TABLE, "BUILD", "worker_timeout", ctx).row.id).toBe("D-15");
+    expect(step(TABLE, "BUILD", "worker_lost", ctx).row.id).toBe("D-15");
+  });
+
+  test("X-10, X-11 and X-12 cover both ESCALATE and AWAIT_HUMAN", () => {
+    for (const state of ["ESCALATE", "AWAIT_HUMAN"] as const) {
+      expect(step(TABLE, state, "human_approved", context()).to).toBe("INTEGRATE");
+      expect(step(TABLE, state, "human_rejected", context()).to).toBe("FAILED");
+      expect(step(TABLE, state, "human_timeout", context()).to).toBe("PAUSED");
     }
   });
 
@@ -848,7 +1302,24 @@ describe("the table rows", () => {
     for (const state of TERMINAL_STATES) {
       expect(() => step(TABLE, state, "safety_trip", context())).toThrow(NoTransitionError);
       expect(() => step(TABLE, state, "user_abort", context())).toThrow(NoTransitionError);
+      expect(() => step(TABLE, state, "user_pause", context())).toThrow(NoTransitionError);
+      expect(() => step(TABLE, state, "constraint_override", context())).toThrow(NoTransitionError);
+      expect(() => step(TABLE, state, "transition_limit", context())).toThrow(NoTransitionError);
       expect(step(TABLE, state, "run_finished", context()).to).toBe("terminal");
+    }
+  });
+
+  test("Z-03, Z-04 and Z-05 never fire on terminal states", () => {
+    const firing = [
+      ["user_pause", context({ pause: { no_critical_write: true } })],
+      ["constraint_override", context({ constraint: constraintBlock({ ambiguous: true }) })],
+      ["transition_limit", context({ counters: { ...counters(), transitions: 40 } })],
+    ] as const;
+
+    for (const state of TERMINAL_STATES) {
+      for (const [event, ctx] of firing) {
+        expect(() => step(TABLE, state, event, ctx)).toThrow(NoTransitionError);
+      }
     }
   });
 });
@@ -919,13 +1390,19 @@ describe("guards", () => {
   test("handoff_done_valid requires status done and a valid schema", () => {
     expect(GUARDS.handoff_done_valid(empty)).toBe(false);
     expect(
-      GUARDS.handoff_done_valid(context({ handoff: { status: "blocked", schema_valid: true } })),
+      GUARDS.handoff_done_valid(
+        context({ handoff: { status: "blocked", schema_valid: true, repair_ok: true } }),
+      ),
     ).toBe(false);
     expect(
-      GUARDS.handoff_done_valid(context({ handoff: { status: "done", schema_valid: false } })),
+      GUARDS.handoff_done_valid(
+        context({ handoff: { status: "done", schema_valid: false, repair_ok: true } }),
+      ),
     ).toBe(false);
     expect(
-      GUARDS.handoff_done_valid(context({ handoff: { status: "done", schema_valid: true } })),
+      GUARDS.handoff_done_valid(
+        context({ handoff: { status: "done", schema_valid: true, repair_ok: true } }),
+      ),
     ).toBe(true);
   });
 
@@ -943,7 +1420,7 @@ describe("guards", () => {
 
   test("integrate_ok_direct requires landing and a passing post gate", () => {
     const integrate = (landing_ok: boolean, post_gate_pass: boolean) =>
-      context({ integrate: { landing_ok, post_gate_pass } });
+      context({ integrate: { landing_ok, post_gate_pass, repair_ok: true } });
 
     expect(GUARDS.integrate_ok_direct(empty)).toBe(false);
     expect(GUARDS.integrate_ok_direct(integrate(false, true))).toBe(false);
@@ -1190,6 +1667,342 @@ describe("control guards", () => {
   });
 });
 
+describe("execution guards", () => {
+  const empty = context();
+
+  test("every execution guard fails closed on a missing context", () => {
+    const guards: readonly GuardId[] = [
+      "dispatch_blocked",
+      "handoff_blocked",
+      "handoff_failed_repair_ok",
+      "handoff_failed_repair_exhausted",
+      "handoff_invalid_lt_2",
+      "handoff_invalid_gte_2",
+      "infra_retry_ok",
+      "gate_pass_orchestrated",
+      "gate_repair_ok",
+      "gate_repair_exhausted",
+      "verify_pass_ready",
+      "verify_repair_ok",
+      "verify_repair_exhausted",
+      "verify_blocked_environment",
+      "verify_blocked_ambiguity",
+      "constraint_epoch_mismatch",
+      "repair_counter_lt_2",
+      "repair_counter_gte_2",
+      "integrate_repair_ok",
+      "integrate_repair_exhausted",
+      "blocked_ambiguity",
+      "blocked_brief_or_artifact_repairable",
+      "blocked_brief_or_artifact_unrepairable",
+      "blocked_architecture",
+      "blocked_environment_retry_ok",
+      "blocked_environment_retry_exhausted",
+      "blocked_permission",
+      "blocked_dependency_or_scope",
+      "blocked_human_decision",
+      "no_critical_write",
+      "constraint_ambiguous",
+      "constraint_not_ambiguous",
+      "transitions_gte_40",
+    ];
+
+    for (const id of guards) {
+      expect(typeof GUARDS[id]).toBe("function");
+      expect(GUARDS[id]({} as TransitionContext)).toBe(false);
+    }
+  });
+
+  test("dispatch_blocked excludes an already completed plan", () => {
+    expect(GUARDS.dispatch_blocked(context({ dispatch: { blocked: false } }))).toBe(false);
+    expect(GUARDS.dispatch_blocked(context({ dispatch: { blocked: true } }))).toBe(true);
+    expect(
+      GUARDS.dispatch_blocked(
+        context({ dispatch: { blocked: true }, plan: planBlock({ all_tasks_done: true }) }),
+      ),
+    ).toBe(false);
+    expect(GUARDS.dispatch_blocked(empty)).toBe(false);
+  });
+
+  test("handoff_blocked requires status blocked", () => {
+    expect(GUARDS.handoff_blocked(empty)).toBe(false);
+    expect(GUARDS.handoff_blocked(context({ handoff: handoffBlock({ status: "done" }) }))).toBe(
+      false,
+    );
+    expect(GUARDS.handoff_blocked(context({ handoff: handoffBlock({ status: "failed" }) }))).toBe(
+      false,
+    );
+    expect(GUARDS.handoff_blocked(context({ handoff: handoffBlock({ status: "blocked" }) }))).toBe(
+      true,
+    );
+  });
+
+  test("handoff_failed_repair_ok and handoff_failed_repair_exhausted split on repair_ok", () => {
+    const failed = (repair_ok: boolean) =>
+      context({ handoff: handoffBlock({ status: "failed", repair_ok }) });
+
+    expect(GUARDS.handoff_failed_repair_ok(empty)).toBe(false);
+    expect(GUARDS.handoff_failed_repair_exhausted(empty)).toBe(false);
+    expect(GUARDS.handoff_failed_repair_ok(failed(true))).toBe(true);
+    expect(GUARDS.handoff_failed_repair_exhausted(failed(true))).toBe(false);
+    expect(GUARDS.handoff_failed_repair_ok(failed(false))).toBe(false);
+    expect(GUARDS.handoff_failed_repair_exhausted(failed(false))).toBe(true);
+    expect(
+      GUARDS.handoff_failed_repair_ok(context({ handoff: handoffBlock({ status: "done" }) })),
+    ).toBe(false);
+  });
+
+  test("handoff_invalid_lt_2 and handoff_invalid_gte_2 split at two", () => {
+    const invalid = (n: number) => context({ counters: { ...counters(), handoff_invalid: n } });
+
+    expect(GUARDS.handoff_invalid_lt_2({} as TransitionContext)).toBe(false);
+    expect(GUARDS.handoff_invalid_gte_2({} as TransitionContext)).toBe(false);
+    expect(GUARDS.handoff_invalid_lt_2(invalid(1))).toBe(true);
+    expect(GUARDS.handoff_invalid_gte_2(invalid(1))).toBe(false);
+    expect(GUARDS.handoff_invalid_lt_2(invalid(2))).toBe(false);
+    expect(GUARDS.handoff_invalid_gte_2(invalid(2))).toBe(true);
+  });
+
+  test("infra_retry_ok requires retry_ok and an infra retry under the ceiling", () => {
+    expect(GUARDS.infra_retry_ok(empty)).toBe(false);
+    expect(GUARDS.infra_retry_ok(context({ infra: { retry_ok: false } }))).toBe(false);
+    expect(
+      GUARDS.infra_retry_ok(
+        context({ counters: { ...counters(), infra_retry: 0 }, infra: { retry_ok: true } }),
+      ),
+    ).toBe(true);
+    expect(
+      GUARDS.infra_retry_ok(
+        context({ counters: { ...counters(), infra_retry: 3 }, infra: { retry_ok: true } }),
+      ),
+    ).toBe(false);
+  });
+
+  test("gate_pass_orchestrated and gate_pass_direct split on orchestrated", () => {
+    expect(GUARDS.gate_pass_orchestrated(empty)).toBe(false);
+    expect(
+      GUARDS.gate_pass_orchestrated(context({ gate: gateBlock({ orchestrated: true }) })),
+    ).toBe(true);
+    expect(
+      GUARDS.gate_pass_orchestrated(context({ gate: gateBlock({ orchestrated: false }) })),
+    ).toBe(false);
+    expect(GUARDS.gate_pass_direct(context({ gate: gateBlock({ orchestrated: true }) }))).toBe(
+      false,
+    );
+    expect(GUARDS.gate_pass_direct(context({ gate: gateBlock({ orchestrated: false }) }))).toBe(
+      true,
+    );
+    expect(GUARDS.gate_pass_direct(empty)).toBe(false);
+    expect(
+      GUARDS.gate_pass_orchestrated(
+        context({ gate: gateBlock({ orchestrated: true, test_integrity: false }) }),
+      ),
+    ).toBe(false);
+  });
+
+  test("gate_repair_ok and gate_repair_exhausted split the repair ceiling", () => {
+    const repair = (n: number) => context({ counters: { ...counters(), repair: n } });
+
+    expect(GUARDS.gate_repair_ok(repair(1))).toBe(true);
+    expect(GUARDS.gate_repair_exhausted(repair(1))).toBe(false);
+    expect(GUARDS.gate_repair_ok(repair(2))).toBe(false);
+    expect(GUARDS.gate_repair_exhausted(repair(2))).toBe(true);
+    expect(GUARDS.gate_repair_ok({} as TransitionContext)).toBe(false);
+    expect(GUARDS.gate_repair_exhausted({} as TransitionContext)).toBe(false);
+  });
+
+  test("verify_pass_ready requires no blocking findings and met criteria", () => {
+    expect(GUARDS.verify_pass_ready(empty)).toBe(false);
+    expect(
+      GUARDS.verify_pass_ready(
+        context({ verify: verifyBlock({ no_blocking_findings: false, criteria_met: true }) }),
+      ),
+    ).toBe(false);
+    expect(
+      GUARDS.verify_pass_ready(
+        context({ verify: verifyBlock({ no_blocking_findings: true, criteria_met: false }) }),
+      ),
+    ).toBe(false);
+    expect(GUARDS.verify_pass_ready(context({ verify: verifyBlock() }))).toBe(true);
+  });
+
+  test("verify_repair_ok and verify_repair_exhausted split on repair_ok", () => {
+    const verify = (repair_ok: boolean) => context({ verify: verifyBlock({ repair_ok }) });
+
+    expect(GUARDS.verify_repair_ok(empty)).toBe(false);
+    expect(GUARDS.verify_repair_exhausted(empty)).toBe(false);
+    expect(GUARDS.verify_repair_ok(verify(true))).toBe(true);
+    expect(GUARDS.verify_repair_exhausted(verify(true))).toBe(false);
+    expect(GUARDS.verify_repair_ok(verify(false))).toBe(false);
+    expect(GUARDS.verify_repair_exhausted(verify(false))).toBe(true);
+  });
+
+  test("verify_blocked_environment and verify_blocked_ambiguity split on the reason", () => {
+    expect(GUARDS.verify_blocked_environment(empty)).toBe(false);
+    expect(GUARDS.verify_blocked_ambiguity(empty)).toBe(false);
+    expect(
+      GUARDS.verify_blocked_environment(
+        context({ verify: verifyBlock({ blocked_reason: "environment" }) }),
+      ),
+    ).toBe(true);
+    expect(
+      GUARDS.verify_blocked_ambiguity(
+        context({ verify: verifyBlock({ blocked_reason: "environment" }) }),
+      ),
+    ).toBe(false);
+    expect(
+      GUARDS.verify_blocked_environment(
+        context({ verify: verifyBlock({ blocked_reason: "ambiguity" }) }),
+      ),
+    ).toBe(false);
+    expect(
+      GUARDS.verify_blocked_ambiguity(
+        context({ verify: verifyBlock({ blocked_reason: "ambiguity" }) }),
+      ),
+    ).toBe(true);
+  });
+
+  test("constraint_epoch_mismatch", () => {
+    expect(GUARDS.constraint_epoch_mismatch(empty)).toBe(false);
+    expect(
+      GUARDS.constraint_epoch_mismatch(context({ constraint: constraintBlock({ epoch_mismatch: false }) })),
+    ).toBe(false);
+    expect(
+      GUARDS.constraint_epoch_mismatch(context({ constraint: constraintBlock({ epoch_mismatch: true }) })),
+    ).toBe(true);
+  });
+
+  test("repair_counter_lt_2 and repair_counter_gte_2 split at two", () => {
+    const repair = (n: number) => context({ counters: { ...counters(), repair: n } });
+
+    expect(GUARDS.repair_counter_lt_2(repair(1))).toBe(true);
+    expect(GUARDS.repair_counter_gte_2(repair(1))).toBe(false);
+    expect(GUARDS.repair_counter_lt_2(repair(2))).toBe(false);
+    expect(GUARDS.repair_counter_gte_2(repair(2))).toBe(true);
+    expect(GUARDS.repair_counter_lt_2({} as TransitionContext)).toBe(false);
+    expect(GUARDS.repair_counter_gte_2({} as TransitionContext)).toBe(false);
+  });
+
+  test("integrate_repair_ok and integrate_repair_exhausted split on repair_ok", () => {
+    const integrate = (repair_ok: boolean) =>
+      context({ integrate: integrateBlock({ repair_ok }) });
+
+    expect(GUARDS.integrate_repair_ok(empty)).toBe(false);
+    expect(GUARDS.integrate_repair_exhausted(empty)).toBe(false);
+    expect(GUARDS.integrate_repair_ok(integrate(true))).toBe(true);
+    expect(GUARDS.integrate_repair_exhausted(integrate(true))).toBe(false);
+    expect(GUARDS.integrate_repair_ok(integrate(false))).toBe(false);
+    expect(GUARDS.integrate_repair_exhausted(integrate(false))).toBe(true);
+  });
+
+  test("blocked reason guards are mutually exclusive and match their reason", () => {
+    const reasons = [
+      "ambiguity",
+      "brief",
+      "artifact",
+      "architecture",
+      "environment",
+      "permission",
+      "dependency",
+      "scope",
+      "human_decision",
+      "test_integrity",
+      "other",
+    ] as const;
+
+    for (const reason of reasons) {
+      const ctx = context({
+        blocked: blockedBlock({ reason, repairable: true }),
+        infra: { retry_ok: true },
+      });
+
+      expect(GUARDS.blocked_ambiguity(ctx)).toBe(reason === "ambiguity");
+      expect(GUARDS.blocked_brief_or_artifact_repairable(ctx)).toBe(
+        reason === "brief" || reason === "artifact",
+      );
+      expect(GUARDS.blocked_brief_or_artifact_unrepairable(ctx)).toBe(false);
+      expect(GUARDS.blocked_architecture(ctx)).toBe(reason === "architecture");
+      expect(GUARDS.blocked_environment_retry_ok(ctx)).toBe(reason === "environment");
+      expect(GUARDS.blocked_environment_retry_exhausted(ctx)).toBe(false);
+      expect(GUARDS.blocked_permission(ctx)).toBe(reason === "permission");
+      expect(GUARDS.blocked_dependency_or_scope(ctx)).toBe(
+        reason === "dependency" || reason === "scope",
+      );
+      expect(GUARDS.blocked_human_decision(ctx)).toBe(reason === "human_decision");
+    }
+  });
+
+  test("blocked brief and artifact split on repairable", () => {
+    const unrepairable = (reason: "brief" | "artifact") =>
+      blockedBlock({ reason, repairable: false });
+
+    for (const reason of ["brief", "artifact"] as const) {
+      expect(
+        GUARDS.blocked_brief_or_artifact_repairable(context({ blocked: unrepairable(reason) })),
+      ).toBe(false);
+      expect(
+        GUARDS.blocked_brief_or_artifact_unrepairable(context({ blocked: unrepairable(reason) })),
+      ).toBe(true);
+    }
+    expect(
+      GUARDS.blocked_brief_or_artifact_unrepairable(
+        context({ blocked: blockedBlock({ reason: "brief", repairable: true }) }),
+      ),
+    ).toBe(false);
+  });
+
+  test("blocked environment splits on infra retry availability", () => {
+    const environment = (retry_ok: boolean) =>
+      context({
+        counters: { ...counters(), infra_retry: 0 },
+        blocked: blockedBlock({ reason: "environment" }),
+        infra: { retry_ok },
+      });
+
+    expect(GUARDS.blocked_environment_retry_ok(environment(true))).toBe(true);
+    expect(GUARDS.blocked_environment_retry_exhausted(environment(true))).toBe(false);
+    expect(GUARDS.blocked_environment_retry_ok(environment(false))).toBe(false);
+    expect(GUARDS.blocked_environment_retry_exhausted(environment(false))).toBe(true);
+    expect(
+      GUARDS.blocked_environment_retry_exhausted(
+        context({ blocked: blockedBlock({ reason: "environment" }) }),
+      ),
+    ).toBe(false);
+  });
+
+  test("no_critical_write", () => {
+    expect(GUARDS.no_critical_write(empty)).toBe(false);
+    expect(GUARDS.no_critical_write(context({ pause: { no_critical_write: false } }))).toBe(false);
+    expect(GUARDS.no_critical_write(context({ pause: { no_critical_write: true } }))).toBe(true);
+  });
+
+  test("constraint_ambiguous and constraint_not_ambiguous split on ambiguity", () => {
+    expect(GUARDS.constraint_ambiguous(empty)).toBe(false);
+    expect(GUARDS.constraint_not_ambiguous(empty)).toBe(false);
+    expect(
+      GUARDS.constraint_ambiguous(context({ constraint: constraintBlock({ ambiguous: true }) })),
+    ).toBe(true);
+    expect(
+      GUARDS.constraint_not_ambiguous(context({ constraint: constraintBlock({ ambiguous: true }) })),
+    ).toBe(false);
+    expect(
+      GUARDS.constraint_ambiguous(context({ constraint: constraintBlock({ ambiguous: false }) })),
+    ).toBe(false);
+    expect(
+      GUARDS.constraint_not_ambiguous(context({ constraint: constraintBlock({ ambiguous: false }) })),
+    ).toBe(true);
+  });
+
+  test("transitions_gte_40", () => {
+    const transitions = (n: number) => context({ counters: { ...counters(), transitions: n } });
+
+    expect(GUARDS.transitions_gte_40({} as TransitionContext)).toBe(false);
+    expect(GUARDS.transitions_gte_40(transitions(39))).toBe(false);
+    expect(GUARDS.transitions_gte_40(transitions(40))).toBe(true);
+    expect(GUARDS.transitions_gte_40(transitions(41))).toBe(true);
+  });
+});
+
 describe("split rows are mutually exclusive", () => {
   test("T-05a and T-05b pick exactly one destination per ambiguity target", () => {
     for (const ambiguity_target of ["low", "medium", "high"] as const) {
@@ -1237,6 +2050,113 @@ describe("split rows are mutually exclusive", () => {
       ].filter(Boolean),
     ).toHaveLength(0);
   });
+
+  test("D-03 and D-04 never hold together", () => {
+    const ctx = context({ dispatch: { blocked: true }, plan: planBlock({ all_tasks_done: true }) });
+
+    expect([GUARDS.all_tasks_done(ctx), GUARDS.dispatch_blocked(ctx)].filter(Boolean)).toHaveLength(
+      1,
+    );
+    expect(GUARDS.all_tasks_done(ctx)).toBe(true);
+  });
+
+  test("D-09, D-10, D-11 and D-12 pick exactly one handoff route", () => {
+    const routes = (ctx: TransitionContext) =>
+      [
+        GUARDS.handoff_done_valid(ctx),
+        GUARDS.handoff_blocked(ctx),
+        GUARDS.handoff_failed_repair_ok(ctx),
+        GUARDS.handoff_failed_repair_exhausted(ctx),
+      ].filter(Boolean);
+
+    expect(routes(context({ handoff: handoffBlock({ status: "done" }) }))).toHaveLength(1);
+    expect(routes(context({ handoff: handoffBlock({ status: "blocked" }) }))).toHaveLength(1);
+    expect(
+      routes(context({ handoff: handoffBlock({ status: "failed", repair_ok: true }) })),
+    ).toHaveLength(1);
+    expect(
+      routes(context({ handoff: handoffBlock({ status: "failed", repair_ok: false }) })),
+    ).toHaveLength(1);
+    expect(routes(context())).toHaveLength(0);
+  });
+
+  test("D-13 and D-14 never hold together", () => {
+    for (const handoff_invalid of [0, 1, 2, 3]) {
+      const ctx = context({ counters: { ...counters(), handoff_invalid } });
+
+      expect([GUARDS.handoff_invalid_lt_2(ctx), GUARDS.handoff_invalid_gte_2(ctx)].filter(Boolean)).toHaveLength(1);
+      expect(GUARDS.handoff_invalid_lt_2(ctx)).toBe(handoff_invalid < 2);
+      expect(GUARDS.handoff_invalid_gte_2(ctx)).toBe(handoff_invalid >= 2);
+    }
+  });
+
+  test("G-01a and G-01b pick exactly one gate pass route", () => {
+    for (const orchestrated of [true, false]) {
+      const ctx = context({ gate: gateBlock({ orchestrated }) });
+      const hits = [GUARDS.gate_pass_orchestrated(ctx), GUARDS.gate_pass_direct(ctx)].filter(
+        Boolean,
+      );
+
+      expect(hits).toHaveLength(1);
+      expect(GUARDS.gate_pass_direct(ctx)).toBe(!orchestrated);
+    }
+  });
+
+  test("G-02/G-03, G-06/G-07, G-08/G-09, G-10 and I/X splits are exclusive", () => {
+    const repair = (n: number) => context({ counters: { ...counters(), repair: n } });
+    const verify = (overrides: Partial<NonNullable<TransitionContext["verify"]>>) =>
+      context({ verify: verifyBlock(overrides) });
+    const integrate = (repair_ok: boolean) =>
+      context({ integrate: integrateBlock({ repair_ok }) });
+
+    expect([GUARDS.gate_repair_ok(repair(1)), GUARDS.gate_repair_exhausted(repair(1))].filter(Boolean)).toHaveLength(1);
+    expect([GUARDS.gate_repair_ok(repair(2)), GUARDS.gate_repair_exhausted(repair(2))].filter(Boolean)).toHaveLength(1);
+    expect([GUARDS.verify_repair_ok(verify({ repair_ok: true })), GUARDS.verify_repair_exhausted(verify({ repair_ok: true }))].filter(Boolean)).toHaveLength(1);
+    expect([GUARDS.verify_repair_ok(verify({ repair_ok: false })), GUARDS.verify_repair_exhausted(verify({ repair_ok: false }))].filter(Boolean)).toHaveLength(1);
+    expect([GUARDS.verify_blocked_environment(verify({ blocked_reason: "environment" })), GUARDS.verify_blocked_ambiguity(verify({ blocked_reason: "environment" }))].filter(Boolean)).toHaveLength(1);
+    expect([GUARDS.verify_blocked_environment(verify({ blocked_reason: "ambiguity" })), GUARDS.verify_blocked_ambiguity(verify({ blocked_reason: "ambiguity" }))].filter(Boolean)).toHaveLength(1);
+    expect([GUARDS.integrate_repair_ok(integrate(true)), GUARDS.integrate_repair_exhausted(integrate(true))].filter(Boolean)).toHaveLength(1);
+    expect([GUARDS.integrate_repair_ok(integrate(false)), GUARDS.integrate_repair_exhausted(integrate(false))].filter(Boolean)).toHaveLength(1);
+  });
+
+  test("X-02a and X-02b never hold together", () => {
+    for (const repairable of [true, false]) {
+      const ctx = context({ blocked: blockedBlock({ reason: "brief", repairable }) });
+      const hits = [
+        GUARDS.blocked_brief_or_artifact_repairable(ctx),
+        GUARDS.blocked_brief_or_artifact_unrepairable(ctx),
+      ].filter(Boolean);
+
+      expect(hits).toHaveLength(1);
+    }
+  });
+
+  test("X-04a and X-04b never hold together", () => {
+    for (const retry_ok of [true, false]) {
+      const ctx = context({
+        counters: { ...counters(), infra_retry: 0 },
+        blocked: blockedBlock({ reason: "environment" }),
+        infra: { retry_ok },
+      });
+      const hits = [
+        GUARDS.blocked_environment_retry_ok(ctx),
+        GUARDS.blocked_environment_retry_exhausted(ctx),
+      ].filter(Boolean);
+
+      expect(hits).toHaveLength(1);
+    }
+  });
+
+  test("Z-04a and Z-04b never hold together", () => {
+    for (const ambiguous of [true, false]) {
+      const ctx = context({ constraint: constraintBlock({ ambiguous }) });
+      const hits = [GUARDS.constraint_ambiguous(ctx), GUARDS.constraint_not_ambiguous(ctx)].filter(
+        Boolean,
+      );
+
+      expect(hits).toHaveLength(1);
+    }
+  });
 });
 
 describe("actions", () => {
@@ -1252,12 +2172,18 @@ describe("actions", () => {
       "replan",
       "dispatch",
       "gate",
+      "verify",
       "integrate",
+      "repair",
       "schema_repair",
+      "infra_retry",
+      "block",
       "escalate",
       "pause",
+      "resume",
       "abort",
       "abort_safety",
+      "fail",
       "finish",
     ];
 

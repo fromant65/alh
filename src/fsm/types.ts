@@ -103,6 +103,7 @@ export const FSM_EVENTS = [
   "worker_timeout",
   "worker_lost",
   "no_task_ready",
+  "brief_invalid",
   // Gate / verify
   "gate_pass",
   "gate_fail",
@@ -126,14 +127,15 @@ export const FSM_EVENTS = [
   "human_approved",
   "human_rejected",
   "human_timeout",
+  "transition_limit",
 ] as const;
 
 export type FsmEvent = (typeof FSM_EVENTS)[number];
 
 /**
  * Guards implemented in this slice: Direct happy path, global abort/safety,
- * terminal close and the 0.4b1 control rows (triage, profile, clarify, plan,
- * design, replan). Execution/landing exception guards are 0.4b2.
+ * terminal close, the 0.4b1 control rows (triage, profile, clarify, plan,
+ * design, replan) and the 0.4b2 execution, landing and exception rows.
  */
 export type GuardId =
   | "always"
@@ -170,7 +172,41 @@ export type GuardId =
   | "plan_blocker_other"
   | "replan_counter_lt_2"
   | "replan_counter_gte_2"
-  | "replan_schema_valid";
+  | "replan_schema_valid"
+  // 0.4b2 execution, landing and exception rows
+  | "dispatch_blocked"
+  | "handoff_blocked"
+  | "handoff_failed_repair_ok"
+  | "handoff_failed_repair_exhausted"
+  | "handoff_invalid_lt_2"
+  | "handoff_invalid_gte_2"
+  | "infra_retry_ok"
+  | "gate_pass_orchestrated"
+  | "gate_repair_ok"
+  | "gate_repair_exhausted"
+  | "verify_pass_ready"
+  | "verify_repair_ok"
+  | "verify_repair_exhausted"
+  | "verify_blocked_environment"
+  | "verify_blocked_ambiguity"
+  | "constraint_epoch_mismatch"
+  | "repair_counter_lt_2"
+  | "repair_counter_gte_2"
+  | "integrate_repair_ok"
+  | "integrate_repair_exhausted"
+  | "blocked_ambiguity"
+  | "blocked_brief_or_artifact_repairable"
+  | "blocked_brief_or_artifact_unrepairable"
+  | "blocked_architecture"
+  | "blocked_environment_retry_ok"
+  | "blocked_environment_retry_exhausted"
+  | "blocked_permission"
+  | "blocked_dependency_or_scope"
+  | "blocked_human_decision"
+  | "no_critical_write"
+  | "constraint_ambiguous"
+  | "constraint_not_ambiguous"
+  | "transitions_gte_40";
 
 /** Actions implemented in this slice. Descriptors live in actions.ts. */
 export type ActionId =
@@ -184,12 +220,18 @@ export type ActionId =
   | "replan"
   | "dispatch"
   | "gate"
+  | "verify"
   | "integrate"
+  | "repair"
   | "schema_repair"
+  | "infra_retry"
+  | "block"
   | "escalate"
   | "pause"
+  | "resume"
   | "abort"
   | "abort_safety"
+  | "fail"
   | "finish";
 
 export interface TransitionRow {
@@ -250,9 +292,44 @@ export interface TransitionContext {
   design?: { adr_valid: boolean; blocked_reason?: "ambiguity" | "architecture" };
   replan?: { schema_valid: boolean };
   task?: { ready: boolean; deps_ok: boolean; role_tier_ok: boolean; profile_ok: boolean };
-  handoff?: { status: "done" | "blocked" | "failed"; schema_valid: boolean };
-  gate?: { result: "pass" | "fail" | "error"; test_integrity: boolean; tree_match: boolean };
-  integrate?: { landing_ok: boolean; post_gate_pass: boolean };
+  dispatch?: { blocked: boolean };
+  handoff?: {
+    status: "done" | "blocked" | "failed";
+    schema_valid: boolean;
+    repair_ok: boolean;
+  };
+  gate?: {
+    result: "pass" | "fail" | "error";
+    test_integrity: boolean;
+    tree_match: boolean;
+    /** Orchestrated runs pass through VERIFY; Direct lands after the gate. */
+    orchestrated?: boolean;
+  };
+  verify?: {
+    no_blocking_findings: boolean;
+    criteria_met: boolean;
+    repair_ok: boolean;
+    blocked_reason?: "environment" | "ambiguity";
+  };
+  integrate?: { landing_ok: boolean; post_gate_pass: boolean; repair_ok: boolean };
+  infra?: { retry_ok: boolean };
+  constraint?: { epoch_mismatch: boolean; ambiguous: boolean };
+  blocked?: {
+    reason:
+      | "ambiguity"
+      | "brief"
+      | "artifact"
+      | "architecture"
+      | "environment"
+      | "permission"
+      | "dependency"
+      | "scope"
+      | "human_decision"
+      | "test_integrity"
+      | "other";
+    repairable: boolean;
+  };
+  pause?: { no_critical_write: boolean };
 }
 
 export interface TransitionResult {

@@ -33,8 +33,10 @@ function runGit(worktree: string, args: readonly string[], env?: Record<string, 
   }
 }
 
-/** sha256 of a git tree object: the content hash of tracked + untracked
- *  non-ignored files, respecting .gitignore and never including .git/. */
+/** Git tree object id: `git write-tree` over tracked + untracked non-ignored
+ *  files, respecting .gitignore and never including .git/. Returns 40 hex in a
+ *  SHA-1 repository and 64 hex in a SHA-256 repository. This is the raw git
+ *  tree id, not a SHA-256 digest of the tree contents. */
 export function gitTreeHash(worktree: string): string {
   const indexDir = mkdtempSync(path.join(tmpdir(), "harness-gate-index-"));
   try {

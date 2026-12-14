@@ -52,7 +52,7 @@
         "exit_code": { "type": "integer" },
         "output_ref": { "type": "string" },
         "log_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-        "tree_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "tree_hash": { "type": "string", "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$" },
         "test_files_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "started_at": { "type": "string", "format": "date-time" },
         "ended_at": { "type": "string", "format": "date-time" }

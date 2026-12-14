@@ -30,6 +30,7 @@ DEFAULT_EXAMPLES_DIR = HERE.parent / "examples"
 EXAMPLES = [
     ("builder-brief.valid.json", "task-brief.v1.1.json", "pass", ()),
     ("builder-handoff.valid.json", "handoff.v1.1.json", "pass", ()),
+    ("builder-handoff.sha1.valid.json", "handoff.v1.1.json", "pass", ()),
     ("verifier-brief.valid.json", "task-brief.v1.1.json", "pass", ()),
     ("verifier-handoff.valid.json", "handoff.v1.1.json", "pass", ()),
     ("researcher-handoff.valid.json", "handoff.v1.1.json", "pass", ()),
@@ -46,6 +47,12 @@ EXAMPLES = [
         "handoff.v1.1.json",
         "fail",
         ("constraint_epoch", "minimum"),
+    ),
+    (
+        "invalid/bad-tree-hash.json",
+        "handoff.v1.1.json",
+        "fail",
+        ("tree_hash",),
     ),
 ]
 

@@ -1,0 +1,146 @@
+{
+  "handoff_version": "1.1",
+  "task_id": "T-001",
+  "run_id": "run-2026-12-13-7f3a",
+  "role": "builder",
+  "status": "done",
+  "summary": "Copy of the valid 40-hex builder handoff with changes.tree_hash truncated to 39 hex. A tree_hash that is neither 40 nor 64 lowercase hex characters must be rejected.",
+  "artifacts": [
+    {
+      "path": "artifact://run-2026-12-13-7f3a/T-001/diff.patch",
+      "sha256": "6fbed5adbbccd1558bb789ad641436c31da99e55427038469271a43f32144253",
+      "kind": "diff",
+      "description": "Production and test diff for T-001"
+    },
+    {
+      "path": "artifact://run-2026-12-13-7f3a/T-001/test-red.log",
+      "sha256": "c169f1aeb037c3bfad76b7dd9a2177933dc9f9138a4ce542227db8ea7e452f62",
+      "kind": "log",
+      "description": "Red run: new idempotency tests fail before implementation"
+    },
+    {
+      "path": "artifact://run-2026-12-13-7f3a/T-001/test-green.log",
+      "sha256": "68784df02744ef59a6583fce8d48677af6b995abc270c99cc7dbc46c55aaad83",
+      "kind": "log",
+      "description": "Green run: focused idempotency and invoice API tests"
+    },
+    {
+      "path": "artifact://run-2026-12-13-7f3a/T-001/gate.log",
+      "sha256": "02c9405b1613aadc6e2d0ef8e06c34a98ee1b9fd95c349cb21e3d35565eaf803",
+      "kind": "log",
+      "description": "Harness full-suite gate output"
+    }
+  ],
+  "changes": {
+    "files": [
+      "src/billing/api/invoices.py",
+      "src/billing/idempotency.py",
+      "tests/test_invoice_idempotency.py",
+      "tests/test_invoices_api.py"
+    ],
+    "diff_ref": "artifact://run-2026-12-13-7f3a/T-001/diff.patch",
+    "lines_added": 118,
+    "lines_removed": 7,
+    "tree_hash": "9c4d3a7e5b1f0c2d8e6a4b3f7c9d1e0a2b5c8d7",
+    "diff_sha256": "6fbed5adbbccd1558bb789ad641436c31da99e55427038469271a43f32144253"
+  },
+  "tests": [
+    {
+      "command_id": "cmd-red",
+      "command": "python -m pytest -q tests/test_invoice_idempotency.py",
+      "status": "failed",
+      "exit_code": 1,
+      "output_ref": "artifact://run-2026-12-13-7f3a/T-001/test-red.log",
+      "log_sha256": "c169f1aeb037c3bfad76b7dd9a2177933dc9f9138a4ce542227db8ea7e452f62",
+      "tree_hash": "9c4d3a7e5b1f0c2d8e6a4b3f7c9d1e0a2b5c8d7f",
+      "test_files_hash": "4ad48128cc7e71357506f0a2aeb2f71b69be574a46627842e2ffa252aff838d8",
+      "started_at": "2026-12-13T20:21:02Z",
+      "ended_at": "2026-12-13T20:21:08Z"
+    },
+    {
+      "command_id": "cmd-focused",
+      "command": "python -m pytest -q tests/test_invoice_idempotency.py tests/test_invoices_api.py",
+      "status": "passed",
+      "exit_code": 0,
+      "output_ref": "artifact://run-2026-12-13-7f3a/T-001/test-green.log",
+      "log_sha256": "68784df02744ef59a6583fce8d48677af6b995abc270c99cc7dbc46c55aaad83",
+      "tree_hash": "9c4d3a7e5b1f0c2d8e6a4b3f7c9d1e0a2b5c8d7f",
+      "test_files_hash": "4ad48128cc7e71357506f0a2aeb2f71b69be574a46627842e2ffa252aff838d8",
+      "started_at": "2026-12-13T20:23:41Z",
+      "ended_at": "2026-12-13T20:23:52Z"
+    }
+  ],
+  "acceptance": [
+    {
+      "criterion_id": "AC-1",
+      "status": "met",
+      "evidence_ref": "artifact://run-2026-12-13-7f3a/T-001/test-green.log"
+    },
+    {
+      "criterion_id": "AC-2",
+      "status": "met",
+      "evidence_ref": "artifact://run-2026-12-13-7f3a/T-001/test-green.log"
+    },
+    {
+      "criterion_id": "AC-3",
+      "status": "met",
+      "evidence_ref": "artifact://run-2026-12-13-7f3a/T-001/test-green.log"
+    }
+  ],
+  "assumptions": [
+    "Clients send a stable Idempotency-Key value for the lifetime of a retry sequence.",
+    "The existing request-scoped cache is available in the test environment without new services."
+  ],
+  "open_questions": [],
+  "risks": [
+    "Replay retention may be shorter than invoice retention, so a very late retry can still create a duplicate."
+  ],
+  "next": "verify",
+  "constraint_epoch": 4,
+  "model_resolution": {
+    "role": "builder",
+    "tier": "exec",
+    "provider": "strata",
+    "model": "strata/qwen3-coder-30b",
+    "variant": "tools",
+    "source": "default"
+  },
+  "permission_profile": {
+    "read": "repo",
+    "write": "worktree",
+    "shell": "allowlist",
+    "network": "none",
+    "secrets": "deny",
+    "external_dirs": [
+      "/tmp/harness-run-7f3a/T-001"
+    ]
+  },
+  "attempt": 0,
+  "tdd": {
+    "status": "followed",
+    "red_ref": "artifact://run-2026-12-13-7f3a/T-001/test-red.log",
+    "green_ref": "artifact://run-2026-12-13-7f3a/T-001/test-green.log",
+    "covers": [
+      "AC-1",
+      "AC-2",
+      "AC-3"
+    ]
+  },
+  "gates": [
+    {
+      "name": "full-test-suite",
+      "command_id": "cmd-gate",
+      "status": "pass",
+      "output_ref": "artifact://run-2026-12-13-7f3a/T-001/gate.log",
+      "provenance": {
+        "command": "python -m pytest -q",
+        "exit_code": 0,
+        "tree_hash": "9c4d3a7e5b1f0c2d8e6a4b3f7c9d1e0a2b5c8d7f",
+        "test_files_hash": "4ad48128cc7e71357506f0a2aeb2f71b69be574a46627842e2ffa252aff838d8",
+        "log_sha256": "02c9405b1613aadc6e2d0ef8e06c34a98ee1b9fd95c349cb21e3d35565eaf803",
+        "started_at": "2026-12-13T20:28:10Z",
+        "ended_at": "2026-12-13T20:28:40Z"
+      }
+    }
+  ]
+}

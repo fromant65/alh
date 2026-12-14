@@ -44,7 +44,7 @@
         "diff_ref": { "type": "string" },
         "lines_added": { "type": "integer", "minimum": 0 },
         "lines_removed": { "type": "integer", "minimum": 0 },
-        "tree_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "tree_hash": { "type": "string", "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$" },
         "diff_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
       },
       "additionalProperties": false
@@ -154,7 +154,7 @@
             "properties": {
               "command": { "type": "string" },
               "exit_code": { "type": "integer" },
-              "tree_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+              "tree_hash": { "type": "string", "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$" },
               "test_files_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
               "log_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
               "started_at": { "type": "string", "format": "date-time" },

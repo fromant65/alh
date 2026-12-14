@@ -31,8 +31,9 @@ Convención: `[P0]` bloquea el primer código; `[P1]` se decide durante el prime
 - **Fundamento:** Gentle-AI mantiene la autoridad fuera del host (binario Go) y entrega resultados por artifacts verificables (`--input review.json`, `--request-hash`, `--expected-revision`), re-derivando las referencias antes de aceptar.
 
 ### D-04 — Gate y seal — ✅ RESUELTO
-- **Decisión:** `tree_hash` = **git tree object**, no canonicalización propia:
+- **Decisión:** `tree_hash` = **git tree object id**, no canonicalización propia:
   `GIT_INDEX_FILE=$tmp git add -A` (tracked + untracked, respeta `.gitignore`) → `git write-tree` → `git update-ref refs/harness/gates/<n> <tree>` para que el GC no lo borre.
+  **Formato:** 40 hex en repos SHA-1, 64 en SHA-256. El contrato acepta ambos (`^(?:[a-f0-9]{40}|[a-f0-9]{64})$`); no se envuelve en SHA-256 porque el Verifier necesita el id crudo para resolver el árbol con git.
 - `test_files_hash` = hash de los blobs de tests dentro de ese mismo tree. `log_sha256` = artifact del log sellado.
 - **Cache key:** `tree_hash + test_files_hash + command_id + env_hash`. `env_hash` = toolchain, lockfiles y env allowlist; sin él, un cambio de dependencias recicla un gate viejo.
 - **Check before/after:** si el árbol cambia mientras corre el gate → `GATE_INVALID`. Nada de pruebas sobre código que se movió.

@@ -1,9 +1,11 @@
 # Contract examples
 
 Illustrative task briefs and handoffs for the core contract schemas. The task,
-paths, commits, artifact refs, and hashes are placeholders; the hashes are
-64-character hexadecimal strings shaped like SHA-256 values, not digests of
-files in this repository. No secrets are included.
+paths, commits, artifact refs, and hashes are placeholders: `tree_hash` values
+are 40- or 64-character lowercase hexadecimal strings shaped like git tree
+object ids (SHA-1 and SHA-256 repositories), and the remaining hashes are
+64-character hexadecimal strings shaped like SHA-256 values. They are not
+digests of files in this repository. No secrets are included.
 
 ## Files
 
@@ -11,6 +13,7 @@ files in this repository. No secrets are included.
 | --- | --- | --- |
 | `builder-brief.valid.json` | `task-brief.v1.1.json` | pass |
 | `builder-handoff.valid.json` | `handoff.v1.1.json` | pass |
+| `builder-handoff.sha1.valid.json` | `handoff.v1.1.json` | pass |
 | `verifier-brief.valid.json` | `task-brief.v1.1.json` | pass |
 | `verifier-handoff.valid.json` | `handoff.v1.1.json` | pass |
 | `researcher-handoff.valid.json` | `handoff.v1.1.json` | pass |
@@ -18,11 +21,15 @@ files in this repository. No secrets are included.
 | `invalid/missing-required.json` | `task-brief.v1.1.json` | fail: missing `worktree` |
 | `invalid/blocked-without-reason.json` | `handoff.v1.1.json` | fail: blocked without `blocked_reason` |
 | `invalid/stale-epoch.json` | `handoff.v1.1.json` | fail: negative `constraint_epoch` |
+| `invalid/bad-tree-hash.json` | `handoff.v1.1.json` | fail: 39-hex `tree_hash` |
 
 The builder brief/handoff and verifier brief/handoff describe the same task
 (`T-001`, `run-2026-12-13-7f3a`, `constraint_epoch: 4`). The shared diff and
 green-log hashes match across the two handoffs, and the verifier gate
 provenance reuses the builder's tree and test-file hashes.
+`builder-handoff.sha1.valid.json` mirrors the builder handoff with one
+consistent 40-hex git tree id in `changes`, `tests`, and gate provenance, while
+the other valid handoffs use 64-hex tree ids.
 
 `invalid/stale-epoch.json` uses `constraint_epoch: -1` as a clearly invalid
 epoch. The schemas only constrain the epoch to an integer `>= 0`; a
@@ -54,18 +61,19 @@ behavior) and is not a general Draft 2020-12 implementation. Full schema
 validation requires `jsonschema`; when it is importable, the validator uses it
 and a local `referencing` registry instead of the fallback.
 
-Current result (2026-12-13):
+Current result (2026-12-14):
 
 ```text
-Summary: 6 valid, 3 invalid, 0 unexpected, 9 total
+Summary: 7 valid, 4 invalid, 0 unexpected, 11 total
 ```
 
-The three invalid files fail for their intended reasons:
+The four invalid files fail for their intended reasons:
 
 ```text
 invalid/missing-required.json: $: 'worktree' is a required property
 invalid/blocked-without-reason.json: $: 'blocked_reason' is a required property
 invalid/stale-epoch.json: $.constraint_epoch: -1 is less than the minimum of 0
+invalid/bad-tree-hash.json: $.changes.tree_hash: '9c4d3a7e5b1f0c2d8e6a4b3f7c9d1e0a2b5c8d7' does not match '^(?:[a-f0-9]{40}|[a-f0-9]{64})$'
 ```
 
 ## Schema observations

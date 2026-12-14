@@ -10,7 +10,7 @@ sources:
 
 profiles:
   "1m":
-    model_ref: strata/qwen4-1m
+    model_ref: strata/strata-qwen4-1m
     context: 1048576
     parallel: 1
     slots: 1
@@ -23,7 +23,7 @@ profiles:
       - "parallel debe ser 1"
       - "no coexiste con 4 slots en los mismos weights"
   "p4-256k":
-    model_ref: strata/qwen4-p4-256k
+    model_ref: strata/strata-qwen4-256k-p4
     context: 262144
     parallel: 4
     slots: 4

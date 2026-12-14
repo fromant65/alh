@@ -109,9 +109,9 @@ models:
       - opencode-go/deepseek-v4.1-flash
     status: available
 
-  - id: strata/qwen4-1m
+  - id: strata/strata-qwen4-1m
     provider: strata
-    provider_model_id: Qwen4-35b-1M
+    provider_model_id: strata-qwen4-1m
     display_name: Qwen4-35B-A3B 1M (Strata)
     tier_hint: exec
     locality: local
@@ -135,12 +135,12 @@ models:
       note: "Inferencia local; no hay precio por token."
     compaction: "1m"
     fallbacks:
-      - strata/qwen4-p4-256k
+      - strata/strata-qwen4-256k-p4
     status: available
 
-  - id: strata/qwen4-p4-256k
+  - id: strata/strata-qwen4-256k-p4
     provider: strata
-    provider_model_id: Qwen4-35b-256k-P4
+    provider_model_id: strata-qwen4-256k-p4
     display_name: Qwen4-35B-A3B 256K P4 (Strata)
     tier_hint: exec
     locality: local
@@ -164,7 +164,7 @@ models:
       note: "Inferencia local; no hay precio por token."
     compaction: "p4-256k"
     fallbacks:
-      - strata/qwen4-1m
+      - strata/strata-qwen4-1m
     status: available
 
 assumptions:

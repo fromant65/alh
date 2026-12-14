@@ -153,7 +153,7 @@ Tres artefactos separados:
 - `core/roles.yaml`, `core/models.yaml`, `core/providers.yaml`, `core/policies/*.yaml`; 10/10 YAML parsean.
 - `docs/runtime-spec.md`; `docs/benchmark-protocol.md`.
 - `core/examples/*` + `core/schemas/validate.py`; 6 válidos, 3 inválidos esperados.
-- T2 corregido a local (`strata/qwen4-1m`); promoción a cloud solo con calibración.
+- T2 corregido a local (`strata/strata-qwen4-1m`); promoción a cloud solo con calibración.
 - Milestone 1.5 corregido: al final de Fase 1, antes de Fase 2.
 
 **Estado (2026-12-14): P0 completo. Fase 0 iniciada.**

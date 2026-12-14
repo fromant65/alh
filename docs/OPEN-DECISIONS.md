@@ -111,7 +111,7 @@ Convención: `[P0]` bloquea el primer código; `[P1]` se decide durante el prime
 - `<run>/conversation.jsonl` append-only; seed puro y canónico; user antes de la llamada, assistant después de validar; decisiones como artifacts + `decision` en el ledger; recovery reconstruye seed + decisiones y falla cerrado si falta; compactación por generación con tombstone (1.5).
 
 ### D-20 — Adapter OpenCode — ✅ RESUELTO
-- CLI-first (`opencode run --format json`) detrás de `runRole()`; handoff en `temp_dir/handoff.json`; un agente OpenCode por rol con `steps`/modelo/variant/permisos; nunca `--auto`; attach-or-start del service; fail closed si no se confirma el modelo efectivo.
+- CLI-first (`opencode run --standalone --format json`) detrás de `runRole()`; handoff en `temp_dir/handoff.json`; un agente OpenCode por rol con `steps`/modelo/variant/permisos; nunca `--auto`; `--standalone` por rol (sin dependencia del service compartido; el server privado carga `OPENCODE_CONFIG_CONTENT`); modelo efectivo y usage verificados contra `session_v2` de `opencode.db` (fail closed); model IDs reales (`strata/strata-qwen4-1m`, `strata/strata-qwen4-256k-p4`).
 
 ### D-21 — Brief producer — ✅ RESUELTO
 - Driver renderiza el brief; `spec_ref` lo persiste el driver al inicio; acceptance/constraints verbatim con check de substring; `known_base_failures` desde baseline gate cacheado por `(base_commit, command_id, env_hash)`; orden de render fijo con golden test.

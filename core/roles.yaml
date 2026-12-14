@@ -51,7 +51,7 @@ roles:
     role: builder
     purpose: "Single writer: implementa una tarea bounded con tests y evidencia."
     tier: exec
-    model_ref: strata/qwen4-1m
+    model_ref: strata/strata-qwen4-1m
     model_ref_source: default
     mode: build
     modes:
@@ -78,7 +78,7 @@ roles:
     role: verifier
     purpose: "Verificación clean-context read-only de criterios, production diff, test quality y provenance."
     tier: review
-    model_ref: strata/qwen4-1m
+    model_ref: strata/strata-qwen4-1m
     model_ref_source: default
     mode: verify
     brief_phase: verify
@@ -103,7 +103,7 @@ roles:
     role: researcher
     purpose: "Investigación read-only: repo, docs, logs y dependencias, con evidencia referenciada."
     tier: review
-    model_ref: strata/qwen4-1m
+    model_ref: strata/strata-qwen4-1m
     model_ref_source: default
     mode: research
     brief_phase: research
@@ -152,7 +152,7 @@ roles:
     role: builder
     purpose: "Cleanup behavior-preserving después de green; no reimplementa la tarea."
     tier: exec
-    model_ref: strata/qwen4-p4-256k
+    model_ref: strata/strata-qwen4-256k-p4
     model_ref_source: default
     mode: cleanup
     brief_phase: cleanup
@@ -221,7 +221,7 @@ roles:
     role: builder
     purpose: "Modo opcional high-risk: escribe tests de aceptación/repro antes de la implementación."
     tier: exec
-    model_ref: strata/qwen4-p4-256k
+    model_ref: strata/strata-qwen4-256k-p4
     model_ref_source: default
     mode: test_author
     brief_phase: null

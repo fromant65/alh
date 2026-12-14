@@ -25,14 +25,14 @@ trigger:
 profiles:
   "1m":
     models:
-      - strata/qwen4-1m
+      - strata/strata-qwen4-1m
     context: 1048576
     trigger_tokens: 262144
     min_tokens: 65536
     keep_tokens: 32768
   "p4-256k":
     models:
-      - strata/qwen4-p4-256k
+      - strata/strata-qwen4-256k-p4
     context: 262144
     trigger_tokens: 65536
     min_tokens: 32768

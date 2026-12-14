@@ -127,7 +127,7 @@
     "role": "verifier",
     "tier": "review",
     "provider": "strata",
-    "model": "strata/qwen4-1m",
+    "model": "strata/strata-qwen4-1m",
     "variant": "default",
     "source": "default"
   },

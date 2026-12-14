@@ -11,6 +11,7 @@ export function buildRunCommand(input: RunCommandInput): string[] {
   const command = [
     "opencode",
     "run",
+    "--standalone",
     "--format",
     "json",
     "--agent",

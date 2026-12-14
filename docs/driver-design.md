@@ -64,17 +64,24 @@ contract for the driver; the specs remain authoritative where they disagree.
 
 ## 5. Adapter (D-20)
 
-- CLI-first: `opencode run --format json` behind `runRole(brief)`.
+- CLI-first: `opencode run --standalone --format json` behind `runRole(brief)`.
 - Handoff at `temp_dir/handoff.json` (`handoff_path` in the brief). The adapter
   reads it, validates the schema, and copies it to the artifact store. A missing
   or invalid handoff is `handoff_invalid` → one `SCHEMA_REPAIR`.
 - One generated OpenCode agent per role (`harness-builder`, `harness-verifier`,
   `harness-researcher`, `harness-architect`) with `steps = max_steps`, model,
   variant and permissions. Never `--auto`.
-- Server: attach to the background service; if absent, `opencode service start`;
-  if that fails, fail closed. `--standalone` per run is deferred.
-- Verify the effective model against `model_resolution`; if it cannot be
-  confirmed, reject the handoff.
+- `--standalone` per role run: the private server starts inside the CLI and
+  loads the per-run config fragment via `OPENCODE_CONFIG_CONTENT`. There is no
+  shared-service dependency for role execution (the background service ignores
+  per-run config).
+- Verify the effective model and usage from the OpenCode session DB
+  (`session_v2` in `opencode.db`) after parsing the JSONL `sessionID`; fail
+  closed if the row is missing/unreadable or the model/agent does not match
+  (strip `#variant` for model comparison). The DB is authoritative for usage;
+  JSONL has no model field.
+- Model ids are the real OpenCode ids: `strata/strata-qwen4-1m` and
+  `strata/strata-qwen4-256k-p4`.
 
 ## 6. Brief producer (D-21)
 

@@ -93,7 +93,7 @@
     "role": "builder",
     "tier": "exec",
     "provider": "strata",
-    "model": "strata/qwen4-p4-256k",
+    "model": "strata/strata-qwen4-256k-p4",
     "variant": "tools",
     "source": "default"
   },

@@ -77,14 +77,14 @@ describe("buildAgent", () => {
       const config = buildAgent(role, {
         role,
         charter: text,
-        model: "strata/qwen4-1m",
+        model: "strata/strata-qwen4-1m",
         steps: steps[role],
       });
 
       expect(config).toEqual({
         description: `Harness ${role} (local)`,
         mode: "primary",
-        model: "strata/qwen4-1m",
+        model: "strata/strata-qwen4-1m",
         steps: steps[role],
         permission: expectedPermissions[role],
         prompt: text,
@@ -124,7 +124,7 @@ describe("buildConfigFragment", () => {
       agents[`harness-${role}`] = buildAgent(role, {
         role,
         charter: charter(role),
-        model: "strata/qwen4-1m",
+        model: "strata/strata-qwen4-1m",
         steps: 10,
       });
     }
@@ -145,12 +145,13 @@ describe("buildConfigFragment", () => {
 });
 
 describe("buildRunCommand", () => {
-  test("A3: builds the base command with the role agent, --archived and message last", () => {
+  test("A3: builds the base command with --standalone, the role agent, --archived and message last", () => {
     const cmd = buildRunCommand({ role: "builder", message: "Implement task 0016" });
 
     expect(cmd).toEqual([
       "opencode",
       "run",
+      "--standalone",
       "--format",
       "json",
       "--agent",
@@ -168,18 +169,19 @@ describe("buildRunCommand", () => {
       model: "opencode-go/deepseek-v4.1-flash#high",
     });
 
-    expect(cmd.slice(0, 7)).toEqual([
+    expect(cmd.slice(0, 8)).toEqual([
       "opencode",
       "run",
+      "--standalone",
       "--format",
       "json",
       "--agent",
       "harness-verifier",
       "--archived",
     ]);
-    expect(cmd.indexOf("--session")).toBeGreaterThan(6);
+    expect(cmd.indexOf("--session")).toBeGreaterThan(7);
     expect(cmd[cmd.indexOf("--session") + 1]).toBe("ses_123");
-    expect(cmd.indexOf("--model")).toBeGreaterThan(6);
+    expect(cmd.indexOf("--model")).toBeGreaterThan(7);
     expect(cmd[cmd.indexOf("--model") + 1]).toBe("opencode-go/deepseek-v4.1-flash#high");
     expect(cmd[cmd.length - 1]).toBe("Verify the diff");
     expect(cmd.filter((arg) => arg === "Verify the diff")).toHaveLength(1);
@@ -194,6 +196,7 @@ describe("buildRunCommand", () => {
             : { role, message: "do it", sessionId },
         );
 
+        expect(cmd).toContain("--standalone");
         expect(cmd).not.toContain("--auto");
         expect(cmd).not.toContain("--worktree");
         expect(cmd).not.toContain("-w");

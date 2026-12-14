@@ -145,6 +145,13 @@ const PLAN_TASK = {
   paths: ["built.txt"],
 };
 
+function planWith(
+  tasks: unknown[],
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return { tasks, profile: "1m", constraint_epoch: 0, ...extra };
+}
+
 interface FakeDecideOptions {
   planTasks?: unknown[];
   plan?: Record<string, unknown>;
@@ -1687,20 +1694,12 @@ describe("runFeature", () => {
     expect(mainState(repo)).toEqual(before);
   });
 
-  test("A5: plan contract rejects verifier roles, multi-task plans and design-required plans", async () => {
+  test("A5: plan contract rejects verifier roles and design-required plans", async () => {
     const cases: Array<{ name: string; plan: Record<string, unknown> }> = [
       {
         name: "verifier-role",
         plan: {
           tasks: [{ ...PLAN_TASK, role: "verifier" }],
-          profile: "1m",
-          constraint_epoch: 0,
-        },
-      },
-      {
-        name: "two-tasks",
-        plan: {
-          tasks: [PLAN_TASK, { ...PLAN_TASK, id: "T-2" }],
           profile: "1m",
           constraint_epoch: 0,
         },
@@ -1759,5 +1758,773 @@ describe("runFeature", () => {
         tasks: [{ ...PLAN_TASK, role: "verifier" }],
       }),
     ).toBe(false);
+  });
+
+  test("A2/A3: two independent builder tasks run in plan order with chained landings", async () => {
+    const root = tempRoot();
+    const { repo, base } = initRepo(root);
+    const taskA = {
+      id: "T-a",
+      title: "Create a.txt",
+      role: "builder",
+      deps: [],
+      acceptance: ["a.txt exists"],
+      paths: ["a.txt"],
+    };
+    const taskB = {
+      id: "T-b",
+      title: "Create b.txt",
+      role: "builder",
+      deps: [],
+      acceptance: ["b.txt exists"],
+      paths: ["b.txt"],
+    };
+    const decideFake = fakeDecide({ planTasks: [taskA, taskB] });
+    const roleFake = fakeRunRole((request, brief) => {
+      if (request.role === "builder") {
+        const taskId = brief["task_id"] as string;
+        const file = taskId === "T-a" ? "a.txt" : "b.txt";
+        writeFileSync(path.join(request.worktree, file), `${taskId}\n`);
+        return builderHandoff(brief);
+      }
+      return verifierHandoff(brief);
+    });
+    const input = featureInput(root, repo, decideFake.decide, roleFake.runRole, {
+      runId: "run-feature-multi-independent",
+    });
+    const before = mainState(repo);
+
+    const result = await runFeature(input);
+    expect(result.outcome).toBe("done");
+    expect(result.finalState).toBe("DONE");
+    expect(result.integrationRef).toBe("refs/heads/harness/integration");
+    expect(result.tasks).toHaveLength(2);
+    const first = result.tasks[0]!;
+    const second = result.tasks[1]!;
+    expect(result.tasks.map((task) => task.taskId)).toEqual(["T-a", "T-b"]);
+    expect(result.landedCommit).toBe(second.landedCommit);
+    expect(result.gateTree).toBe(second.gateTree);
+
+    const pid = projectId(repo);
+    const runDirPath = path.join(storeRoot(repo), "runs", input.runId);
+    const worktreeA = path.join(input.worktreeRoot, pid, "tasks", input.runId, "T-a");
+    const worktreeB = path.join(input.worktreeRoot, pid, "tasks", input.runId, "T-b");
+    expect(roleFake.calls.map((call) => call.role)).toEqual([
+      "builder",
+      "verifier",
+      "builder",
+      "verifier",
+    ]);
+    expect(roleFake.briefs.map((brief) => brief["task_id"])).toEqual([
+      "T-a",
+      "T-a",
+      "T-b",
+      "T-b",
+    ]);
+    expect(roleFake.calls[0]!.worktree).toBe(worktreeA);
+    expect(roleFake.calls[1]!.worktree).toBe(worktreeA);
+    expect(roleFake.calls[2]!.worktree).toBe(worktreeB);
+    expect(roleFake.calls[3]!.worktree).toBe(worktreeB);
+    expect(roleFake.calls[0]!.tempDir).toBe(
+      path.join(runDirPath, "tasks", "T-a", "build-1"),
+    );
+    expect(roleFake.calls[1]!.tempDir).toBe(
+      path.join(runDirPath, "tasks", "T-a", "verify-1"),
+    );
+    expect(roleFake.calls[2]!.tempDir).toBe(
+      path.join(runDirPath, "tasks", "T-b", "build-1"),
+    );
+    expect(roleFake.calls[3]!.tempDir).toBe(
+      path.join(runDirPath, "tasks", "T-b", "verify-1"),
+    );
+    expect(roleFake.briefs[0]!["base_commit"]).toBe(base);
+    expect(roleFake.briefs[1]!["base_commit"]).toBe(base);
+    expect(roleFake.briefs[2]!["base_commit"]).toBe(first.landedCommit);
+    expect(roleFake.briefs[3]!["base_commit"]).toBe(first.landedCommit);
+    expect(roleFake.briefs[3]!["changed_files"]).toEqual(["b.txt"]);
+    expect(readFileSync(path.join(worktreeB, "a.txt"), "utf8")).toBe("T-a\n");
+    expect(readFileSync(path.join(worktreeB, "b.txt"), "utf8")).toBe("T-b\n");
+    expect(git(worktreeB, "rev-parse", "HEAD")).toBe(first.landedCommit);
+
+    const events = readEvents(path.join(runDirPath, "events.jsonl"));
+    const state = replay(input.runId, events);
+    expect(state.state).toBe("DONE");
+    expect(state.outcome).toBe("done");
+    expect(state.tasks["T-a"]).toMatchObject({
+      task_id: "T-a",
+      status: "done",
+      gate: { tree_hash: first.gateTree, result: "pass" },
+    });
+    expect(state.tasks["T-b"]).toMatchObject({
+      task_id: "T-b",
+      status: "done",
+      gate: { tree_hash: second.gateTree, result: "pass" },
+    });
+    const entered = stateEnteredEvents(events);
+    expect(entered.map((event) => event.state)).toEqual([
+      "INTAKE",
+      "TRIAGE",
+      "PROFILE",
+      "PLAN",
+      "DISPATCH",
+      "BUILD",
+      "GATE",
+      "VERIFY",
+      "INTEGRATE",
+      "DISPATCH",
+      "BUILD",
+      "GATE",
+      "VERIFY",
+      "INTEGRATE",
+      "DONE",
+    ]);
+    // I-01a: INTEGRATE -> DISPATCH while tasks remain.
+    expect(
+      entered.find((event) => event.from === "INTEGRATE" && event.state === "DISPATCH"),
+    ).toMatchObject({
+      from: "INTEGRATE",
+      state: "DISPATCH",
+      event: "integrate_ok",
+      guard: "integrate_ok_tasks_remaining",
+      actor: "driver",
+      task_id: "T-a",
+    });
+    // I-01b: INTEGRATE -> DONE when the last task lands.
+    expect(
+      entered.find((event) => event.from === "INTEGRATE" && event.state === "DONE"),
+    ).toMatchObject({
+      from: "INTEGRATE",
+      state: "DONE",
+      event: "integrate_ok",
+      guard: "integrate_ok_direct",
+      actor: "driver",
+      task_id: "T-b",
+    });
+    expect(eventsOfType(events, "task_dispatched").map((event) => ({
+      task_id: event.task_id,
+      role: event.role,
+      attempt: event.attempt,
+    }))).toEqual([
+      { task_id: "T-a", role: "builder", attempt: 1 },
+      { task_id: "T-b", role: "builder", attempt: 1 },
+    ]);
+    expect(eventsOfType(events, "handoff_received").map((event) => event.task_id)).toEqual([
+      "T-a",
+      "T-b",
+    ]);
+    expect(eventsOfType(events, "gate_sealed").map((event) => ({
+      task_id: event.task_id,
+      result: event.result,
+      tree_hash: event.tree_hash,
+    }))).toEqual([
+      { task_id: "T-a", result: "pass", tree_hash: first.gateTree },
+      { task_id: "T-b", result: "pass", tree_hash: second.gateTree },
+    ]);
+    expect(eventsOfType(events, "verify_verdict").map((event) => ({
+      task_id: event.task_id,
+      verdict: event.verdict,
+    }))).toEqual([
+      { task_id: "T-a", verdict: "pass" },
+      { task_id: "T-b", verdict: "pass" },
+    ]);
+    expect(eventsOfType(events, "run_finished")).toHaveLength(1);
+    expect(events.at(-1)).toMatchObject({ type: "run_finished", outcome: "done" });
+
+    const integrationRef = "refs/heads/harness/integration";
+    expect(git(repo, "rev-parse", integrationRef)).toBe(second.landedCommit);
+    expect(git(repo, "rev-parse", `${second.landedCommit}^`)).toBe(first.landedCommit);
+    expect(git(repo, "rev-parse", `${first.landedCommit}^`)).toBe(base);
+    expect(git(repo, "rev-parse", `${integrationRef}^{tree}`)).toBe(second.gateTree);
+    expect(git(repo, "rev-list", "--count", `${base}..${integrationRef}`)).toBe("2");
+    expect(git(repo, "log", "-1", "--format=%s", first.landedCommit)).toBe(
+      `land ${input.runId} T-a`,
+    );
+    expect(git(repo, "log", "-1", "--format=%s", second.landedCommit)).toBe(
+      `land ${input.runId} T-b`,
+    );
+    const integrationWorktree = path.join(input.worktreeRoot, pid, "integration");
+    expect(git(integrationWorktree, "rev-parse", "HEAD")).toBe(second.landedCommit);
+    expect(readFileSync(path.join(integrationWorktree, "a.txt"), "utf8")).toBe("T-a\n");
+    expect(readFileSync(path.join(integrationWorktree, "b.txt"), "utf8")).toBe("T-b\n");
+    expect(mainState(repo)).toEqual(before);
+  });
+
+  test("A2: dependency order runs a dependent task after its prerequisite", async () => {
+    const root = tempRoot();
+    const { repo, base } = initRepo(root);
+    const taskA = {
+      id: "T-a",
+      title: "Create a.txt",
+      role: "builder",
+      deps: [],
+      acceptance: ["a.txt exists"],
+      paths: ["a.txt"],
+    };
+    const taskB = {
+      id: "T-b",
+      title: "Create b.txt",
+      role: "builder",
+      deps: ["T-a"],
+      acceptance: ["b.txt exists"],
+      paths: ["b.txt"],
+    };
+    const decideFake = fakeDecide({ planTasks: [taskB, taskA] });
+    const roleFake = fakeRunRole((request, brief) => {
+      if (request.role === "builder") {
+        const taskId = brief["task_id"] as string;
+        writeFileSync(
+          path.join(request.worktree, taskId === "T-a" ? "a.txt" : "b.txt"),
+          `${taskId}\n`,
+        );
+        return builderHandoff(brief);
+      }
+      return verifierHandoff(brief);
+    });
+    const input = featureInput(root, repo, decideFake.decide, roleFake.runRole, {
+      runId: "run-feature-deps",
+    });
+
+    const result = await runFeature(input);
+    expect(result.outcome).toBe("done");
+    expect(result.finalState).toBe("DONE");
+    expect(result.tasks.map((task) => task.taskId)).toEqual(["T-a", "T-b"]);
+    expect(roleFake.briefs.map((brief) => brief["task_id"])).toEqual([
+      "T-a",
+      "T-a",
+      "T-b",
+      "T-b",
+    ]);
+    expect(roleFake.briefs[2]!["base_commit"]).toBe(result.tasks[0]!.landedCommit);
+    const events = readEvents(
+      path.join(storeRoot(repo), "runs", input.runId, "events.jsonl"),
+    );
+    const entered = stateEnteredEvents(events);
+    expect(
+      entered
+        .filter((event) => event.state === "BUILD")
+        .map((event) => event.task_id),
+    ).toEqual(["T-a", "T-b"]);
+    const integrationRef = "refs/heads/harness/integration";
+    expect(git(repo, "rev-parse", `${result.tasks[1]!.landedCommit}^`)).toBe(
+      result.tasks[0]!.landedCommit,
+    );
+    expect(git(repo, "rev-parse", `${result.tasks[0]!.landedCommit}^`)).toBe(base);
+    expect(git(repo, "rev-parse", `${integrationRef}^{tree}`)).toBe(result.gateTree!);
+  });
+
+  test("A2: three-task graph runs A, B, C despite plan order C, B, A", async () => {
+    const root = tempRoot();
+    const { repo } = initRepo(root);
+    const taskA = {
+      id: "T-a",
+      title: "A",
+      role: "builder",
+      deps: [],
+      acceptance: ["a"],
+      paths: ["a.txt"],
+    };
+    const taskB = {
+      id: "T-b",
+      title: "B",
+      role: "builder",
+      deps: ["T-a"],
+      acceptance: ["b"],
+      paths: ["b.txt"],
+    };
+    const taskC = {
+      id: "T-c",
+      title: "C",
+      role: "builder",
+      deps: ["T-a", "T-b"],
+      acceptance: ["c"],
+      paths: ["c.txt"],
+    };
+    const decideFake = fakeDecide({ planTasks: [taskC, taskB, taskA] });
+    const roleFake = fakeRunRole((request, brief) => {
+      if (request.role === "builder") {
+        const taskId = brief["task_id"] as string;
+        const file = taskId === "T-a" ? "a.txt" : taskId === "T-b" ? "b.txt" : "c.txt";
+        writeFileSync(path.join(request.worktree, file), `${taskId}\n`);
+        return builderHandoff(brief);
+      }
+      return verifierHandoff(brief);
+    });
+    const input = featureInput(root, repo, decideFake.decide, roleFake.runRole, {
+      runId: "run-feature-diamond",
+    });
+
+    const result = await runFeature(input);
+    expect(result.outcome).toBe("done");
+    expect(result.tasks.map((task) => task.taskId)).toEqual(["T-a", "T-b", "T-c"]);
+    expect(
+      roleFake.calls
+        .filter((call) => call.role === "builder")
+        .map((call, index) => roleFake.briefs[index * 2]!["task_id"]),
+    ).toEqual(["T-a", "T-b", "T-c"]);
+    expect(git(repo, "rev-parse", `${result.tasks[2]!.landedCommit}^`)).toBe(
+      result.tasks[1]!.landedCommit,
+    );
+    expect(git(repo, "rev-parse", `${result.tasks[1]!.landedCommit}^`)).toBe(
+      result.tasks[0]!.landedCommit,
+    );
+  });
+
+  test("A2/A5: raw plan ids map to brief-safe ids and deps resolve", async () => {
+    const root = tempRoot();
+    const { repo } = initRepo(root);
+    const rawT1 = {
+      id: "t1",
+      title: "Raw task one",
+      role: "builder",
+      deps: [],
+      acceptance: ["t1 done"],
+      paths: ["t1.txt"],
+    };
+    const rawT2 = {
+      id: "t2",
+      title: "Raw task two",
+      role: "builder",
+      deps: ["t1"],
+      acceptance: ["t2 done"],
+      paths: ["t2.txt"],
+    };
+    const decideFake = fakeDecide({ planTasks: [rawT2, rawT1] });
+    const roleFake = fakeRunRole((request, brief) => {
+      if (request.role === "builder") {
+        const taskId = brief["task_id"] as string;
+        writeFileSync(
+          path.join(request.worktree, taskId === "T-t1" ? "t1.txt" : "t2.txt"),
+          `${taskId}\n`,
+        );
+        return builderHandoff(brief);
+      }
+      return verifierHandoff(brief);
+    });
+    const input = featureInput(root, repo, decideFake.decide, roleFake.runRole, {
+      runId: "run-feature-raw-ids",
+    });
+
+    const result = await runFeature(input);
+    expect(result.outcome).toBe("done");
+    expect(result.tasks.map((task) => task.taskId)).toEqual(["T-t1", "T-t2"]);
+    expect(roleFake.briefs.map((brief) => brief["task_id"])).toEqual([
+      "T-t1",
+      "T-t1",
+      "T-t2",
+      "T-t2",
+    ]);
+    const pid = projectId(repo);
+    const runDirPath = path.join(storeRoot(repo), "runs", input.runId);
+    const worktreeT1 = path.join(input.worktreeRoot, pid, "tasks", input.runId, "T-t1");
+    const worktreeT2 = path.join(input.worktreeRoot, pid, "tasks", input.runId, "T-t2");
+    expect(roleFake.calls[0]!.worktree).toBe(worktreeT1);
+    expect(roleFake.calls[2]!.worktree).toBe(worktreeT2);
+    expect(roleFake.calls[0]!.tempDir).toBe(
+      path.join(runDirPath, "tasks", "T-t1", "build-1"),
+    );
+    expect(roleFake.calls[2]!.tempDir).toBe(
+      path.join(runDirPath, "tasks", "T-t2", "build-1"),
+    );
+    expect(existsSync(path.join(runDirPath, "tasks", "T-t1", "gate-1.seal.json"))).toBe(
+      true,
+    );
+    expect(existsSync(path.join(runDirPath, "tasks", "T-t2", "gate-1.seal.json"))).toBe(
+      true,
+    );
+    expect(existsSync(path.join(runDirPath, "tasks", "t1"))).toBe(false);
+    expect(existsSync(path.join(runDirPath, "tasks", "t2"))).toBe(false);
+
+    const events = readEvents(path.join(runDirPath, "events.jsonl"));
+    expect(eventsOfType(events, "task_dispatched").map((event) => event.task_id)).toEqual([
+      "T-t1",
+      "T-t2",
+    ]);
+    expect(eventsOfType(events, "verify_verdict").map((event) => event.task_id)).toEqual([
+      "T-t1",
+      "T-t2",
+    ]);
+    expect(git(repo, "log", "-1", "--format=%s", result.tasks[0]!.landedCommit)).toBe(
+      `land ${input.runId} T-t1`,
+    );
+    expect(git(repo, "log", "-1", "--format=%s", result.tasks[1]!.landedCommit)).toBe(
+      `land ${input.runId} T-t2`,
+    );
+    expect(git(repo, "rev-parse", "refs/harness/landing/T-t1")).toBe(
+      result.tasks[0]!.landedCommit,
+    );
+    expect(git(repo, "rev-parse", "refs/harness/landing/T-t2")).toBe(
+      result.tasks[1]!.landedCommit,
+    );
+    expect(
+      gitStatus(repo, "rev-parse", "--verify", "--quiet", "refs/harness/landing/t1"),
+    ).not.toBe(0);
+    expect(
+      gitStatus(repo, "rev-parse", "--verify", "--quiet", "refs/harness/landing/t2"),
+    ).not.toBe(0);
+
+    const conversationEntries = readFileSync(
+      path.join(runDirPath, "conversation.jsonl"),
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const planEntry = conversationEntries.find((entry) => {
+      if (entry["kind"] !== "decision") return false;
+      const content = JSON.parse(String(entry["content"])) as Record<string, unknown>;
+      return Array.isArray(content["tasks"]);
+    });
+    expect(planEntry).toBeDefined();
+    const planContent = JSON.parse(String(planEntry!["content"])) as {
+      tasks: Array<{ id: string; deps: string[] }>;
+    };
+    expect(planContent.tasks.map((task) => task.id)).toEqual(["t2", "t1"]);
+    expect(planContent.tasks[0]!.deps).toEqual(["t1"]);
+    expect(planContent.tasks[1]!.deps).toEqual([]);
+  });
+
+  test("A1: invalid plan graphs fail closed before dispatch, worktree, or landing", async () => {
+    const cases: Array<{ name: string; plan: Record<string, unknown> }> = [
+      {
+        name: "unknown-dep",
+        plan: planWith([{ ...PLAN_TASK, deps: ["T-missing"] }]),
+      },
+      {
+        name: "self-dep",
+        plan: planWith([{ ...PLAN_TASK, deps: ["T-1"] }]),
+      },
+      {
+        name: "cycle",
+        plan: planWith([
+          { ...PLAN_TASK, id: "T-a", deps: ["T-b"] },
+          { ...PLAN_TASK, id: "T-b", deps: ["T-a"] },
+        ]),
+      },
+      {
+        name: "duplicate-mapped-id",
+        plan: planWith([
+          { ...PLAN_TASK, id: "t1", deps: [] },
+          { ...PLAN_TASK, id: "T-t1", deps: [] },
+        ]),
+      },
+      {
+        name: "researcher-role",
+        plan: planWith([{ ...PLAN_TASK, role: "researcher" }]),
+      },
+      {
+        name: "verifier-role",
+        plan: planWith([{ ...PLAN_TASK, role: "verifier" }]),
+      },
+      {
+        name: "plan-design-required",
+        plan: planWith([PLAN_TASK], { design_required: true }),
+      },
+      {
+        name: "task-design-required",
+        plan: planWith([{ ...PLAN_TASK, design_required: true }]),
+      },
+      {
+        name: "empty-acceptance",
+        plan: planWith([{ ...PLAN_TASK, acceptance: [] }]),
+      },
+    ];
+
+    for (const entry of cases) {
+      const root = tempRoot();
+      const { repo } = initRepo(root);
+      const decideFake = fakeDecide({ plan: entry.plan });
+      const roleFake = fakeRunRole();
+      const input = featureInput(root, repo, decideFake.decide, roleFake.runRole, {
+        runId: `run-plan-${entry.name}`,
+      });
+
+      await expect(runFeature(input)).rejects.toBeInstanceOf(DriverError);
+      expect(roleFake.calls).toHaveLength(0);
+      const runDirPath = path.join(storeRoot(repo), "runs", input.runId);
+      const events = readEvents(path.join(runDirPath, "events.jsonl"));
+      expect(events.some((event) => event.type === "task_dispatched")).toBe(false);
+      expect(events.some((event) => event.type === "run_finished")).toBe(false);
+      expect(replay(input.runId, events).state).toBe("DISPATCH");
+      expect(
+        existsSync(path.join(input.worktreeRoot, projectId(repo), "tasks", input.runId)),
+      ).toBe(false);
+      expect(
+        gitStatus(repo, "rev-parse", "--verify", "--quiet", "refs/heads/harness/integration"),
+      ).not.toBe(0);
+    }
+  });
+
+  test("A4: per-task state resets while counters stay run-global", async () => {
+    const root = tempRoot();
+    const { repo } = initRepo(root);
+    const blockerA = {
+      severity: "blocker",
+      file: "task1.txt",
+      line: 1,
+      issue: "task1.txt needs a repair",
+      evidence_ref: "task1.txt:1",
+    };
+    const task1 = {
+      id: "T-1",
+      title: "Task one",
+      role: "builder",
+      deps: [],
+      acceptance: ["task1 done"],
+      paths: ["task1.txt"],
+    };
+    const task2 = {
+      id: "T-2",
+      title: "Task two",
+      role: "builder",
+      deps: [],
+      acceptance: ["task2 done"],
+      paths: ["task2.txt"],
+    };
+    const gateCommand = ["sh", "-c", "test ! -f fail-once.txt"];
+    const decideFake = fakeDecide({ planTasks: [task1, task2] });
+    const roleFake = fakeRunRole((request, brief) => {
+      const taskId = brief["task_id"] as string;
+      if (request.role === "builder") {
+        if (taskId === "T-1") {
+          writeFileSync(
+            path.join(request.worktree, "task1.txt"),
+            brief["phase"] === "repair" ? "fixed\n" : "draft\n",
+          );
+          return builderHandoff(brief);
+        }
+        if (brief["phase"] === "implement") {
+          writeFileSync(path.join(request.worktree, "fail-once.txt"), "fail\n");
+        } else {
+          rmSync(path.join(request.worktree, "fail-once.txt"), { force: true });
+        }
+        writeFileSync(path.join(request.worktree, "task2.txt"), "task2\n");
+        return builderHandoff(brief);
+      }
+      if (taskId === "T-1" && brief["attempt"] === 1) {
+        return verifierHandoff(brief, {
+          verdict: "fail",
+          findings: [blockerA],
+          recommendation: "repair",
+          next: "repair",
+        });
+      }
+      return verifierHandoff(brief, { verdict: "pass" });
+    });
+    const input = featureInput(root, repo, decideFake.decide, roleFake.runRole, {
+      runId: "run-feature-reset",
+      gateCommand,
+      gateCommandId: "gate.once",
+    });
+
+    const result = await runFeature(input);
+    expect(result.outcome).toBe("done");
+    expect(result.finalState).toBe("DONE");
+    expect(result.tasks.map((task) => task.taskId)).toEqual(["T-1", "T-2"]);
+
+    expect(roleFake.calls.map((call) => call.role)).toEqual([
+      "builder",
+      "verifier",
+      "builder",
+      "verifier",
+      "builder",
+      "builder",
+      "verifier",
+    ]);
+    expect(
+      roleFake.briefs.map((brief) => ({
+        task_id: brief["task_id"],
+        role: brief["role"],
+        phase: brief["phase"],
+        attempt: brief["attempt"],
+      })),
+    ).toEqual([
+      { task_id: "T-1", role: "builder", phase: "implement", attempt: 1 },
+      { task_id: "T-1", role: "verifier", phase: "verify", attempt: 1 },
+      { task_id: "T-1", role: "builder", phase: "repair", attempt: 2 },
+      { task_id: "T-1", role: "verifier", phase: "verify", attempt: 2 },
+      { task_id: "T-2", role: "builder", phase: "implement", attempt: 1 },
+      { task_id: "T-2", role: "builder", phase: "repair", attempt: 2 },
+      { task_id: "T-2", role: "verifier", phase: "verify", attempt: 1 },
+    ]);
+
+    const runDirPath = path.join(storeRoot(repo), "runs", input.runId);
+    const task2Dir = path.join(runDirPath, "tasks", "T-2");
+    expect(roleFake.calls[4]!.tempDir).toBe(path.join(task2Dir, "build-1"));
+    expect(roleFake.calls[5]!.tempDir).toBe(path.join(task2Dir, "build-2"));
+    expect(roleFake.calls[6]!.tempDir).toBe(path.join(task2Dir, "verify-1"));
+    const task2VerifierBrief = roleFake.briefs[6]!;
+    expect(task2VerifierBrief).toMatchObject({
+      task_id: "T-2",
+      attempt: 1,
+      temp_dir: path.join(task2Dir, "verify-1"),
+    });
+    expect("prior_findings" in task2VerifierBrief).toBe(false);
+    expect(roleFake.briefs[3]!["prior_findings"]).toEqual([blockerA]);
+
+    const repairCalls = decideFake.calls.filter((call) => call.kind === "repair");
+    expect(
+      repairCalls.map((call) => {
+        const event = call.event as Record<string, unknown>;
+        return {
+          task_id: event["task_id"],
+          attempt: event["attempt"],
+          source: event["source"],
+        };
+      }),
+    ).toEqual([
+      { task_id: "T-1", attempt: 1, source: "verify" },
+      { task_id: "T-2", attempt: 2, source: "gate" },
+    ]);
+
+    const events = readEvents(path.join(runDirPath, "events.jsonl"));
+    expect(eventsOfType(events, "task_dispatched").map((event) => ({
+      task_id: event.task_id,
+      attempt: event.attempt,
+    }))).toEqual([
+      { task_id: "T-1", attempt: 1 },
+      { task_id: "T-1", attempt: 2 },
+      { task_id: "T-2", attempt: 1 },
+      { task_id: "T-2", attempt: 2 },
+    ]);
+    expect(eventsOfType(events, "verify_dispatched").map((event) => ({
+      task_id: event.task_id,
+      attempt: event.attempt,
+    }))).toEqual([
+      { task_id: "T-1", attempt: 1 },
+      { task_id: "T-1", attempt: 2 },
+      { task_id: "T-2", attempt: 1 },
+    ]);
+    expect(replay(input.runId, events).state).toBe("DONE");
+  });
+
+  test("A4: mid-plan escalation keeps landed task and skips later tasks", async () => {
+    const root = tempRoot();
+    const { repo, base } = initRepo(root);
+    const task1 = {
+      id: "T-1",
+      title: "Task one",
+      role: "builder",
+      deps: [],
+      acceptance: ["task1 done"],
+      paths: ["task1.txt"],
+    };
+    const task2 = {
+      id: "T-2",
+      title: "Task two",
+      role: "builder",
+      deps: [],
+      acceptance: ["task2 done"],
+      paths: ["break-task2.txt"],
+    };
+    const gateCommand = ["sh", "-c", "test ! -f break-task2.txt"];
+    const decideFake = fakeDecide({ planTasks: [task1, task2] });
+    const roleFake = fakeRunRole((request, brief) => {
+      if (request.role === "builder") {
+        if (brief["task_id"] === "T-1") {
+          writeFileSync(path.join(request.worktree, "task1.txt"), "task1\n");
+        } else {
+          writeFileSync(path.join(request.worktree, "break-task2.txt"), "broken\n");
+        }
+        return builderHandoff(brief);
+      }
+      return verifierHandoff(brief);
+    });
+    const input = featureInput(root, repo, decideFake.decide, roleFake.runRole, {
+      runId: "run-feature-mid-escalate",
+      gateCommand,
+      gateCommandId: "gate.mid",
+    });
+    const before = mainState(repo);
+
+    const result = await runFeature(input);
+    expect(result.outcome).toBe("escalated");
+    expect(result.finalState).toBe("ESCALATE");
+    expect(result.taskId).toBe("T-2");
+    expect(result.tasks).toHaveLength(1);
+    const first = result.tasks[0]!;
+    expect(first.taskId).toBe("T-1");
+    expect(result.landedCommit).toBe(first.landedCommit);
+    expect(result.integrationRef).toBe("refs/heads/harness/integration");
+
+    const runDirPath = path.join(storeRoot(repo), "runs", input.runId);
+    const task2Dir = path.join(runDirPath, "tasks", "T-2");
+    const seal3 = readJson(path.join(task2Dir, "gate-3.seal.json")) as {
+      tree_hash: string;
+    };
+    expect(result.gateTree).toBe(seal3.tree_hash);
+
+    const events = readEvents(path.join(runDirPath, "events.jsonl"));
+    const state = replay(input.runId, events);
+    expect(state.state).toBe("ESCALATE");
+    expect(state.outcome).toBeNull();
+    expect(state.last_transition).toEqual({
+      from: "GATE",
+      to: "ESCALATE",
+      event: "gate_fail",
+      guard: "gate_repair_exhausted",
+      actor: "driver",
+      task_id: "T-2",
+    });
+    expect(events.some((event) => event.type === "run_finished")).toBe(false);
+    expect(eventsOfType(events, "gate_sealed").map((event) => ({
+      task_id: event.task_id,
+      result: event.result,
+    }))).toEqual([
+      { task_id: "T-1", result: "pass" },
+      { task_id: "T-2", result: "fail" },
+      { task_id: "T-2", result: "fail" },
+      { task_id: "T-2", result: "fail" },
+    ]);
+    expect(eventsOfType(events, "task_dispatched").map((event) => ({
+      task_id: event.task_id,
+      attempt: event.attempt,
+    }))).toEqual([
+      { task_id: "T-1", attempt: 1 },
+      { task_id: "T-2", attempt: 1 },
+      { task_id: "T-2", attempt: 2 },
+      { task_id: "T-2", attempt: 3 },
+    ]);
+    const repairCalls = decideFake.calls.filter((call) => call.kind === "repair");
+    expect(repairCalls).toHaveLength(2);
+    expect(repairCalls.map((call) => {
+      const event = call.event as Record<string, unknown>;
+      return { task_id: event["task_id"], attempt: event["attempt"] };
+    })).toEqual([
+      { task_id: "T-2", attempt: 1 },
+      { task_id: "T-2", attempt: 2 },
+    ]);
+    const entered = stateEnteredEvents(events);
+    expect(
+      entered.some(
+        (event) =>
+          event.from === "INTEGRATE" &&
+          event.state === "DISPATCH" &&
+          event.guard === "integrate_ok_tasks_remaining" &&
+          event.task_id === "T-1",
+      ),
+    ).toBe(true);
+    expect(
+      entered.some(
+        (event) =>
+          event.from === "INTEGRATE" &&
+          event.state === "DONE",
+      ),
+    ).toBe(false);
+
+    const integrationRef = "refs/heads/harness/integration";
+    expect(git(repo, "rev-parse", integrationRef)).toBe(first.landedCommit);
+    expect(git(repo, "log", "--format=%s", `${base}..${integrationRef}`)).toBe(
+      `land ${input.runId} T-1`,
+    );
+    const integrationWorktree = path.join(
+      input.worktreeRoot,
+      projectId(repo),
+      "integration",
+    );
+    expect(readFileSync(path.join(integrationWorktree, "task1.txt"), "utf8")).toBe(
+      "task1\n",
+    );
+    expect(existsSync(path.join(integrationWorktree, "break-task2.txt"))).toBe(false);
+    expect(mainState(repo)).toEqual(before);
   });
 });

@@ -42,7 +42,7 @@ function lockfileHash(worktree: string): string {
   return "none";
 }
 
-function environmentHash(worktree: string): string {
+export function environmentHash(worktree: string): string {
   const env: Record<string, string> = {};
   for (const key of ENV_ALLOWLIST) {
     const value = process.env[key];

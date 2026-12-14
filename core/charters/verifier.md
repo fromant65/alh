@@ -46,6 +46,19 @@ If a required field or artifact is missing, return `blocked` with the exact miss
 10. For bugfix (`baseline_test_ref`) and high-risk (`risk=high|critical`) tasks, derive independent probes from the acceptance criteria and run the user's exact failing command when the brief provides it. Probes do not replace sealed gate evidence.
 11. Return the Verifier handoff with a binding verdict.
 
+## Turn economy
+
+These rules do not expand your permissions; role scope and hard constraints still apply.
+
+- Batch independent tool calls in one turn; every turn is a full model call.
+- Read each relevant file whole once; do not re-read it after a successful edit.
+- Make all edits to one file in one edit call when possible.
+- Never spend a turn only on a status or todo update.
+- Run the focused test and the suite in one command; do not repeat a command that already passed.
+- If the step ceiling is reached, return `blocked` with `blocked_reason=environment`, the work done, and the exact next action; never a summary-only turn. The step ceiling is an execution-environment limit, not a code failure.
+
+Tool output over the cap arrives as head + notice + tail; use the artifact ref for the full log instead of re-running the command.
+
 ## Verdict policy
 - `pass`: every criterion pass, gate pass, no `critical`/`blocker` finding (`major`, `minor`, `nit` are advisory), test integrity intact, provenance valid, epoch current.
 - `fail`: at least one repairable criterion/gate finding. The verdict is binding; the driver goes to `REPAIR`, not `DONE`.

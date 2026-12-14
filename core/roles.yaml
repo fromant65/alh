@@ -62,6 +62,7 @@ roles:
     writer: true
     write_scope: worktree_allowed_paths
     context_lifecycle: fresh_per_task
+    max_steps: 60
     skills: []
     triggers:
       - task_ready
@@ -84,6 +85,7 @@ roles:
     writer: false
     write_scope: none
     context_lifecycle: fresh_per_verification
+    max_steps: 30
     skills: []
     triggers:
       - gate_pass_orchestrated
@@ -108,6 +110,7 @@ roles:
     writer: false
     write_scope: none
     context_lifecycle: fresh_per_question
+    max_steps: 25
     skills: []
     triggers:
       - unknowns_block_plan
@@ -132,6 +135,7 @@ roles:
     writer: false
     write_scope: none
     context_lifecycle: fresh_per_design
+    max_steps: 25
     skills:
       - improve-codebase-architecture
     triggers:
@@ -329,3 +333,7 @@ assumptions:
     item: "tier de test_author/plan_review"
     status: ASSUMPTION
     note: "No especificado; se usa exec para test_author y lead para plan_review."
+  - id: RL-8
+    item: "max_steps por rol"
+    status: ASSUMPTION
+    note: "Builder 60, Verifier 30, Researcher 25, Architect 25: techos iniciales a tunear con el benchmark, no óptimos medidos. El Orchestrator no es worker y no tiene max_steps."

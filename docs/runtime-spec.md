@@ -394,7 +394,7 @@ TODO:
 - **TODO-29** — Definir lifecycle de worktrees: cuántos, quién los crea/elimina, cleanup, base commit, si el landing usa uno separado.
 - **TODO-30** — Definir mapping de children/background subagent para fase 4: parentID, report, timeout, reconciliación.
 - **TODO-31** — Definir canal de interactive questions: forms de OpenCode, CLI, TUI, o combinación; idempotencia de respuestas.
-- **TODO-32** — Definir captura: qué corre el harness (gate), qué corre el worker, qué se sella y qué es solo telemetría. `NEXT §2.5` exige que el worker no autoría el log.
+- **TODO-32 (RESOLVED)** — Política de tool output: `core/policies/tool-output.yaml` define caps 8192/4096/1024, notice con chars podados y artifact ref, `never_truncate`, la regla de test logs y el artifact SHA-256. `core/charters/{builder,verifier,researcher}.md` §Turn economy fija batching, lecturas/ediciones únicas y el techo de pasos (`max_steps` en `core/roles.yaml`). El harness corre y sella el gate; el worker no autoría el log (`NEXT §2.5`).
 - **TODO-33** — Definir concurrency cap de subagentes y cómo se contabiliza sin cap nativo.
 
 ---
@@ -901,7 +901,7 @@ Milestone 1.5 va **al final de Fase 1 y antes de Fase 2**. `NEXT §7` fue correg
 | TODO-29 | Lifecycle de worktrees | §4.5 |
 | TODO-30 | Children/background subagent | §4.5 |
 | TODO-31 | Canal de interactive questions | §4.5 |
-| TODO-32 | Captura harness vs worker | §4.5 |
+| TODO-32 | Tool output: resuelto en `core/policies/tool-output.yaml` + charters | §4.5 |
 | TODO-33 | Concurrency cap de subagentes | §4.5 |
 | TODO-34 | Tabla FSM machine-readable | §5.1.4 |
 | TODO-35 | Modelo de actions/effects | §5.1.4 |

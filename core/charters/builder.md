@@ -43,6 +43,19 @@ If a required field is missing or contradictory, return `blocked` with one concr
 6. Self-review the diff for scope creep, debug leftovers, dead code, test weakening, and accidental edits.
 7. Return the Builder handoff. `status=done` means the implementation is ready for the harness gate; it does not mean the gate passed.
 
+## Turn economy
+
+These rules do not expand your permissions; role scope and hard constraints still apply.
+
+- Batch independent tool calls in one turn; every turn is a full model call.
+- Read each relevant file whole once; do not re-read it after a successful edit.
+- Make all edits to one file in one edit call when possible.
+- Never spend a turn only on a status or todo update.
+- Run the focused test and the suite in one command; do not repeat a command that already passed.
+- If the step ceiling is reached, return `blocked` with `blocked_reason=environment`, the work done, and the exact next action; never a summary-only turn. The step ceiling is an execution-environment limit, not a code failure.
+
+Tool output over the cap arrives as head + notice + tail; use the artifact ref for the full log instead of re-running the command.
+
 ## TDD
 1. Cover the acceptance criteria with the tests you consider necessary. A complex criterion may need several tests; a single test may cover several criteria. Judge coverage, not a one-to-one mapping.
 2. Run the new tests and confirm they fail for the expected reason (red).

@@ -1,0 +1,87 @@
+# core/policies/tool-output.yaml
+# Poda determinística de tool output antes de cada llamada al modelo.
+# No invoca al modelo y no reemplaza la evidencia: el artifact guarda el output completo.
+version: 1
+status: draft
+sources:
+  - docs/research/harness-comparison.md
+  - "DeepSeek dsh 0.2.2-rc.1: dsh-compaction-tool-result-pruner/README.md (8192 -> 4096 head + marker + 1024 tail)"
+  - "Claude Code hooks: PreToolUse trims test output to the last 100 lines"
+  - "SWE-agent 3ea751c: docs/background/aci.md (100-line viewer)"
+
+scope:
+  stage: adapter_pre_model
+  applies_to:
+    - builder
+    - verifier
+    - researcher
+    - architect
+  model_calls: 0
+  unit: chars
+  note: "El adapter aplica el filtro; el worker no decide el recorte."
+
+caps:
+  inline_max_chars: 8192
+  head_chars: 4096
+  tail_chars: 1024
+
+filter:
+  when_within_cap:
+    output: whole
+    notice: none
+  when_over_cap:
+    shape:
+      - head
+      - notice
+      - tail
+    head_chars: 4096
+    tail_chars: 1024
+    dropped: middle
+  notice:
+    format: "[... {pruned_chars} chars pruned; full output: {artifact_ref} ...]"
+    fields:
+      pruned_chars: "chars del output completo que no llegan al modelo"
+      artifact_ref: "ref content-addressed del artifact con el output completo"
+    placement: "entre head y tail"
+    required: true
+
+never_truncate:
+  fields:
+    - exit_code
+    - exact_command
+    - file_paths
+    - first_error_block
+  note: "Se preservan completos y no consumen el presupuesto de head/tail."
+
+test_logs:
+  applies_when: "output de test/gate o de un runner de tests > inline_max_chars"
+  keep:
+    - first_error_block
+    - last_lines
+  last_lines: 100
+  first_error_block:
+    starts_at: "primer error, fallo, assertion o traceback"
+    ends_at: "primer separador en blanco posterior"
+    note: "Si no hay bloque de error, se conserva el tail."
+  precedence: "reemplaza el head/tail genérico"
+
+artifact:
+  write: always
+  content: "output completo y byte-exacto (stdout+stderr)"
+  addressing: content_addressed
+  hash: sha256
+  ref_format: "artifact://sha256/{hex}"
+  model_sees:
+    within_cap:
+      - whole
+    over_cap:
+      - head
+      - notice
+      - tail
+  note: "Si el output entra en el cap, el modelo lo ve completo y no hay notice; el artifact se escribe igual como evidencia."
+
+assumptions:
+  - id: TO-1
+    item: "detección de test logs"
+    status: ASSUMPTION
+    note: "El adapter detecta test logs por command_id/gate o por el runner; el schema no trae un marcador."

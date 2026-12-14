@@ -13,6 +13,7 @@ Políticas core-neutral del harness. No importan OpenCode ni ningún runtime. Co
 | `landing.yaml` | lock/queue, apply determinista, gate cache, conflictos | `INTEGRATE` |
 | `profiles.yaml` | 1M, P4, selector `current`, restart, fallback | `PROFILE`, `PROFILE_SWITCH` |
 | `auto-compact.yaml` | milestone 1.5, driver externo, secuencia, cache | phase 1.5 |
+| `tool-output.yaml` | caps inline/head/tail, notice, never-truncate, artifact SHA-256 | adapter (pre-modelo) |
 
 ## Convenciones
 

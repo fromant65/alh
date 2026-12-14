@@ -1,0 +1,144 @@
+{
+  "brief_version": "1.1",
+  "task_id": "T-001",
+  "run_id": "run-2026-12-13-7f3a",
+  "role": "verifier",
+  "phase": "verify",
+  "goal": "Independently verify that T-001 satisfies its acceptance criteria without weakening tests or overstepping allowed paths.",
+  "context": "Builder T-001 reports done with a four-file diff, red and green test evidence, and no gate run. The harness sealed the builder artifacts and ran the full suite at the base commit and at the final tree. Verify the production diff, test quality, acceptance mapping, and gate provenance from the sealed artifacts. Do not rely on the builder summary as evidence.",
+  "scope": [
+    "Production changes in src/billing/api/invoices.py and src/billing/idempotency.py",
+    "Test changes in tests/test_invoice_idempotency.py and tests/test_invoices_api.py",
+    "Sealed red, green, baseline, and gate logs",
+    "Gate provenance and constraint epoch"
+  ],
+  "non_goals": [
+    "Editing code, tests, or artifacts",
+    "Redesigning the idempotency approach",
+    "Re-running the full suite when sealed provenance is valid",
+    "Reviewing unrelated billing modules"
+  ],
+  "acceptance_criteria": [
+    {
+      "id": "AC-1",
+      "text": "A repeated POST /invoices with the same Idempotency-Key and an identical body returns the original response instead of creating a second invoice.",
+      "verification_method": "test"
+    },
+    {
+      "id": "AC-2",
+      "text": "Reusing an Idempotency-Key with a different body returns 409 and does not create an invoice.",
+      "verification_method": "test"
+    },
+    {
+      "id": "AC-3",
+      "text": "Requests without an Idempotency-Key keep the current behavior and response shape.",
+      "verification_method": "test"
+    }
+  ],
+  "constraints": [
+    "Read-only: do not edit code, tests, or artifacts.",
+    "A pass requires every criterion pass, valid gate provenance, intact tests, and a current constraint_epoch.",
+    "Stale evidence or an untested criterion is a fail or blocked, never a pass.",
+    "Do not re-run the full suite by default; run only targeted probes.",
+    "Never read secrets or .env files."
+  ],
+  "artifacts": [
+    {
+      "path": "artifact://run-2026-12-13-7f3a/T-001/diff.patch",
+      "sha256": "6fbed5adbbccd1558bb789ad641436c31da99e55427038469271a43f32144253",
+      "kind": "diff",
+      "description": "Builder diff under verification"
+    },
+    {
+      "path": "artifact://run-2026-12-13-7f3a/T-001/test-red.log",
+      "sha256": "c169f1aeb037c3bfad76b7dd9a2177933dc9f9138a4ce542227db8ea7e452f62",
+      "kind": "log",
+      "description": "Builder red run"
+    },
+    {
+      "path": "artifact://run-2026-12-13-7f3a/T-001/test-green.log",
+      "sha256": "68784df02744ef59a6583fce8d48677af6b995abc270c99cc7dbc46c55aaad83",
+      "kind": "log",
+      "description": "Builder focused green run"
+    },
+    {
+      "path": "artifact://run-2026-12-13-7f3a/T-001/baseline-gate.log",
+      "sha256": "7003b8f21b6c6f304a335c026e4b058d8f348d8e48975a947d645a137f205e17",
+      "kind": "log",
+      "description": "Full suite sealed by the harness at the base commit"
+    },
+    {
+      "path": "artifact://run-2026-12-13-7f3a/T-001/gate.log",
+      "sha256": "02c9405b1613aadc6e2d0ef8e06c34a98ee1b9fd95c349cb21e3d35565eaf803",
+      "kind": "log",
+      "description": "Full suite sealed by the harness at the final tree"
+    }
+  ],
+  "worktree": "/worktrees/T-001",
+  "base_commit": "a3f9c1e2b7d84f0c6a5e9d2b1c7f8a4e6d3b9c21",
+  "temp_dir": "/tmp/harness-run-7f3a/verify-T-001",
+  "commands": [
+    {
+      "id": "cmd-gate",
+      "cmd": "python -m pytest -q",
+      "cwd": "/worktrees/T-001",
+      "timeout_s": 900
+    },
+    {
+      "id": "cmd-probe",
+      "cmd": "python -m pytest -q tests/test_invoice_idempotency.py -k replay",
+      "cwd": "/worktrees/T-001",
+      "timeout_s": 300
+    },
+    {
+      "id": "cmd-lint",
+      "cmd": "ruff check src/billing tests",
+      "cwd": "/worktrees/T-001",
+      "timeout_s": 120
+    }
+  ],
+  "risk": "medium",
+  "constraint_epoch": 4,
+  "changed_files": [
+    "src/billing/api/invoices.py",
+    "src/billing/idempotency.py",
+    "tests/test_invoice_idempotency.py",
+    "tests/test_invoices_api.py"
+  ],
+  "diff_ref": "artifact://run-2026-12-13-7f3a/T-001/diff.patch",
+  "baseline_test_ref": "artifact://run-2026-12-13-7f3a/T-001/baseline-gate.log",
+  "gate_ref": "artifact://run-2026-12-13-7f3a/T-001/gate-seal.json",
+  "gate_command_id": "test.unit",
+  "builder_assumptions": [
+    "Clients send a stable Idempotency-Key value for the lifetime of a retry sequence.",
+    "The existing request-scoped cache is available in the test environment without new services."
+  ],
+  "builder_risks": [
+    "Replay retention may be shorter than invoice retention, so a very late retry can still create a duplicate."
+  ],
+  "requires": {
+    "min_context_tokens": 262144,
+    "slots": 1,
+    "tool_calling": true
+  },
+  "model_resolution": {
+    "role": "verifier",
+    "tier": "review",
+    "provider": "strata",
+    "model": "strata/qwen4-1m",
+    "variant": "default",
+    "source": "default"
+  },
+  "permission_profile": {
+    "read": "repo",
+    "write": "temp_dir",
+    "shell": "allowlist",
+    "network": "none",
+    "secrets": "deny",
+    "external_dirs": [
+      "/tmp/harness-run-7f3a/verify-T-001"
+    ]
+  },
+  "expected_output": "verifier_handoff_v1.1",
+  "created_at": "2026-12-13T20:26:00Z"
+}

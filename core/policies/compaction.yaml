@@ -1,0 +1,141 @@
+# core/policies/compaction.yaml
+# Compactación custom del harness. Milestone 1.5: sin children, un worker.
+version: 1
+status: draft
+milestone: "1.5"
+scope:
+  phase: "1.5"
+  position: end_of_phase_1
+  children: forbidden
+  workers: 1
+driver: external
+sources:
+  - docs/NEXT-SESSION.md
+  - docs/fsm-spec.md
+  - docs/reviews/auto-compact-feasibility.md
+
+trigger:
+  fraction: 0.25
+  window: "min(limit.input, limit.context)"
+  require_min_tokens: true
+  require_growth: true
+  require_cooldown: true
+  require_task_boundary: true
+
+profiles:
+  "1m":
+    models:
+      - strata/qwen4-1m
+    context: 1048576
+    trigger_tokens: 262144
+    min_tokens: 65536
+    keep_tokens: 32768
+  "p4-256k":
+    models:
+      - strata/qwen4-p4-256k
+    context: 262144
+    trigger_tokens: 65536
+    min_tokens: 32768
+    keep_tokens: 24000
+
+unprofiled:
+  id: unprofiled
+  applies_to: "models con compaction=unprofiled"
+  status: TODO
+  reason: "Modelos cloud 1M: política de compactación aún no definida (milestone 1.5). Solo backstop nativo."
+  trigger_fraction: 0.25
+  min_tokens: null
+  keep_tokens: null
+  custom_driver: disabled_until_policy
+  custom_driver_status: ASSUMPTION
+  custom_driver_note: "No se inventan umbrales; hasta definir política, solo aplica el backstop nativo."
+  native_backstop: true
+
+summary_model:
+  source: session
+  model_ref: null
+  variant: match_session
+  status: ASSUMPTION
+  note: "Se recomienda alinear agents.compaction.model al mismo modelo+variant de la sesión; el modelo concreto no está decidido."
+
+guards:
+  no_active_children: true
+  no_pending_question: true
+  no_critical_section: true
+  no_compact_in_flight: true
+  task_boundary: required
+  min_growth_tokens:
+    value: null
+    status: TODO
+    note: "Los docs exigen growth desde el último compact; no fijan umbral."
+  cooldown_s:
+    value: null
+    status: TODO
+    note: "Los docs exigen cooldown; no fijan duración."
+
+native_backstop:
+  enabled: true
+  fraction: 0.85
+  buffer: "15%"
+  buffer_min_tokens: 16384
+  keep_tokens: 24000
+  forbidden_buffer: "75%"
+
+sequence:
+  - id: artifacts_handoff
+    action: "artifacts + handoff"
+  - id: compact
+    action: compact
+    delivery: steer
+  - id: prompt
+    action: prompt
+    delivery: queue
+  - id: end_turn
+    action: end_turn
+  - id: compaction_ended
+    event: session.compaction.ended
+  - id: new_turn
+    action: new_turn
+
+idempotency_key: "compact:{run}:{task}:{attempt}"
+
+cache:
+  measured:
+    compaction_hit: 0.028
+    step_hit: 0.972
+  fix_required_before_optimization: true
+  align_model_and_variant: true
+  metric: "cache.read / (input + cache.read)"
+  fallback_order:
+    - align_model_and_variant
+    - generate_plus_session_compaction_hook
+    - native_compaction
+  prewarm: forbidden
+  warm_window_s: 300
+
+forbidden:
+  - "compactar con children activos"
+  - "pre-warm del cache"
+  - "buffer 75%"
+  - "más de un worker"
+  - "compactar en critical section"
+  - "compactar con pregunta pendiente"
+  - "custom driver en modelos unprofiled hasta definir política"
+
+assumptions:
+  - id: CP-1
+    item: "summary_model concreto"
+    status: ASSUMPTION
+    note: "Se usa el session model; falta decidir el fallback."
+  - id: CP-2
+    item: "min_growth_tokens"
+    status: TODO
+    note: "Guard exigido, valor no decidido."
+  - id: CP-3
+    item: "cooldown_s"
+    status: TODO
+    note: "Guard exigido, valor no decidido."
+  - id: CP-4
+    item: "perfil de compactación para cloud 1M"
+    status: TODO
+    note: "No existe política; `unprofiled` deja el custom driver deshabilitado y aplica solo el backstop nativo (milestone 1.5)."

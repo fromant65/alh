@@ -1,0 +1,194 @@
+# Next session — local harness handoff
+
+Fecha: 2026-12-13  
+Leer primero este documento. Después: `docs/fsm-spec.md`, `core/README.md`, `core/schemas/*`, `core/charters/*`, `benchmark/metrics-spec.md`.  
+Si algo contradice documentos viejos (`docs/design-dossier.md`, reviews), **este documento y `docs/fsm-spec.md` ganan**.
+
+---
+
+## 1. Qué estamos construyendo
+
+Tres artefactos separados:
+
+1. **Runtime (`harness`)** — el harness headless/UI-agnostic: FSM, ledger, sesiones, adapters, gate, controllers. Expone **CLI + API local**. No construye UI propia.
+2. **TUI (`harness-tui`)** — app de configuración/management, separada del runtime: providers, models, roles/tiers, compaction, doctor, diff/apply, provisioning de agentes. No ejecuta sesiones.
+3. **Benchmark (`harness-bench`)** — runner/evaluador externo, en container, con hidden tests y métricas. No es parte del harness.
+
+**OpenCode** es el primer adapter/backend y aporta la UI de ejecución en el first slice (su TUI). No construimos UI propia; `gentle-shell` es opcional y no se usa.
+
+**Arquitectura:** D — portable core + OpenCode adapter first, **zero portable runtime**. El core no importa OpenCode. La adapter interface se extrae después del primer slice.
+
+---
+
+## 2. Decisiones confirmadas
+
+### 2.1 Tiers y roles
+
+- Tiers: `lead` (T1, más inteligente), `review` (T2), `exec` (T3, local).
+- Base roles:
+  - **Orchestrator** (lead): decision service stateless; no escribe, no corre shell, no llama subagentes; emite decisiones estructuradas.
+  - **Builder** (exec): single writer; implementa + tests; modos `build|repair|cleanup`.
+  - **Verifier** (review): clean-context, read-only; verifica criterios, production diff, test quality y provenance.
+  - **Researcher** (review): read-only; evidencia con refs.
+- Condicional: **Architect** (lead, read-only, ADR/design). Solo cuando se dispara DESIGN.
+- Modos/lentes, no roles:
+  - `cleanup` = Builder mode.
+  - `structural`/`security` = Verifier@lead mode.
+  - DB/UX/Systems = lenses/rubrics; no roles.
+  - `test_author`/`plan_review` = modos opcionales high-risk.
+- Catálogo 8–10 entradas; main loop activa 3–5.
+- Hard constraints vs soft quality: una tarea fallida/bloqueada es mejor que una que viola seguridad, secretos, integridad de datos/tests, allowed paths, API pública/deps sin aprobación, o provenance. Soft issues (naming, duplicación menor, estilo) no son razón para fallar; se registran y se sigue.
+
+### 2.2 Model registry y providers
+
+- Archivos: `providers.yaml` (discovery/auth), `models.yaml` (facts/overrides), `models.lock` (resuelto con `source: provider|override|default`), `roles.yaml` (role→tier/model_ref), `compaction.yaml` (política).
+- Provider primario: **`opencode-go`** para lead/review cloud; **`strata`** para exec local. Cualquier provider/model debe poder elegirse.
+- Modelos disponibles relevantes: `opencode-go/deepseek-v4.1-flash`, `opencode-go/hy4-flash`, `opencode-go/deepseek-v4-pro`; local `strata` 1M/P4.
+- Si el provider no expone context/output/tools: defaults conservadores **32k / 8k / tools unknown**, con warning y override; nunca asumir 200k en silencio.
+- El registry es también policy/security boundary: `locality`, `data_class`, capabilities, context, output, cost, fallbacks, compaction.
+- TUI separada; CLI + API local para automatización.
+
+### 2.3 Perfiles de inferencia
+
+- **Default: 1M parallel 1**, MTP on.
+- **P4 256k** para tareas cortas o paralelismo; MTP on. 4 slots; slot sessions 0.77 GiB c/u = 3.08 GiB VRAM total; margen chico. El KV (int8) va a RAM pinned: 2.58 GiB por slot.
+- **`seq-256k` no es un perfil del harness**; es un fallback manual/externo del operador.
+- Rechazar `1M` con `parallel > 1`.
+- Fallback real: **conservar el perfil ya cargado** si cumple los mínimos de la tarea (contexto/slots/tools); si no, `PAUSED`/`ESCALATE`.
+- Cambio de perfil: restart (~25–30 s), sin workers activos, en task boundary. El Orchestrator elige en `TRIAGE`/`PLAN`; el `ProfileController` hace restart/preflight (`/props`, `/metrics`) y actualiza `limit.context`.
+- `1M` cold prefill ~470 s; usar cache/reuse; no cambiar por turno.
+- 1M batch 3 es problemático (3 × 10.31 GiB pinned KV = 30.9 GiB); OpenCode 1M mapea a parallel 1.
+
+### 2.4 Ejecución / seguridad
+
+- **C+**: mismo usuario, shell libre, lectura amplia para investigar, escritura limitada a worktree + `/tmp/harness-<run>`, sin container.
+- El shell puede salir de la superficie; la superficie es **política**, no sandbox. Secrets/config denegados por policy, no enforcement.
+- Gate y artifact store/ledger fuera del worktree; el seal es **auditoría**, no tamper-proof bajo C+.
+- Hidden tests/evaluator **fuera del host del agente**; benchmark con evaluador en container (A).
+- No usar C+ para repo real con secretos; B/A para eso.
+
+### 2.5 Gate, evidencia y TDD
+
+- El **harness** corre el gate final; el Builder no se autoaprueba.
+- Log sellado con 3 hashes: `tree_hash`, `test_files_hash`, `log_sha256`; metadata: command, exit code, timestamps. Se recomputan al final del turno; mismatch → `SEAL_BROKEN`.
+- Verifier lee el log sellado; no re-ejecuta la suite completa por defecto; solo subsets/probes ante anomalía.
+- TDD: Builder escribe tests; harness corre el repro de bugfix en base commit y sella red log; tests existentes inmutables por hash; tests nuevos permitidos.
+- Verdict `fail` es binding; override requiere humano.
+- Builder `status=done` significa “listo para el gate”, no “gate pasado”.
+
+### 2.6 FSM
+
+- Spec cerrada: **`docs/fsm-spec.md` v0.1**.
+- Driver determinista dueño del estado/transición; Orchestrator emite decisiones (`TriageDecision`, `PlanDecision`, `RepairDecision`, `ProfileDecision`, `ClarifyDecision`, `IntegrateDecision`), nunca estados ni `fsm_transition`.
+- Ledger append-only; event log; run-to-completion; idempotency keys; replay.
+- Direct: `TRIAGE → PROFILE → CLARIFY? → PLAN(minimal) → DISPATCH → BUILD → GATE → REPAIR? → INTEGRATE → DONE/FAILED`.
+- Feature: `... → BUILD → GATE → VERIFY → INTEGRATE → DISPATCH(next) → DONE`.
+- Bugfix: Feature + `REPRODUCE` antes de `BUILD`.
+- Direct high-risk: `risk=high` → `VERIFY`/T1; `critical/irreversible` → `ESCALATE` humano.
+- `INTEGRATE` en Direct: **B**, requerido; `LandingController` con lock/queue por proyecto, apply, gate cache por `tree_hash`, conflictos → `REPAIR`/`ESCALATE`.
+- `REPRODUCE`: Builder escribe test; harness lo corre en base y sella.
+- `ESCALATE`: compuesto `AWAIT_HUMAN`; payload; TTL configurable (24 h default; security 1 h); timeout `PAUSED`; approvals con `scope: once|task|run`; revalidar epoch/repo al resumir.
+- `PAUSED`: history state persistido; validar al resumir; si no coincide → `REPLAN`/`CLARIFY`.
+- `STALE_WORK`: evento/guard, no estado; epoch mismatch → `REPLAN`/`CLARIFY`.
+- Counters globales: repair 2, verify 3, replan 2, schema repair 2, infra retry 3, stall 2, transitions 40; sin reset por replan/clarify; `safety > risk > no_progress > same_signature > counters > success`.
+- Safety ceiling separado del quality budget; no hay hard budget de tokens/tiempo por tarea.
+
+### 2.7 Contratos y charters
+
+- `core/schemas/common.v1.json`, `task-brief.v1.1.json`, `handoff.v1.1.json`, `decisions.v1.json`.
+- `core/charters/orchestrator.md`, `builder.md`, `verifier.md`, `researcher.md`, `architect.md`.
+- `confidence` eliminado; `next` advisory; `blocked_reason` obligatorio para blocked/failed; `constraint_epoch` en brief/handoff; evidencia stale no puede pasar.
+- Charters sin tier/trigger/métricas; eso va al catálogo. Hard/soft constraints documentado.
+- Falta: ejemplos válidos/inválidos + validator de schemas.
+
+### 2.8 Portabilidad
+
+- D: core neutral; OpenCode adapter thin; runtime OpenCode-specific en el first slice; adapter interface después. No portable runtime, no segundo adapter ahora.
+- Model registry con capability/locality/data_class; adapter interface se extrae del código que funciona.
+
+### 2.9 Benchmark
+
+- Evaluador **A**: container Docker separado, hidden tests adentro, sin red, diff one-way; no confía en logs del harness.
+- Pilot = smoke test, no ranking. Baselines: B0 stock single T1, B1 native OpenCode delegation tiered, B2 Gentle-AI (native o product trial), H. B2 no se mapea a tiers sin documentar que se modifica; conflicto de interés si construimos capa Gentle-AI-style.
+- Mismo prompt/repo/gates; clarify con canal/oráculo; juez independiente; model/profile pinning; gate calibration; task calibration; fault injection; T2 calibration.
+- Métricas: `benchmark/metrics-spec.md` (tokens input/cached/output, turns, cost, human time, gates, preference).
+- Decision rule: integrity > acceptable rate > human interaction time > cost > preference; pre-registrar.
+- Pilot 24–27 runs; confirmatorio 24–30 tareas después.
+
+### 2.10 Auto-compact
+
+- **Milestone 1.5**, al final de fase 1, antes de fase 2. Sin children; un worker.
+- Driver externo; native 85% como backstop; custom 25% policy.
+- Secuencia: artifacts + handoff → `compact` (steer) + `prompt` (queue) → fin de turno → `compaction.ended` → nuevo turno.
+- Subagentes: si hay children activos, **no compactar**; `COMPACT_DEFERRED_CHILDREN`; children/parallel es fase 2.
+- Cache hit nativo medido: **2.8%** en compactions vs **97.2%** en steps. Alinear `agents.compaction.model` al mismo modelo+variant antes de optimizar; si sigue bajo, `/generate` + hook `session.compaction`; native fallback. No pre-warm (write+read > write).
+- `keep.tokens` 24k; `compaction.auto` 85% backstop; no `buffer:"75%"`.
+
+---
+
+## 3. Archivos
+
+- `docs/fsm-spec.md` — FSM v0.1 cerrada.
+- `docs/runtime-spec.md` — arquitectura del runtime, CLI/API, adapter, controllers.
+- `docs/benchmark-protocol.md` — protocolo experimental, baselines, evaluator, decision rule.
+- `docs/OPEN-DECISIONS.md` — **P0/P1/P2 antes de codear**.
+- `core/README.md` — reglas de contratos.
+- `core/schemas/` — common, task-brief v1.1, handoff v1.1, decisions v1; `validate.py`.
+- `core/charters/` — Orchestrator, Builder, Verifier, Researcher, Architect.
+- `core/roles.yaml`, `core/models.yaml`, `core/providers.yaml`, `core/policies/*` — catálogo y políticas.
+- `core/examples/` — ejemplos válidos/inválidos + validator.
+- `benchmark/metrics-spec.md` — tokens/turnos.
+- `docs/reviews/consolidated-review.md` — review de 8 subagentes; muchas findings ya resueltas.
+- `docs/reviews/auto-compact-feasibility.md` — viabilidad/cache de compact.
+- `docs/design-dossier.md` — dossier original; puede estar desactualizado en decisiones resueltas.
+
+---
+
+## 4. Qué falta definir/implementar
+
+**Hecho por los subagentes (documentación, no decisiones):**
+
+- `core/roles.yaml`, `core/models.yaml`, `core/providers.yaml`, `core/policies/*.yaml`; 10/10 YAML parsean.
+- `docs/runtime-spec.md`; `docs/benchmark-protocol.md`.
+- `core/examples/*` + `core/schemas/validate.py`; 6 válidos, 3 inválidos esperados.
+- T2 corregido a local (`strata/qwen4-1m`); promoción a cloud solo con calibración.
+- Milestone 1.5 corregido: al final de Fase 1, antes de Fase 2.
+
+**Pendiente antes de codear:**
+
+1. Resolver **P0** de `docs/OPEN-DECISIONS.md` (proceso/API, storage, adapter boundary, gate/seal, landing, campos faltantes, defaults cloud, P4, pilot, cache de compact, TUI scope, ledger view, `DesignDecision`, `profile_degraded`).
+2. Escribir `docs/tui-spec.md` (solo configuración/management).
+3. Setup: git init en `local_harness`; config OpenCode V2 (agents, permissions, system/subagent); plugin/client 2.3.x; Docker evaluator; `OPENCODE_DISABLE_PROJECT_CONFIG=1`; managed config; provider IDs.
+4. Empezar Fase 0: driver/ledger + gate + schemas/charters + roles/models/policies.
+
+---
+
+## 5. Entorno local
+
+- **Strata**: 127.0.0.1:8080 directo; 8090 proxy autoload. Perfil actual 256k parallel 1; 1M/P4 vía launchers `modelo-qwen4-*` y proxy. **KV streaming int8 en RAM pinned**: 1M = 10.31 GiB; P4 256k = 4 × 2.58 GiB (misma pileta). **Expert arena = 16.25 GiB de RAM** (no entra: ~10.7 disponibles → mmap). **VRAM**: expert cache auto (~14.96 GiB), slot sessions 0.77/slot, MTP 0.93, reserve 512 MiB; 670 MiB libres con todo cargado. 30.5 GB RAM; la restricción real es RAM, no VRAM.
+- **OpenCode**: CLI 2.3.0, `@opencode/plugin` 2.0.4; config global V1 con 14 agentes; `opencode models` lista `opencode-go/*` y `strata/*`; Docker 29.10.1, bwrap; no Podman.
+- **Proyecto**: `~/dev/local_harness` **no es git repo** todavía.
+- **Cuentas**: OpenCode Go auth stored; Gemini API key stored.
+
+---
+
+## 6. Riesgos / decisiones abiertas
+
+- C+ no es boundary de seguridad; repo real/secretos requieren B/A. Egress a providers cloud sin redaction; hidden tests fuera del host.
+- Compact nativo hit 2.8%; arreglar variant/tool snapshot antes de milestone 1.5.
+- T2 local vs cloud: calibrar con diffs defectuosos; promover si false-pass alto.
+- B2 Gentle-AI: baseline vs inspiración de portabilidad; no mezclar.
+- Profile switch restart; 1M cold prefill; 1M batch >1 prohibido.
+- Benchmark: muestra chica; no rankear con 6 tareas/1 seed; juez independiente; clarify oracle.
+- No hard budgets de calidad; safety ceiling separado; `steps` de OpenCode es un budget fijo real, setearlo explícito.
+
+---
+
+## 7. Orden de desarrollo
+
+- **Fase 0**: core artifacts + driver/ledger + gate + schemas/charters + roles/models/policies.
+- **Fase 1**: OpenCode adapter + Direct end-to-end + gate/seal + C+.
+- **Milestone 1.5**: auto-compact sin children + A/B compact on/off. **Va al final de Fase 1, antes de Fase 2.**
+- **Fase 2**: Feature + Verifier + TDD/evidence + LandingController.
+- **Fase 3**: benchmark smoke (B0/B1/H) + evaluator A.
+- **Fase 4**: confirmatorio; children/parallel + compact con children; segundo adapter solo si hay necesidad real.

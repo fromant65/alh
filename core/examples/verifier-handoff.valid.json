@@ -1,0 +1,134 @@
+{
+  "handoff_version": "1.1",
+  "task_id": "T-001",
+  "run_id": "run-2026-12-13-7f3a",
+  "role": "verifier",
+  "status": "done",
+  "summary": "Verified T-001 against the production diff, test code, and sealed evidence. All three acceptance criteria pass. The red run fails on the new tests for the expected reason, the green run covers the changed behavior, and the full suite passes at the final tree. Gate provenance matches the prescribed commands, tree hash, test-files hash, and log digests; the constraint epoch is current. One minor finding remains: idempotency keys are stored without a length cap. Tests were not weakened or skipped. Verdict is pass with a recommendation to integrate.",
+  "artifacts": [
+    {
+      "path": "artifact://run-2026-12-13-7f3a/T-001/diff.patch",
+      "sha256": "6fbed5adbbccd1558bb789ad641436c31da99e55427038469271a43f32144253",
+      "kind": "diff",
+      "description": "Reviewed production and test diff"
+    },
+    {
+      "path": "artifact://run-2026-12-13-7f3a/T-001/verification-report.md",
+      "sha256": "917b9b22dcacef29388b69798e75f894b00aeb4aee0f7efff9b0168f1abfdee9",
+      "kind": "report",
+      "description": "Criterion-by-criterion verification notes and probe results"
+    },
+    {
+      "path": "artifact://run-2026-12-13-7f3a/T-001/test-green.log",
+      "sha256": "68784df02744ef59a6583fce8d48677af6b995abc270c99cc7dbc46c55aaad83",
+      "kind": "log",
+      "description": "Builder focused green run used as criterion evidence"
+    },
+    {
+      "path": "artifact://run-2026-12-13-7f3a/T-001/gate.log",
+      "sha256": "02c9405b1613aadc6e2d0ef8e06c34a98ee1b9fd95c349cb21e3d35565eaf803",
+      "kind": "log",
+      "description": "Harness full-suite gate output"
+    },
+    {
+      "path": "artifact://run-2026-12-13-7f3a/T-001/lint.log",
+      "sha256": "09ca7b5f8cf012493f31fcbe1365aa9885a12ead08fe5ec7f810c0da70658ba8",
+      "kind": "log",
+      "description": "Harness lint gate output"
+    }
+  ],
+  "assumptions": [
+    "The sealed gate log was produced from the final tree hash reported by the builder.",
+    "The baseline suite passed at the base commit as recorded by the harness."
+  ],
+  "open_questions": [],
+  "risks": [
+    "Replay retention is bounded; a retry after eviction may still create a duplicate invoice."
+  ],
+  "next": "integrate",
+  "constraint_epoch": 4,
+  "model_resolution": {
+    "role": "verifier",
+    "tier": "review",
+    "provider": "opencode-go",
+    "model": "opencode-go/deepseek-v4.1-flash",
+    "variant": "default",
+    "source": "provider"
+  },
+  "permission_profile": {
+    "read": "repo",
+    "write": "temp_dir",
+    "shell": "allowlist",
+    "network": "none",
+    "secrets": "deny",
+    "external_dirs": [
+      "/tmp/harness-run-7f3a/verify-T-001"
+    ]
+  },
+  "attempt": 0,
+  "verdict": "pass",
+  "criteria": [
+    {
+      "criterion_id": "AC-1",
+      "status": "pass",
+      "evidence_ref": "artifact://run-2026-12-13-7f3a/T-001/verification-report.md"
+    },
+    {
+      "criterion_id": "AC-2",
+      "status": "pass",
+      "evidence_ref": "artifact://run-2026-12-13-7f3a/T-001/verification-report.md"
+    },
+    {
+      "criterion_id": "AC-3",
+      "status": "pass",
+      "evidence_ref": "artifact://run-2026-12-13-7f3a/T-001/verification-report.md"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "minor",
+      "file": "src/billing/idempotency.py",
+      "line": 41,
+      "issue": "Stored idempotency keys are not length-capped, so a client can persist an arbitrarily large key string.",
+      "evidence_ref": "artifact://run-2026-12-13-7f3a/T-001/verification-report.md",
+      "suggested_fix": "Reject keys longer than 255 bytes with 400 before storing them."
+    }
+  ],
+  "gates": [
+    {
+      "name": "full-test-suite",
+      "command_id": "cmd-gate",
+      "status": "pass",
+      "output_ref": "artifact://run-2026-12-13-7f3a/T-001/gate.log",
+      "provenance": {
+        "command": "python -m pytest -q",
+        "exit_code": 0,
+        "tree_hash": "fee43fb22a1b20a9a3ecb845d7519ad929881557b4186fbeec8861ff8f9a0366",
+        "test_files_hash": "4ad48128cc7e71357506f0a2aeb2f71b69be574a46627842e2ffa252aff838d8",
+        "log_sha256": "02c9405b1613aadc6e2d0ef8e06c34a98ee1b9fd95c349cb21e3d35565eaf803",
+        "started_at": "2026-12-13T20:28:10Z",
+        "ended_at": "2026-12-13T20:28:40Z"
+      }
+    },
+    {
+      "name": "lint",
+      "command_id": "cmd-lint",
+      "status": "pass",
+      "output_ref": "artifact://run-2026-12-13-7f3a/T-001/lint.log",
+      "provenance": {
+        "command": "ruff check src/billing tests",
+        "exit_code": 0,
+        "tree_hash": "fee43fb22a1b20a9a3ecb845d7519ad929881557b4186fbeec8861ff8f9a0366",
+        "test_files_hash": "4ad48128cc7e71357506f0a2aeb2f71b69be574a46627842e2ffa252aff838d8",
+        "log_sha256": "09ca7b5f8cf012493f31fcbe1365aa9885a12ead08fe5ec7f810c0da70658ba8",
+        "started_at": "2026-12-13T20:28:05Z",
+        "ended_at": "2026-12-13T20:28:07Z"
+      }
+    }
+  ],
+  "residual_risk": [
+    "Replay retention is bounded; a retry after eviction may still create a duplicate invoice.",
+    "The idempotency key length is not capped; follow up in a separate task."
+  ],
+  "recommendation": "integrate"
+}

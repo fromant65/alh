@@ -1,0 +1,138 @@
+# core/policies/risk.yaml
+# Niveles de riesgo y rutas permitidas. El nivel concreto lo emite TriageDecision.
+version: 1
+status: draft
+sources:
+  - docs/NEXT-SESSION.md
+  - docs/fsm-spec.md
+
+levels:
+  low:
+    direct: allowed
+    direct_verify: none
+    orchestrated_verify: required
+    human: none
+  medium:
+    direct: allowed
+    direct_verify: none
+    orchestrated_verify: required
+    human: none
+  high:
+    direct: forbidden
+    direct_verify: not_applicable
+    orchestrated_verify: t1_required
+    human: allowed_alternative
+    note: "fsm §4.4: risk=high requiere Verifier/T1 audit o human gate."
+  critical:
+    direct: forbidden
+    direct_verify: not_applicable
+    orchestrated_verify: not_sufficient
+    human: required
+    route: ESCALATE
+
+direct:
+  eligible:
+    - low
+    - medium
+  high_risk: promote_to_verify_t1
+  critical: escalate_human
+
+actions:
+  high:
+    - promote_to_verify
+    - use_t1_auditor
+  critical:
+    - escalate_human
+  risk_increase_during_build:
+    - blocked
+    - re_triage
+    - promote_to_verify
+
+triggers:
+  - id: irreversible
+    kind: hard_gate
+    documented:
+      risk: critical
+      route: ESCALATE
+    note: "Irreversible requiere humano (fsm §10.2)."
+  - id: security_sensitive
+    kind: hard_gate
+    documented:
+      route: ESCALATE
+      risk_floor: TODO
+    note: "fsm §10.2: irreversible/security requiere humano."
+  - id: secrets
+    kind: hard_constraint
+    documented:
+      route: deny
+      risk_floor: TODO
+    note: "Nunca leer ni escribir secretos."
+  - id: data_integrity
+    kind: hard_constraint
+    documented:
+      route: block_or_fail
+      risk_floor: TODO
+    note: "Una tarea fallida es mejor que violar integridad de datos."
+  - id: test_integrity
+    kind: hard_constraint
+    documented:
+      route: gate_fail
+      risk_floor: TODO
+    note: "Tests existentes inmutables por hash; nuevos permitidos."
+  - id: allowed_paths
+    kind: hard_constraint
+    documented:
+      route: block
+      risk_floor: TODO
+  - id: public_api_or_dependency
+    kind: hard_constraint
+    documented:
+      approval: required
+      risk_floor: TODO
+    note: "API pública/deps sin aprobación es violación dura."
+  - id: provenance
+    kind: hard_constraint
+    documented:
+      route: reject_evidence
+      risk_floor: TODO
+    note: "Evidencia stale o sin provenance no puede pasar."
+  - id: high_risk_semantics
+    kind: escalation
+    documented:
+      risk: high
+      route: VERIFY_T1
+  - id: risk_increase_during_build
+    kind: promotion
+    documented:
+      route:
+        - blocked
+        - re_triage
+        - promote_to_verify
+      risk_floor: TODO
+
+reassessment:
+  owner: orchestrator
+  on:
+    - new_evidence
+    - constraint_epoch_change
+    - risk_increase_during_build
+  lowering: TODO
+  note: "Los docs no definen cuándo bajar el riesgo."
+
+unknown_risk:
+  status: TODO
+  note: "Los docs no definen un default para riesgo desconocido."
+
+assumptions:
+  - id: RK-1
+    item: "risk floor de triggers de hard constraint"
+    status: TODO
+    note: "Los docs fijan la ruta/constraint, no el nivel low/medium/high/critical."
+  - id: RK-2
+    item: "lowering de riesgo"
+    status: TODO
+    note: "No definido."
+  - id: RK-3
+    item: "riesgo desconocido"
+    status: TODO
+    note: "No definido."

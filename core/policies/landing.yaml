@@ -1,0 +1,89 @@
+# core/policies/landing.yaml
+# LandingController: lock/queue por proyecto, apply determinista, gate cache.
+version: 1
+status: draft
+sources:
+  - docs/fsm-spec.md
+  - core/schemas/common.v1.json
+
+controller: LandingController
+scope:
+  key: project_id
+  project_id: "sha256(realpath(git-common-dir))[:16]"  # D-05
+  one_at_a_time: true
+
+lock:
+  acquire: exclusive
+  queue: true
+  order: fifo_by_ticket_timestamp  # D-05
+  ttl_s: 3600  # backstop; reclaim inmediato si el pid está muerto
+  release_on:
+    - landing_done
+    - post_gate_done
+    - error
+  stale_lock_recovery: dead_pid_reclaim  # D-05
+
+apply:
+  deterministic: true
+  source: verified_tree
+  target: integration_branch  # D-05: harness/integration + worktree propio
+  never_touches_user_worktree: true
+  publish: explicit_only  # harness publish --to <branch>
+  require:
+    - tree_hash
+    - gate_ref
+    - constraint_epoch
+  direct:
+    source: single_verified_tree
+    method: commit_tree_then_merge  # commit-tree(verified_tree, -p base) en integration worktree
+  feature:
+    source: verified_task_patch
+    method: commit_tree_then_merge
+  preconditions:
+    - clean_integration_worktree
+    - base_commit_match
+    - test_integrity
+  post_gate:
+    when: tree_hash_changed
+  no_silent_merge: true
+
+gate_cache:
+  key: "tree_hash + test_files_hash + command_id + env_hash"  # D-04
+  value: seal_ref
+  reuse_when:
+    - key_match
+  rerun_when:
+    - rebase
+    - merge
+    - tree_hash_changed
+    - env_hash_changed
+
+conflicts:
+  event: integrate_conflict
+  route:
+    - REPAIR
+    - ESCALATE
+  repair_limit: 2  # fsm counters
+  note: "Nunca merge silencioso."
+
+evidence:
+  required:
+    - landing_ok
+    - landed_commit
+    - tree_hash
+    - gate_ref
+  done_requires: landing_ok
+
+assumptions:
+  - id: LD-1
+    item: "project_id"
+    status: RESOLVED
+    note: "D-05: sha256(realpath(git-common-dir))[:16]."
+  - id: LD-2
+    item: "orden de la queue"
+    status: RESOLVED
+    note: "D-05: FIFO por timestamp de ticket."
+  - id: LD-3
+    item: "TTL y recuperación de lock stale"
+    status: RESOLVED
+    note: "D-05: reclaim si el pid está muerto; TTL 1h como backstop."

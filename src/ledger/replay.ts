@@ -1,0 +1,150 @@
+import type {
+  FsmState,
+  GateResult,
+  HandoffStatus,
+  LedgerEvent,
+  Role,
+  RunMode,
+  RunOutcome,
+} from "./events";
+
+export class LedgerInvariantError extends Error {
+  constructor(seq: number, message: string) {
+    super(`ledger seq ${seq}: ${message}`);
+    this.name = "LedgerInvariantError";
+  }
+}
+
+export interface GateState {
+  command_id: string;
+  tree_hash: string;
+  result: GateResult;
+}
+
+export interface TaskState {
+  task_id: string;
+  role: Role;
+  attempt: number;
+  status: "dispatched" | HandoffStatus;
+  gate?: GateState;
+}
+
+export interface RunState {
+  run_id: string;
+  started: boolean;
+  mode: RunMode | null;
+  goal: string | null;
+  constraint_epoch: number;
+  state: FsmState | null;
+  tasks: Record<string, TaskState>;
+  last_seq: number;
+  outcome: RunOutcome | null;
+}
+
+export function emptyState(runId: string): RunState {
+  return {
+    run_id: runId,
+    started: false,
+    mode: null,
+    goal: null,
+    constraint_epoch: 0,
+    state: null,
+    tasks: {},
+    last_seq: -1,
+    outcome: null,
+  };
+}
+
+/**
+ * Fold the event log into run state. Pure and deterministic: no clock, no I/O.
+ * Throws LedgerInvariantError when the log violates FSM/ledger rules.
+ */
+export function replay(runId: string, events: readonly LedgerEvent[]): RunState {
+  const state = emptyState(runId);
+
+  for (let i = 0; i < events.length; i++) {
+    const event = events[i]!;
+
+    if (event.run_id !== runId) {
+      throw new LedgerInvariantError(event.seq, `run_id ${event.run_id} does not match ${runId}`);
+    }
+    if (event.seq !== i) {
+      throw new LedgerInvariantError(event.seq, `expected seq ${i}`);
+    }
+    if (state.outcome !== null) {
+      throw new LedgerInvariantError(event.seq, "event after run_finished");
+    }
+    if (i === 0 && event.type !== "run_started") {
+      throw new LedgerInvariantError(event.seq, "first event must be run_started");
+    }
+    if (i > 0 && event.type === "run_started") {
+      throw new LedgerInvariantError(event.seq, "duplicate run_started");
+    }
+
+    switch (event.type) {
+      case "run_started":
+        state.started = true;
+        state.mode = event.mode;
+        state.goal = event.goal;
+        state.constraint_epoch = event.constraint_epoch;
+        break;
+
+      case "state_entered":
+        if (event.from !== state.state) {
+          throw new LedgerInvariantError(
+            event.seq,
+            `from ${String(event.from)} does not match current ${String(state.state)}`,
+          );
+        }
+        state.state = event.state;
+        break;
+
+      case "task_dispatched":
+        if (state.tasks[event.task_id] !== undefined) {
+          throw new LedgerInvariantError(event.seq, `task ${event.task_id} dispatched twice`);
+        }
+        state.tasks[event.task_id] = {
+          task_id: event.task_id,
+          role: event.role,
+          attempt: event.attempt,
+          status: "dispatched",
+        };
+        break;
+
+      case "handoff_received": {
+        const task = state.tasks[event.task_id];
+        if (task === undefined) {
+          throw new LedgerInvariantError(event.seq, `handoff for unknown task ${event.task_id}`);
+        }
+        task.status = event.status;
+        break;
+      }
+
+      case "gate_sealed": {
+        const task = state.tasks[event.task_id];
+        if (task === undefined) {
+          throw new LedgerInvariantError(event.seq, `gate for unknown task ${event.task_id}`);
+        }
+        task.gate = {
+          command_id: event.command_id,
+          tree_hash: event.tree_hash,
+          result: event.result,
+        };
+        break;
+      }
+
+      case "run_finished":
+        state.outcome = event.outcome;
+        break;
+
+      default: {
+        const unreachable: never = event;
+        throw new LedgerInvariantError(0, `unhandled event ${String(unreachable)}`);
+      }
+    }
+
+    state.last_seq = event.seq;
+  }
+
+  return state;
+}

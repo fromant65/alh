@@ -1,0 +1,204 @@
+# core/policies/permissions.yaml
+# Perfiles de permisos C+ y read-only. Política, no sandbox.
+version: 1
+status: draft
+sources:
+  - docs/NEXT-SESSION.md
+  - core/charters/builder.md
+  - core/charters/verifier.md
+  - core/charters/researcher.md
+  - core/charters/architect.md
+  - core/schemas/common.v1.json
+
+enforcement:
+  mode: policy
+  sandbox: none
+  caveats:
+    - "C+ no es un boundary de seguridad; el shell puede salir de la superficie."
+    - "Gate, ledger y artifacts viven fuera del worktree; el seal es auditoría, no tamper-proof."
+
+common:
+  secrets:
+    mode: deny
+    examples:
+      - ".env"
+      - ".env.*"
+      - ".ssh/**"
+      - "secrets/**"
+      - ".aws/credentials"
+      - ".config/gh/hosts.yml"
+    note: "Deny por policy, no por enforcement."
+  subagents: false
+  artifact_refs_only: true
+
+profiles:
+  orchestrator:
+    applies_to:
+      - orchestrator
+    read:
+      mode: refs_only
+      allow:
+        - ledger
+        - artifacts
+        - repo_map
+    write:
+      mode: none
+    shell:
+      mode: none
+    network:
+      mode: none
+    secrets: deny
+    tools:
+      - ledger_query
+      - artifact_read
+      - repo_map
+      - user_ask
+      - decide
+    schema_projection:
+      read: ledger_and_artifacts
+      write: none
+      shell: none
+      network: none
+      secrets: deny
+
+  c-plus:
+    applies_to:
+      - builder
+      - builder-cleanup
+      - builder-test-author
+    read:
+      mode: broad
+    write:
+      mode: limited
+      allow:
+        - worktree
+        - "/tmp/harness-<run>"
+      deny:
+        - outside_worktree
+        - secrets
+        - host_config
+    shell:
+      mode: free
+      note: "Sin allowlist; la superficie es política, no sandbox."
+    network:
+      mode: allow_and_log
+      log: true
+    secrets: deny
+    external_dirs: []
+    schema_projection:
+      read: broad
+      write: worktree_and_temp
+      shell: free
+      network: all
+      secrets: deny
+
+  verifier-readonly:
+    applies_to:
+      - verifier
+      - verifier-structural
+      - verifier-security
+      - verifier-plan-review
+    read:
+      mode: broad
+    write:
+      mode: temp_only
+      allow:
+        - "/tmp/harness-<run>"
+        - disposable_copy
+      repo: deny
+    shell:
+      mode: prescribed
+      allow:
+        - brief_commands
+        - targeted_probes
+      cwd:
+        - temp_dir
+        - disposable_copy
+    network:
+      mode: allowlist
+      source: brief
+    secrets: deny
+    repo_edits: forbidden
+    schema_projection:
+      read: broad
+      write: temp_only
+      shell: prescribed
+      network: allowlist
+      secrets: deny
+
+  researcher-readonly:
+    applies_to:
+      - researcher
+    read:
+      mode: broad
+    write:
+      mode: temp_only
+      allow:
+        - "/tmp/harness-<run>"
+      repo: deny
+    shell:
+      mode: read_only
+    network:
+      mode: allowlist
+      source: brief
+    secrets: deny
+    schema_projection:
+      read: broad
+      write: temp_only
+      shell: read_only
+      network: allowlist
+      secrets: deny
+
+  architect-readonly:
+    applies_to:
+      - architect
+    read:
+      mode: broad
+    write:
+      mode: none
+    shell:
+      mode: none
+    network:
+      mode: none
+    secrets: deny
+    schema_projection:
+      read: broad
+      write: none
+      shell: none
+      network: none
+      secrets: deny
+
+filesystem:
+  worktree: required
+  run_temp: "/tmp/harness-<run>"
+  artifact_store: outside_worktree
+  gate_log: outside_worktree
+  landing_lock: outside_worktree
+
+network:
+  cloud_egress:
+    mode: allowed_with_warning
+    redaction: none
+  log: required
+
+gate:
+  owner: harness
+  builder_self_approval: forbidden
+  verifier_rerun: targeted_only
+
+seal:
+  fields:
+    - tree_hash
+    - test_files_hash
+    - log_sha256
+    - command
+    - exit_code
+    - started_at
+    - ended_at
+  tamper_proof: false
+
+assumptions:
+  - id: PM-1
+    item: "alcance de host_config"
+    status: ASSUMPTION
+    note: "NEXT dice 'secrets/config denegados por policy'; se interpreta config del host, no la config del proyecto."

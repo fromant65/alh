@@ -1,0 +1,110 @@
+{
+  "brief_version": "1.1",
+  "task_id": "T-001",
+  "run_id": "run-2026-12-13-7f3a",
+  "role": "builder",
+  "phase": "implement",
+  "goal": "Make POST /invoices idempotent for clients that retry with an Idempotency-Key header.",
+  "context": "The billing API creates one invoice per successful POST /invoices call. Clients retry on timeouts, which produces duplicate invoices. The endpoint currently accepts an Idempotency-Key header but ignores it. This task implements request deduplication for that endpoint only and adds focused tests; it does not change the response schema for requests without the header.",
+  "scope": [
+    "src/billing/api/invoices.py",
+    "src/billing/idempotency.py",
+    "tests/test_invoice_idempotency.py",
+    "tests/test_invoices_api.py"
+  ],
+  "non_goals": [
+    "Changing the public response schema for requests without an Idempotency-Key",
+    "Adding idempotency to endpoints other than POST /invoices",
+    "Changing database schema or adding a migration",
+    "Adding new runtime dependencies"
+  ],
+  "acceptance_criteria": [
+    {
+      "id": "AC-1",
+      "text": "A repeated POST /invoices with the same Idempotency-Key and an identical body returns the original response instead of creating a second invoice.",
+      "verification_method": "test"
+    },
+    {
+      "id": "AC-2",
+      "text": "Reusing an Idempotency-Key with a different body returns 409 and does not create an invoice.",
+      "verification_method": "test"
+    },
+    {
+      "id": "AC-3",
+      "text": "Requests without an Idempotency-Key keep the current behavior and response shape.",
+      "verification_method": "test"
+    }
+  ],
+  "constraints": [
+    "Write tests before implementation and capture red and green evidence.",
+    "Do not weaken, skip, or delete existing tests.",
+    "Do not add runtime dependencies.",
+    "Stay inside allowed_paths and the provided temp_dir.",
+    "Never read or write secrets or .env files.",
+    "Do not approve your own work; the harness runs the gate."
+  ],
+  "worktree": "/worktrees/T-001",
+  "base_commit": "a3f9c1e2b7d84f0c6a5e9d2b1c7f8a4e6d3b9c21",
+  "allowed_paths": [
+    "src/billing/api/invoices.py",
+    "src/billing/idempotency.py",
+    "tests/test_invoice_idempotency.py",
+    "tests/test_invoices_api.py"
+  ],
+  "temp_dir": "/tmp/harness-run-7f3a/T-001",
+  "commands": [
+    {
+      "id": "cmd-red",
+      "cmd": "python -m pytest -q tests/test_invoice_idempotency.py",
+      "cwd": "/worktrees/T-001",
+      "timeout_s": 300
+    },
+    {
+      "id": "cmd-focused",
+      "cmd": "python -m pytest -q tests/test_invoice_idempotency.py tests/test_invoices_api.py",
+      "cwd": "/worktrees/T-001",
+      "timeout_s": 300
+    },
+    {
+      "id": "cmd-gate",
+      "cmd": "python -m pytest -q",
+      "cwd": "/worktrees/T-001",
+      "timeout_s": 900
+    },
+    {
+      "id": "cmd-lint",
+      "cmd": "ruff check src/billing tests",
+      "cwd": "/worktrees/T-001",
+      "timeout_s": 120
+    }
+  ],
+  "risk": "medium",
+  "profile": "p4-256k",
+  "requires": {
+    "min_context_tokens": 131072,
+    "slots": 1,
+    "tool_calling": true
+  },
+  "constraint_epoch": 4,
+  "attempt": 0,
+  "model_resolution": {
+    "role": "builder",
+    "tier": "exec",
+    "provider": "strata",
+    "model": "strata/qwen4-p4-256k",
+    "variant": "tools",
+    "source": "default"
+  },
+  "permission_profile": {
+    "read": "repo",
+    "write": "worktree",
+    "shell": "allowlist",
+    "network": "none",
+    "secrets": "deny",
+    "external_dirs": [
+      "/tmp/harness-run-7f3a/T-001"
+    ]
+  },
+  "expected_output": "builder_handoff_v1.1",
+  "created_at": "2026-12-13T20:18:00Z"
+}

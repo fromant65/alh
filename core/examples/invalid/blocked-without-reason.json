@@ -1,0 +1,58 @@
+{
+  "handoff_version": "1.1",
+  "task_id": "T-001",
+  "run_id": "run-2026-12-13-7f3a",
+  "role": "verifier",
+  "status": "blocked",
+  "summary": "Verification cannot complete because the sealed baseline gate log referenced by the brief is absent from the artifact store. The final-tree gate log is present, but without the baseline reference there is no way to confirm that existing tests passed before the change. No repo edits were made.",
+  "artifacts": [],
+  "assumptions": [],
+  "open_questions": [
+    "Can the harness reseal and publish the baseline gate log for T-001?"
+  ],
+  "risks": [
+    "Proceeding without the baseline log would make the pass decision unverifiable."
+  ],
+  "next": "escalate",
+  "constraint_epoch": 4,
+  "model_resolution": {
+    "role": "verifier",
+    "tier": "review",
+    "provider": "opencode-go",
+    "model": "opencode-go/deepseek-v4.1-flash",
+    "variant": "default",
+    "source": "provider"
+  },
+  "permission_profile": {
+    "read": "repo",
+    "write": "temp_dir",
+    "shell": "allowlist",
+    "network": "none",
+    "secrets": "deny",
+    "external_dirs": [
+      "/tmp/harness-run-7f3a/verify-T-001"
+    ]
+  },
+  "attempt": 0,
+  "verdict": "blocked",
+  "criteria": [
+    {
+      "criterion_id": "AC-1",
+      "status": "untested"
+    },
+    {
+      "criterion_id": "AC-2",
+      "status": "untested"
+    },
+    {
+      "criterion_id": "AC-3",
+      "status": "untested"
+    }
+  ],
+  "findings": [],
+  "gates": [],
+  "residual_risk": [
+    "Baseline test status is unknown."
+  ],
+  "recommendation": "escalate"
+}

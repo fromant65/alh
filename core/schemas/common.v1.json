@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local-harness/schemas/common.v1.json",
+  "title": "Common contract definitions",
+  "$defs": {
+    "artifact_ref": {
+      "type": "object",
+      "required": ["path", "sha256", "kind"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "kind": {
+          "enum": ["diff", "file", "report", "log", "screenshot", "design", "evidence"]
+        },
+        "description": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "command": {
+      "type": "object",
+      "required": ["id", "cmd", "cwd", "timeout_s"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "cmd": { "type": "string", "minLength": 1 },
+        "cwd": { "type": "string", "minLength": 1 },
+        "timeout_s": { "type": "integer", "minimum": 1 },
+        "env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "test_result": {
+      "type": "object",
+      "required": [
+        "command_id",
+        "command",
+        "status",
+        "exit_code",
+        "output_ref",
+        "log_sha256",
+        "tree_hash",
+        "test_files_hash",
+        "started_at",
+        "ended_at"
+      ],
+      "properties": {
+        "command_id": { "type": "string" },
+        "command": { "type": "string" },
+        "status": { "enum": ["passed", "failed", "not_run"] },
+        "exit_code": { "type": "integer" },
+        "output_ref": { "type": "string" },
+        "log_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "tree_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "test_files_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "started_at": { "type": "string", "format": "date-time" },
+        "ended_at": { "type": "string", "format": "date-time" }
+      },
+      "additionalProperties": false
+    },
+    "acceptance": {
+      "type": "object",
+      "required": ["criterion_id", "status"],
+      "properties": {
+        "criterion_id": { "type": "string" },
+        "status": { "enum": ["met", "not_met", "untested"] },
+        "evidence_ref": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "finding": {
+      "type": "object",
+      "required": ["severity", "issue"],
+      "properties": {
+        "severity": { "enum": ["blocker", "major", "minor", "nit"] },
+        "file": { "type": "string" },
+        "line": { "type": "integer", "minimum": 0 },
+        "issue": { "type": "string" },
+        "evidence_ref": { "type": "string" },
+        "suggested_fix": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "model_resolution": {
+      "type": "object",
+      "required": ["role", "tier", "provider", "model"],
+      "properties": {
+        "role": { "type": "string" },
+        "tier": { "enum": ["lead", "review", "exec"] },
+        "provider": { "type": "string" },
+        "model": { "type": "string" },
+        "variant": { "type": "string" },
+        "source": { "enum": ["provider", "override", "default"] }
+      },
+      "additionalProperties": false
+    },
+    "permission_profile": {
+      "type": "object",
+      "required": ["read", "write", "shell", "network"],
+      "properties": {
+        "read": { "type": "string" },
+        "write": { "type": "string" },
+        "shell": { "type": "string" },
+        "network": { "enum": ["none", "allowlist", "all"] },
+        "secrets": { "enum": ["deny", "allowlist"] },
+        "external_dirs": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,72 @@
+{
+  "handoff_version": "1.1",
+  "task_id": "T-021",
+  "run_id": "run-2026-12-13-7f3a",
+  "role": "architect",
+  "status": "done",
+  "summary": "Produced a decision-ready design for invoice request deduplication. Three options were compared: reuse the existing request cache, add a dedicated idempotency table, or add a unique index on request keys. The recommendation is to reuse the existing request cache with a per-client key scope and an explicit retention window. The ADR records affected modules, risks, and open questions. No code or tests were changed.",
+  "artifacts": [
+    {
+      "path": "artifact://run-2026-12-13-7f3a/T-021/ADR-014-idempotency-store.md",
+      "sha256": "893bdf5bc75709160bb03b875dd1e948a7a9ee38ba5eaf21b7f895b0d303a764",
+      "kind": "design",
+      "description": "ADR comparing idempotency storage options"
+    }
+  ],
+  "assumptions": [
+    "The existing request cache is available in every environment where the billing API runs.",
+    "Invoice creation remains the only endpoint that needs deduplication in this slice."
+  ],
+  "open_questions": [
+    "What retention window is acceptable for replay protection versus cache memory use?"
+  ],
+  "risks": [
+    "Cache eviction can expire a replay record before a late client retry arrives.",
+    "A per-client key scope requires every read and write path to supply the client identity."
+  ],
+  "next": "integrate",
+  "constraint_epoch": 4,
+  "model_resolution": {
+    "role": "architect",
+    "tier": "lead",
+    "provider": "opencode-go",
+    "model": "opencode-go/deepseek-v4-pro",
+    "variant": "default",
+    "source": "provider"
+  },
+  "permission_profile": {
+    "read": "repo",
+    "write": "temp_dir",
+    "shell": "allowlist",
+    "network": "none",
+    "secrets": "deny",
+    "external_dirs": [
+      "/tmp/harness-run-7f3a/T-021"
+    ]
+  },
+  "attempt": 0,
+  "design": {
+    "adr_ref": "artifact://run-2026-12-13-7f3a/T-021/ADR-014-idempotency-store.md",
+    "options": [
+      {
+        "id": "OPT-A",
+        "title": "Reuse the existing request cache",
+        "tradeoffs": "No new infrastructure and a small diff. Retention and eviction are controlled by the cache, so replay protection is bounded and must be documented.",
+        "recommendation": true
+      },
+      {
+        "id": "OPT-B",
+        "title": "Add a dedicated idempotency table",
+        "tradeoffs": "Durable replay protection and simple auditing. Adds a migration, a second write on the hot path, and a cleanup job.",
+        "recommendation": false
+      },
+      {
+        "id": "OPT-C",
+        "title": "Add a unique index on request keys",
+        "tradeoffs": "The database enforces one invoice per request key. Couples invoice rows to retry keys and complicates key rotation and cleanup.",
+        "recommendation": false
+      }
+    ],
+    "recommendation": "Adopt OPT-A: reuse the existing request cache with a per-client key scope and an explicit retention window sized to the client retry policy."
+  }
+}

@@ -1,0 +1,80 @@
+{
+  "handoff_version": "1.1",
+  "task_id": "T-001",
+  "run_id": "run-2026-12-13-7f3a",
+  "role": "builder",
+  "status": "done",
+  "summary": "Implementation and focused tests are complete. The handoff carries an invalid negative constraint epoch; it must be rejected before any transition.",
+  "artifacts": [
+    {
+      "path": "artifact://run-2026-12-13-7f3a/T-001/diff.patch",
+      "sha256": "6fbed5adbbccd1558bb789ad641436c31da99e55427038469271a43f32144253",
+      "kind": "diff",
+      "description": "Production and test diff for T-001"
+    }
+  ],
+  "changes": {
+    "files": [
+      "src/billing/api/invoices.py",
+      "src/billing/idempotency.py",
+      "tests/test_invoice_idempotency.py",
+      "tests/test_invoices_api.py"
+    ],
+    "diff_ref": "artifact://run-2026-12-13-7f3a/T-001/diff.patch",
+    "tree_hash": "fee43fb22a1b20a9a3ecb845d7519ad929881557b4186fbeec8861ff8f9a0366",
+    "diff_sha256": "6fbed5adbbccd1558bb789ad641436c31da99e55427038469271a43f32144253"
+  },
+  "tests": [
+    {
+      "command_id": "cmd-focused",
+      "command": "python -m pytest -q tests/test_invoice_idempotency.py tests/test_invoices_api.py",
+      "status": "passed",
+      "exit_code": 0,
+      "output_ref": "artifact://run-2026-12-13-7f3a/T-001/test-green.log",
+      "log_sha256": "68784df02744ef59a6583fce8d48677af6b995abc270c99cc7dbc46c55aaad83",
+      "tree_hash": "fee43fb22a1b20a9a3ecb845d7519ad929881557b4186fbeec8861ff8f9a0366",
+      "test_files_hash": "4ad48128cc7e71357506f0a2aeb2f71b69be574a46627842e2ffa252aff838d8",
+      "started_at": "2026-12-13T20:23:41Z",
+      "ended_at": "2026-12-13T20:23:52Z"
+    }
+  ],
+  "acceptance": [
+    {
+      "criterion_id": "AC-1",
+      "status": "met",
+      "evidence_ref": "artifact://run-2026-12-13-7f3a/T-001/test-green.log"
+    }
+  ],
+  "assumptions": [],
+  "open_questions": [],
+  "risks": [],
+  "next": "verify",
+  "constraint_epoch": -1,
+  "model_resolution": {
+    "role": "builder",
+    "tier": "exec",
+    "provider": "strata",
+    "model": "strata/qwen3-coder-30b",
+    "variant": "tools",
+    "source": "default"
+  },
+  "permission_profile": {
+    "read": "repo",
+    "write": "worktree",
+    "shell": "allowlist",
+    "network": "none",
+    "secrets": "deny",
+    "external_dirs": [
+      "/tmp/harness-run-7f3a/T-001"
+    ]
+  },
+  "attempt": 0,
+  "tdd": {
+    "status": "followed",
+    "red_ref": "artifact://run-2026-12-13-7f3a/T-001/test-red.log",
+    "green_ref": "artifact://run-2026-12-13-7f3a/T-001/test-green.log",
+    "covers": [
+      "AC-1"
+    ]
+  }
+}

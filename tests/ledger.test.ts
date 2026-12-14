@@ -1,0 +1,177 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+import { LedgerCorruptError, RunLog, readEvents } from "../src/ledger/log";
+import { LedgerInvariantError, replay } from "../src/ledger/replay";
+import { NotAGitRepoError, runLogPath, storeRoot } from "../src/store/paths";
+
+const tempDirs: string[] = [];
+
+function tempDir(): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "harness-test-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function tempRepo(): string {
+  const dir = tempDir();
+  execFileSync("git", ["init", "-q"], { cwd: dir });
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function startedLog(repo: string, runId = "run-1"): RunLog {
+  const log = RunLog.open(storeRoot(repo), runId);
+  log.append({ type: "run_started", mode: "direct", goal: "fix login", constraint_epoch: 0 });
+  return log;
+}
+
+describe("store paths", () => {
+  test("store lives under the git common dir", () => {
+    const repo = tempRepo();
+    expect(storeRoot(repo)).toBe(path.join(path.resolve(repo, ".git"), "harness"));
+  });
+
+  test("rejects a non-git directory", () => {
+    expect(() => storeRoot(tempDir())).toThrow(NotAGitRepoError);
+  });
+
+  test("rejects path traversal in run ids", () => {
+    expect(() => runLogPath("/tmp/harness-root", "../escape")).toThrow(/invalid run_id/);
+  });
+});
+
+describe("ledger append and replay", () => {
+  test("roundtrip: reopen and fold the same state", () => {
+    const repo = tempRepo();
+    const log = startedLog(repo);
+    log.append({ type: "state_entered", state: "TRIAGE", from: null });
+    log.append({ type: "task_dispatched", task_id: "T-1", role: "builder", attempt: 1 });
+    log.append({ type: "handoff_received", task_id: "T-1", status: "done" });
+    log.append({
+      type: "gate_sealed",
+      task_id: "T-1",
+      command_id: "test.unit",
+      tree_hash: "abc123",
+      result: "pass",
+    });
+    log.append({ type: "run_finished", outcome: "done" });
+
+    const reopened = RunLog.open(storeRoot(repo), "run-1");
+    const state = replay("run-1", reopened.all());
+
+    expect(state.started).toBe(true);
+    expect(state.mode).toBe("direct");
+    expect(state.goal).toBe("fix login");
+    expect(state.state).toBe("TRIAGE");
+    expect(state.tasks["T-1"]?.status).toBe("done");
+    expect(state.tasks["T-1"]?.gate).toEqual({
+      command_id: "test.unit",
+      tree_hash: "abc123",
+      result: "pass",
+    });
+    expect(state.outcome).toBe("done");
+    expect(state.last_seq).toBe(5);
+    expect(reopened.nextSeq).toBe(6);
+  });
+
+  test("replay is deterministic", () => {
+    const repo = tempRepo();
+    const log = startedLog(repo);
+    log.append({ type: "state_entered", state: "TRIAGE", from: null });
+    log.append({ type: "run_finished", outcome: "done" });
+
+    const file = log.file;
+    expect(replay("run-1", readEvents(file))).toEqual(replay("run-1", readEvents(file)));
+  });
+
+  test("invalid transition is rejected and not written", () => {
+    const repo = tempRepo();
+    const log = startedLog(repo);
+    const before = log.all().length;
+
+    expect(() => log.append({ type: "state_entered", state: "PLAN", from: "TRIAGE" })).toThrow(
+      LedgerInvariantError,
+    );
+    expect(log.all().length).toBe(before);
+  });
+
+  test("events after run_finished are rejected", () => {
+    const repo = tempRepo();
+    const log = startedLog(repo);
+    log.append({ type: "state_entered", state: "TRIAGE", from: null });
+    log.append({ type: "run_finished", outcome: "done" });
+
+    expect(() => log.append({ type: "state_entered", state: "PLAN", from: "TRIAGE" })).toThrow(
+      /after run_finished/,
+    );
+  });
+
+  test("handoff for an unknown task is rejected", () => {
+    const repo = tempRepo();
+    const log = startedLog(repo);
+    expect(() => log.append({ type: "handoff_received", task_id: "T-9", status: "done" })).toThrow(
+      /unknown task/,
+    );
+  });
+});
+
+describe("ledger corruption", () => {
+  test("invalid JSON fails with its line number", () => {
+    const repo = tempRepo();
+    const log = startedLog(repo);
+    appendFileSync(log.file, "{not json}\n");
+
+    expect(() => readEvents(log.file)).toThrow(LedgerCorruptError);
+    try {
+      readEvents(log.file);
+    } catch (error) {
+      expect((error as LedgerCorruptError).line).toBe(2);
+    }
+  });
+
+  test("unknown event type is fatal", () => {
+    const repo = tempRepo();
+    const log = startedLog(repo);
+    const bogus = JSON.stringify({
+      v: 1,
+      seq: 1,
+      ts: "2026-01-01T00:00:00.000Z",
+      run_id: "run-1",
+      type: "bogus",
+    });
+    appendFileSync(log.file, `${bogus}\n`);
+
+    expect(() => readEvents(log.file)).toThrow(/unknown event type/);
+  });
+
+  test("a seq gap is fatal", () => {
+    const repo = tempRepo();
+    const file = path.join(storeRoot(repo), "runs", "run-1", "events.jsonl");
+    mkdirSync(path.dirname(file), { recursive: true });
+    const line = (seq: number, rest: Record<string, unknown>) =>
+      JSON.stringify({
+        v: 1,
+        seq,
+        ts: "2026-01-01T00:00:00.000Z",
+        run_id: "run-1",
+        ...rest,
+      });
+    writeFileSync(
+      file,
+      [
+        line(0, { type: "run_started", mode: "direct", goal: "g", constraint_epoch: 0 }),
+        line(2, { type: "run_finished", outcome: "done" }),
+      ].join("\n") + "\n",
+    );
+
+    expect(() => replay("run-1", readEvents(file))).toThrow(/expected seq 1/);
+  });
+});

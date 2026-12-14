@@ -1,0 +1,133 @@
+# Open decisions — before coding
+
+Los subagentes generaron specs y dejaron ~150 TODO. **No hace falta resolverlos todos.** Esta era la lista corta de decisiones que bloqueaban el arranque del desarrollo. El resto puede decidirse durante la implementación.
+
+**Estado: P0 completo (2026-12-14). Fase 0 puede arrancar.**
+
+Convención: `[P0]` bloquea el primer código; `[P1]` se decide durante el primer slice; `[P2]` se difiere.
+
+---
+
+## P0 — decisiones que bloquean el arranque
+
+### D-01 — Proceso y API del runtime — ✅ RESUELTO
+- **Decisión:** `harness` es **CLI foreground**: un proceso por run, sin daemon, sin puerto, sin auth propia. Estado persistido en disco. OpenCode es la única frontera de red (`service`/`--server`/`api`); el harness es su cliente. Attach-or-spawn del server de OpenCode queda P1.
+- **TTL / stale work:** evaluación perezosa en `status`/`resume`, sin reloj vivo.
+- **Promoción:** a daemon solo si aparece UI viva o runs concurrentes (P2), detrás de la misma interfaz.
+- **Fundamento:** Gentle-AI usa binario CLI por operación con la autoridad fuera del host; OpenCode ya aporta el proceso largo; consistente con "zero portable runtime".
+
+### D-02 — Persistencia — ✅ RESUELTO
+- **Decisión:** store en `<git-common-dir>/harness/` (ledger, locks, artifacts, gate cache). Ledger `events.jsonl` append-only, una línea por evento, `task_id` filtra. Artifacts content-addressed `artifacts/sha256/<hex>`, inmutables. Locks con `mkdir` atómico + owner (`pid`, `started_at`) + TTL. Escrituras chicas: temp + fsync + rename.
+- **Sin SQLite.** Replay del JSONL es la única verdad; si algún día duele, se agrega como caché reconstruible.
+- **Worktrees:** fuera del repo, en `${XDG_STATE_HOME}/local-harness/worktrees/<project>/<run>`.
+- **Fundamento:** Gentle-AI guarda autoridad en `<git-common-dir>/gentle-ai/reviews` con publicación atómica y sin DB; compartir el common dir hace el store visible para todos los worktrees e inmune a `git clean -x`, checkout y reset. El estado no viaja con el clone (es operativo, no fuente).
+
+### D-03 — Adapter boundary OpenCode — ✅ RESUELTO
+- **Decisión:** driver externo dueño del FSM. Adapter thin con exactamente dos operaciones: `decide(ledger_view, schema) → decision` y `run_role(brief) → handoff`.
+- **`decide`:** llamada HTTP directa, sin sesión de agente: `POST https://opencode.ai/inference/go/openai/v1/chat/completions` con `Authorization: Bearer $OPENCODE_API_KEY` y `model: <id>`. Verificado en docs: Go expone API OpenAI-compatible para clientes externos, además de `/v1/models`, embeddings, systemone y decisions. El harness valida el JSON contra schema y hace un solo repair; si no valida, falla cerrado.
+- **`run_role`:** sesión OpenCode vía server/CLI, con agente, modelo y perfil pinneados. Handoff = artifact + pointer en el prompt, nunca payload libre. El worktree lo crea el harness, no `opencode --worktree`.
+- **Sin plugin en el first slice.** Plugin solo si el API no alcanza para permisos/tool allowlists por rol.
+- **Fail closed:** si el adapter no puede confirmar rol/modelo/perfil usados, el handoff se rechaza.
+- **Fundamento:** Gentle-AI mantiene la autoridad fuera del host (binario Go) y entrega resultados por artifacts verificables (`--input review.json`, `--request-hash`, `--expected-revision`), re-derivando las referencias antes de aceptar.
+
+### D-04 — Gate y seal — ✅ RESUELTO
+- **Decisión:** `tree_hash` = **git tree object**, no canonicalización propia:
+  `GIT_INDEX_FILE=$tmp git add -A` (tracked + untracked, respeta `.gitignore`) → `git write-tree` → `git update-ref refs/harness/gates/<n> <tree>` para que el GC no lo borre.
+- `test_files_hash` = hash de los blobs de tests dentro de ese mismo tree. `log_sha256` = artifact del log sellado.
+- **Cache key:** `tree_hash + test_files_hash + command_id + env_hash`. `env_hash` = toolchain, lockfiles y env allowlist; sin él, un cambio de dependencias recicla un gate viejo.
+- **Check before/after:** si el árbol cambia mientras corre el gate → `GATE_INVALID`. Nada de pruebas sobre código que se movió.
+- **Seal = auditoría, no tamper-proof** (C+). El Verifier re-deriva hashes antes de aceptar.
+- **Fundamento:** Gentle-AI usa git trees inmutables (`base_tree`/`candidate_tree`) + `expected-revision`/`request-hash` re-derivados, en vez de inventar un hash propio.
+
+### D-05 — Landing — ✅ RESUELTO
+- **Decisión:** el harness landea en su propia línea: branch `harness/integration` + worktree en `<state-root>/worktrees/<project>/integration`. **Nunca toca el worktree ni el branch del usuario de forma automática.**
+- **Apply:** `commit-tree(verified_tree, -p base)` → merge en el worktree de integración → si el merge cambia el árbol, **re-gate** (post-merge); si falla, abortar en el worktree propio → `REPAIR`/`ESCALATE`. Conflictos: nunca resolución automática.
+- **`harness publish --to <branch>`** (explícito, first slice): toma el mismo lock, verifica `landed_commit` + seal; si la rama destino no está checkouteada, avanza la ref; si está checkouteada, `merge --ff-only` solo con worktree limpio; si la base se movió, merge 3-way → re-gate antes de avanzar; conflicto → se niega. Nunca force, nunca rewrite, nunca `reset`.
+- **Lock/queue:** `mkdir` + owner (`pid`), reclaim si el pid está muerto, TTL 1h backstop; queue FIFO por timestamp de ticket. `project_id = sha256(realpath(git-common-dir))[:16]`.
+- **DONE** exige `landed_commit` + `integration_ref`; `publish` se registra como evento propio del ledger.
+- **Fundamento:** Gentle-AI #191 dejó la entrega como política ordinaria del repo; la autoridad termina en el candidato verificado. El vehículo lo da el harness; la decisión de publicar es del usuario.
+
+### D-06 — Campos faltantes del brief — ✅ RESUELTO
+- **`requires` (root-required):** `{ min_context_tokens, slots, tool_calling }`, resuelto por el **driver desde policy** (rol + task_class), no por el Orchestrator. El Orchestrator puede subirlo, nunca bajarlo. Guard: `context >= min && parallel >= slots && tools == true`; `tools: unknown` → `capability_unknown`, falla cerrado. Sin default silencioso.
+- **`gate_ref` + `gate_command_id` (verifier-required):** URI del seal y comando de policy (`test.unit`, `build`). El driver valida el par y el `tree_hash` antes del dispatch.
+- **`baseline_test_ref`:** semántica fijada como seal del red log en el base; el driver lo exige cuando `task_class=bugfix` (JSON Schema no puede expresarlo sin ese campo). No se agregó `red_log_ref` para evitar campo duplicado.
+- **Versión:** `task-brief.v1.1` amendado in-place; ejemplos actualizados; validator 6 válidos / 3 inválidos esperados. Desde el inicio de la implementación, todo cambio breaking bumpea versión.
+
+### D-07 — Datos de modelos cloud — ✅ RESUELTO
+- **Fuente primaria:** catálogo público `GET https://opencode.ai/inference/go/v1/models` (sin key; 37 modelos; trae `limit.context`/`limit.output`, `capabilities.tools`/`structured_output`/`reasoning`, `cost` con multiplicadores horarios y `api.base_url`).
+- **Fallback:** snapshot pinneado en `core/catalog/go.catalog.json` con `_meta.fetched_at` y `source`. **No hay defaults inventados** (nada de 32k/8k): si el modelo no está ni en el catálogo vivo ni en el snapshot, el campo queda `unknown` y todo guard que lo necesite falla cerrado.
+- **Precedencia por campo:** override explícito (fechado y registrado) > catálogo vivo (TTL) > snapshot > `unknown` → fail closed.
+- **Mapeo de IDs:** `opencode-go/<id>` en OpenCode ↔ `<id>` en la API de Go. Un 403/404 en ejecución es fallo cerrado, nunca fallback silencioso.
+- **Reemplaza** la recomendación anterior de 32k/8k/tools unknown.
+- **Fundamento:** el catálogo ya es la fuente de verdad que el principio "provider data wins" exigía; inventar defaults solo agrega datos falsos.
+
+### D-08 — Perfil P4 / memoria local — ✅ RESUELTO
+- **No se suman números de docs.** Fuente: `/props` + `/metrics` del provider. Medido con 1M/1 slot cargado: GPU **23.47/24 GiB** (650 MiB libres), RAM **23.52/30.48 GiB** (~7.1 disponibles); `expert_cache_mib=16.14`, `arena_mib=2.58`, `images=true`.
+- **Semántica fijada:** `2.58 GiB` = RAM pinned por slot 256k (KV int8); `10.31 GiB` = RAM pinned para 1M; `3.08 GiB` = VRAM total de 4 slot sessions (0.77 c/u); `16.25 GiB` = expert arena **en RAM**, opcional/elástica (cae a mmap), no requisito de carga.
+- **Clasificación:** `fits` / `degrades` / `wont_load`. Solo `wont_load` es fail closed. **`degrades` es aceptable** (riesgo de latencia, no de carga).
+- **Límite real:** RAM. El log del 1M con `--batch 3` avisa que 3 × 10.31 GiB de KV no entran en 30.5 GiB; por eso `1M` con `parallel > 1` se rechaza.
+- **Visión:** configurada (`--vision`, `images:true`, mmproj 861 MiB, proceso `strata-vision` con `gpu:false`) → CPU, no VRAM.
+- **Agnosticismo:** qwen4 es un caso medido. Otro provider declara su propio `/props`+`/metrics` o falla cerrado. `core/policies/profiles.yaml` §`memory_model` refleja componentes y clasificación, sin constantes del modelo.
+
+### D-11 — Alcance de la TUI — ✅ RESUELTO
+- **Decisión:** solo configuración/management: providers/models/roles/compaction/doctor/provisioning. No ejecuta sesiones. Runtime headless; UI de ejecución = OpenCode TUI.
+- **Bloquea:** solo `docs/tui-spec.md`, no el runtime.
+
+### D-12 — Contexto del Orchestrator — ✅ RESUELTO
+- **Decisión:** **conversación persistente por run**, no snapshot por llamada.
+- **Seed determinístico** desde el ledger (una vez, al inicio): charter + goal + constraints + repo facts. Tope **48 KB** (~8k tokens aproximados; 5–6 bytes/token, no exacto) verificado por test.
+- **Después: append-only.** Eventos estructurados (dispatch, handoff resumido, gate, verify, counters). El prefijo queda estable y el cache pega.
+- **Snapshot completo** solo para arranque y recovery (crash/resume), nunca como payload de cada decisión.
+- **Compactación** de la conversación = milestone 1.5, con registro de generación.
+- **Contenido:** diffs y findings permitidos cuando la decisión los necesita; secretos/credenciales siempre excluidos (regla de seguridad, no de privacidad).
+- **Fundamento:** Claude Code, Codex, OpenCode y Gentle-AI mantienen al orquestador en conversación; el prefijo estable da cache hits (medido en este proyecto: 2.8% vs 97.2% cuando se reescribe el prefijo). El razonamiento previo del modelo se preserva.
+- **Ledger:** sigue siendo la fuente de verdad; la conversación es vista de trabajo derivada.
+
+### D-13 — `DesignDecision` — ✅ RESUELTO
+- **Decisión:** se elimina `DesignDecision` de `fsm-spec §8`. El Architect devuelve handoff `design` (ADR + opciones + recomendación). Si el Orchestrator debe aprobar el ADR, emite `PlanDecision` con `adr_ref`.
+- **Fundamento:** diseño = artefacto, no decisión de control; Gentle-AI lo trata como documento (`design/`, `gentle_design`).
+
+### D-14 — `profile_degraded` — ✅ RESUELTO
+- **Decisión:** annotation del ledger + telemetría (`requested_profile`, `effective_profile`, `degraded_reason`). No es evento ni estado del FSM.
+- **Fundamento:** es un hecho, no una transición; Gentle-AI publica estado en un archivo (`agent-status`), no como evento.
+
+### D-15 — Lenguaje del runtime — ✅ RESUELTO
+- **Decisión:** TypeScript + **Bun** (1.4.5 instalado). CLI foreground; binario único vía `bun build --compile`.
+- **Librerías previstas:** Ajv (Draft 2020-12), `yaml`, `Bun.spawn` para git/comandos, `fetch` para OpenCode y Go.
+- **Sin módulos del core en otro lenguaje.** Un adapter futuro en otro lenguaje es un **proceso** que habla el mismo contrato, no un módulo enlazado.
+- **Fundamento:** el harness es plano de control (I/O + validación); el tiempo lo domina la inferencia. TS+Bun es el ecosistema nativo de OpenCode y el de mejor soporte para JSON Schema. Rust/Go no aportan rendimiento relevante acá.
+
+---
+
+## P1 — decidir durante el primer slice
+
+- API exacta (endpoints, payloads, errores, versionado).
+- Formato de `models.lock` y semántica de `source`.
+- Cost model (cloud pricing + GPU/h + human/h).
+- Judge rubric/kappa y task manifest.
+- Clarify proxy/latency/replay y leakage audit.
+- T2 calibration thresholds (5 seeded-defect diffs).
+- B2 version/operator independence.
+- Auto-compact failure retry y `COMPACT_DEFERRED_CHILDREN` telemetry.
+- Warm-up/Latin square/order.
+- Network policy/egress/redaction bajo C+.
+- **D-09 Pilot del benchmark** (fase 3): mix/cantidad de tareas, thresholds, clarify oracle, B2, evaluator isolation, cost rates. Recomendación vigente: 3 Direct + 3 Feature, mismo oráculo, B2 como product trial, evaluator A en container, juez independiente, 1 seed + subset.
+- **D-10 Auto-compact cache** (milestone 1.5): alinear `agents.compaction.model`, medir `cache.read/(input+cache.read)`, `/generate` + hook `session.compaction` como fallback.
+
+## P2 — diferir
+
+- Children/parallel + compact con children.
+- Segundo adapter (Claude Code/Codex/etc.).
+- Runtime portable.
+- 64 GB RAM si 4×256k/1M pasan a ser requisito.
+- TUI polish y dashboards.
+
+---
+
+## Regla de trabajo
+
+1. **P0 resuelto.** Fase 0 arranca.
+2. P1 se decide con evidencia del primer slice.
+3. P2 no entra hasta que el first slice esté validado.
+
+El detalle completo está en `docs/runtime-spec.md`, `docs/benchmark-protocol.md`, `core/policies/*` y `docs/NEXT-SESSION.md`. Los TODO/ASSUMPTION de esos documentos son propuestas, no decisiones.

@@ -1,0 +1,73 @@
+{
+  "handoff_version": "1.1",
+  "task_id": "T-014",
+  "run_id": "run-2026-12-13-7f3a",
+  "role": "researcher",
+  "status": "done",
+  "summary": "Surveyed the billing API for existing retry and deduplication behavior. The repository has no reusable deduplication helper; retry handling is local to the invoice endpoint. Existing API tests exercise duplicate submissions only through client-side retries and do not assert idempotency keys. The invoice table has a unique constraint on client and external reference, which does not cover repeated requests. Findings are recorded with file and line references; no files were modified.",
+  "artifacts": [
+    {
+      "path": "artifact://run-2026-12-13-7f3a/T-014/research-report.md",
+      "sha256": "f0436c030f2e2fbaac9f684654d3269c32ecc93ab3b6a05facbad56a1534d609",
+      "kind": "report",
+      "description": "Evidence notes for the invoice retry question"
+    }
+  ],
+  "assumptions": [
+    "The current worktree matches the base commit recorded in the brief.",
+    "Repository files are the authoritative source; no external documentation was used."
+  ],
+  "open_questions": [
+    "Should the deduplication scope be per client or global for a given Idempotency-Key?"
+  ],
+  "risks": [
+    "A global key scope could let one client observe another client's response if keys collide."
+  ],
+  "next": "integrate",
+  "constraint_epoch": 4,
+  "model_resolution": {
+    "role": "researcher",
+    "tier": "review",
+    "provider": "opencode-go",
+    "model": "opencode-go/deepseek-v4.1-flash",
+    "variant": "default",
+    "source": "provider"
+  },
+  "permission_profile": {
+    "read": "repo",
+    "write": "temp_dir",
+    "shell": "allowlist",
+    "network": "none",
+    "secrets": "deny",
+    "external_dirs": [
+      "/tmp/harness-run-7f3a/T-014"
+    ]
+  },
+  "attempt": 0,
+  "research": {
+    "questions": [
+      "Does the repository already provide a request deduplication helper?",
+      "Which existing tests exercise repeated POST /invoices calls?",
+      "Does the invoice schema enforce a uniqueness rule that covers retries?"
+    ],
+    "findings": [
+      {
+        "claim": "No general-purpose deduplication helper exists; retry handling is local to the invoice endpoint.",
+        "evidence_ref": "src/billing/api/invoices.py:88-134"
+      },
+      {
+        "claim": "Existing API tests cover duplicate invoice creation only indirectly and never assert an Idempotency-Key.",
+        "evidence_ref": "tests/test_invoices_api.py:140-188"
+      },
+      {
+        "claim": "The invoice table has a unique constraint on client_id and external_ref, which does not cover repeated requests without an external reference.",
+        "evidence_ref": "migrations/0007_invoices.sql:31-35"
+      }
+    ],
+    "sources": [
+      "src/billing/api/invoices.py",
+      "tests/test_invoices_api.py",
+      "migrations/0007_invoices.sql"
+    ]
+  }
+}

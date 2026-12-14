@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local-harness/schemas/decisions.v1.json",
+  "title": "Orchestrator decision contracts v1",
+  "$defs": {
+    "triage_decision": {
+      "type": "object",
+      "required": [
+        "mode",
+        "task_class",
+        "risk",
+        "required_roles",
+        "profile",
+        "ambiguity_target",
+        "constraint_epoch"
+      ],
+      "properties": {
+        "mode": { "enum": ["solo", "orchestrated"] },
+        "task_class": {
+          "enum": ["bugfix", "feature", "refactor", "research", "review"]
+        },
+        "risk": { "enum": ["low", "medium", "high", "critical"] },
+        "required_roles": {
+          "type": "array",
+          "items": {
+            "enum": ["orchestrator", "architect", "builder", "verifier", "researcher"]
+          }
+        },
+        "profile": { "enum": ["1m", "p4-256k", "current"] },
+        "ambiguity_target": { "enum": ["low", "medium", "high"] },
+        "reasons": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "constraint_epoch": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "plan_decision": {
+      "type": "object",
+      "required": ["tasks", "profile", "constraint_epoch"],
+      "properties": {
+        "tasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "title", "role", "deps", "acceptance"],
+            "properties": {
+              "id": { "type": "string" },
+              "title": { "type": "string" },
+              "role": { "enum": ["builder", "verifier", "researcher", "architect"] },
+              "deps": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "acceptance": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "paths": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "design_required": { "type": "boolean" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "profile": { "enum": ["1m", "p4-256k", "current"] },
+        "design_required": { "type": "boolean" },
+        "notes": { "type": "string" },
+        "constraint_epoch": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "repair_decision": {
+      "type": "object",
+      "required": ["task_id", "prior_findings", "strategy", "attempt"],
+      "properties": {
+        "task_id": { "type": "string" },
+        "prior_findings": {
+          "type": "array",
+          "items": { "$ref": "common.v1.json#/$defs/finding" }
+        },
+        "strategy": { "type": "string" },
+        "scope": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "attempt": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "profile_decision": {
+      "type": "object",
+      "required": ["profile", "reason"],
+      "properties": {
+        "profile": { "enum": ["1m", "p4-256k", "current"] },
+        "reason": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "clarify_decision": {
+      "type": "object",
+      "required": ["target", "questions", "assumptions", "converged"],
+      "properties": {
+        "target": { "enum": ["low", "medium", "high"] },
+        "questions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "text", "default", "impact"],
+            "properties": {
+              "id": { "type": "string" },
+              "text": { "type": "string" },
+              "default": { "type": "string" },
+              "impact": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "assumptions": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "converged": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "integrate_decision": {
+      "type": "object",
+      "required": ["task_ids", "artifacts", "post_gate"],
+      "properties": {
+        "task_ids": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "artifacts": {
+          "type": "array",
+          "items": { "$ref": "common.v1.json#/$defs/artifact_ref" }
+        },
+        "post_gate": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

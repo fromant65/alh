@@ -1,0 +1,230 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local-harness/schemas/task-brief.v1.1.json",
+  "title": "TaskBrief v1.1",
+  "type": "object",
+  "required": [
+    "brief_version",
+    "task_id",
+    "run_id",
+    "role",
+    "phase",
+    "goal",
+    "context",
+    "scope",
+    "non_goals",
+    "constraints",
+    "worktree",
+    "base_commit",
+    "permission_profile",
+    "model_resolution",
+    "requires",
+    "expected_output"
+  ],
+  "properties": {
+    "brief_version": { "const": "1.1" },
+    "task_id": { "type": "string", "pattern": "^T-[A-Za-z0-9._-]+$" },
+    "run_id": { "type": "string", "minLength": 1 },
+    "role": {
+      "enum": ["builder", "verifier", "researcher", "architect"]
+    },
+    "phase": {
+      "enum": ["implement", "repair", "cleanup", "verify", "research", "design"]
+    },
+    "goal": { "type": "string", "minLength": 1, "maxLength": 1000 },
+    "context": { "type": "string", "maxLength": 4000 },
+    "scope": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "non_goals": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "acceptance_criteria": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "text", "verification_method"],
+        "properties": {
+          "id": { "type": "string" },
+          "text": { "type": "string", "minLength": 1 },
+          "verification_method": {
+            "enum": ["test", "command", "inspection", "manual"]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "constraints": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "decisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "text"],
+        "properties": {
+          "id": { "type": "string" },
+          "text": { "type": "string" },
+          "artifact_ref": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "items": { "$ref": "common.v1.json#/$defs/artifact_ref" }
+    },
+    "worktree": { "type": "string", "minLength": 1 },
+    "base_commit": { "type": "string", "minLength": 7 },
+    "allowed_paths": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "temp_dir": { "type": "string" },
+    "commands": {
+      "type": "array",
+      "items": { "$ref": "common.v1.json#/$defs/command" }
+    },
+    "risk": {
+      "enum": ["low", "medium", "high", "critical"]
+    },
+    "profile": {
+      "enum": ["1m", "p4-256k", "current"]
+    },
+    "requires": {
+      "type": "object",
+      "description": "Task minimums resolved by the driver from policy (role + task_class), not estimated by the Orchestrator. The Orchestrator may raise them, never lower them.",
+      "required": ["min_context_tokens", "slots", "tool_calling"],
+      "properties": {
+        "min_context_tokens": { "type": "integer", "minimum": 1 },
+        "slots": { "type": "integer", "minimum": 1 },
+        "tool_calling": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "constraint_epoch": { "type": "integer", "minimum": 0 },
+    "attempt": { "type": "integer", "minimum": 0 },
+    "deps": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "prior_findings": {
+      "type": "array",
+      "items": { "$ref": "common.v1.json#/$defs/finding" }
+    },
+    "baseline_test_ref": {
+      "type": "string",
+      "description": "Sealed red-log reference on the base commit. Required when task_class=bugfix; enforced by the driver, not by shape."
+    },
+    "gate_ref": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Artifact URI of the sealed gate (tree_hash, test_files_hash, log_sha256, command_id, result)."
+    },
+    "gate_command_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]*$",
+      "description": "Policy command id that produced the sealed gate (e.g. test.unit, build)."
+    },
+    "changed_files": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "diff_ref": { "type": "string" },
+    "builder_assumptions": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "builder_risks": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "model_resolution": {
+      "$ref": "common.v1.json#/$defs/model_resolution"
+    },
+    "permission_profile": {
+      "$ref": "common.v1.json#/$defs/permission_profile"
+    },
+    "expected_output": {
+      "enum": [
+        "builder_handoff_v1.1",
+        "verifier_handoff_v1.1",
+        "research_handoff_v1.1",
+        "design_handoff_v1.1"
+      ]
+    },
+    "tdd_exception": {
+      "type": "object",
+      "required": ["allowed"],
+      "properties": {
+        "allowed": { "type": "boolean" },
+        "reason": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "created_at": { "type": "string", "format": "date-time" }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": { "role": { "const": "builder" } },
+        "required": ["role"]
+      },
+      "then": {
+        "required": [
+          "acceptance_criteria",
+          "allowed_paths",
+          "temp_dir",
+          "commands",
+          "risk",
+          "profile",
+          "constraint_epoch",
+          "attempt"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": { "role": { "const": "verifier" } },
+        "required": ["role"]
+      },
+      "then": {
+        "required": [
+          "acceptance_criteria",
+          "commands",
+          "risk",
+          "constraint_epoch",
+          "changed_files",
+          "diff_ref",
+          "baseline_test_ref",
+          "builder_assumptions",
+          "builder_risks",
+          "gate_ref",
+          "gate_command_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": { "role": { "const": "researcher" } },
+        "required": ["role"]
+      },
+      "then": {
+        "required": ["goal", "context", "scope", "constraints"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "role": { "const": "architect" } },
+        "required": ["role"]
+      },
+      "then": {
+        "required": ["goal", "context", "scope", "constraints"]
+      }
+    }
+  ]
+}

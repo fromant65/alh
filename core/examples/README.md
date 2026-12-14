@@ -1,0 +1,89 @@
+# Contract examples
+
+Illustrative task briefs and handoffs for the core contract schemas. The task,
+paths, commits, artifact refs, and hashes are placeholders; the hashes are
+64-character hexadecimal strings shaped like SHA-256 values, not digests of
+files in this repository. No secrets are included.
+
+## Files
+
+| Example | Schema | Expected |
+| --- | --- | --- |
+| `builder-brief.valid.json` | `task-brief.v1.1.json` | pass |
+| `builder-handoff.valid.json` | `handoff.v1.1.json` | pass |
+| `verifier-brief.valid.json` | `task-brief.v1.1.json` | pass |
+| `verifier-handoff.valid.json` | `handoff.v1.1.json` | pass |
+| `researcher-handoff.valid.json` | `handoff.v1.1.json` | pass |
+| `architect-handoff.valid.json` | `handoff.v1.1.json` | pass |
+| `invalid/missing-required.json` | `task-brief.v1.1.json` | fail: missing `worktree` |
+| `invalid/blocked-without-reason.json` | `handoff.v1.1.json` | fail: blocked without `blocked_reason` |
+| `invalid/stale-epoch.json` | `handoff.v1.1.json` | fail: negative `constraint_epoch` |
+
+The builder brief/handoff and verifier brief/handoff describe the same task
+(`T-001`, `run-2026-12-13-7f3a`, `constraint_epoch: 4`). The shared diff and
+green-log hashes match across the two handoffs, and the verifier gate
+provenance reuses the builder's tree and test-file hashes.
+
+`invalid/stale-epoch.json` uses `constraint_epoch: -1` as a clearly invalid
+epoch. The schemas only constrain the epoch to an integer `>= 0`; a
+semantically stale epoch (a handoff whose epoch is lower than the accepted
+brief) is a cross-artifact driver check, not something JSON Schema can express.
+
+## Validation
+
+```sh
+python3 core/schemas/validate.py
+python3 core/schemas/validate.py --json
+```
+
+The validator loads `task-brief.v1.1.json` and `handoff.v1.1.json`, resolves
+relative `$ref` values against `core/schemas`, validates every example, prints
+PASS/FAIL, and exits nonzero if an expected pass fails, an expected failure
+passes, or a failure does not contain the intended reason. `--json` emits the
+same results as a machine-readable object.
+
+### Dependency status
+
+`jsonschema` is not installed in the current environment (Python 3.14.10) and
+was not installed for this work. The validator therefore uses its built-in
+subset validator, covering the keywords present in these schemas (`type`,
+`required`, `properties`, `additionalProperties`, `enum`, `const`, `pattern`,
+lengths, `minimum`, `items`, `allOf`, `if`/`then`, and relative `$ref`). It
+does not enforce `format` (matching `jsonschema`'s default annotation
+behavior) and is not a general Draft 2020-12 implementation. Full schema
+validation requires `jsonschema`; when it is importable, the validator uses it
+and a local `referencing` registry instead of the fallback.
+
+Current result (2026-12-13):
+
+```text
+Summary: 6 valid, 3 invalid, 0 unexpected, 9 total
+```
+
+The three invalid files fail for their intended reasons:
+
+```text
+invalid/missing-required.json: $: 'worktree' is a required property
+invalid/blocked-without-reason.json: $: 'blocked_reason' is a required property
+invalid/stale-epoch.json: $.constraint_epoch: -1 is less than the minimum of 0
+```
+
+## Schema observations
+
+These are observations only; no schema or charter was modified.
+
+- `constraint_epoch` cannot express staleness by itself. The driver must compare
+  the handoff epoch with the accepted brief epoch.
+- `task-brief.v1.1.json` repeats `goal`, `context`, `scope`, and `constraints`
+  in the researcher/architect `then` branches even though the common `required`
+  list already covers them. This is redundant, not invalid.
+- `handoff.v1.1.json` does not restrict role-specific payloads to the matching
+  role and does not require `status` and `verdict` to agree (for example,
+  `status: done` with `verdict: blocked` validates). Those are semantic checks.
+- `tdd.status: skipped` does not require `reason`, although the Builder charter
+  says an exception must be documented and approved.
+- The Verifier brief has no dedicated sealed-gate reference field; this example
+  carries the gate log in `artifacts`. The charter requires the verifier to
+  check sealed gate evidence, so the convention should be explicit.
+- `decisions.v1.json` exposes only `$defs` and has no root schema. The validator
+  does not exercise decision payloads; none were assigned.

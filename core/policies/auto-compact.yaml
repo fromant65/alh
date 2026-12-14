@@ -1,0 +1,128 @@
+# core/policies/auto-compact.yaml
+# Milestone 1.5: auto-compact sin children, driver externo.
+version: 1
+status: draft
+milestone: "1.5"
+scope:
+  phase: "1.5"
+  position: end_of_phase_1
+  children: forbidden
+  workers: 1
+driver: external
+plugin: optional_measurement_only
+sources:
+  - docs/NEXT-SESSION.md
+  - docs/fsm-spec.md
+  - docs/reviews/auto-compact-feasibility.md
+
+states:
+  - COMPACT_CANDIDATE
+  - COMPACT_REQUESTED
+  - COMPACTING
+  - COMPACTED
+  - HANDOFF_QUEUED
+  - RESUMING
+  - RUNNING
+failure_state: COMPACT_FAILED
+
+trigger:
+  ref: core/policies/compaction.yaml#trigger
+  autonomous: true
+  occupancy_fraction: 0.25
+  safe_checkpoint_required: true
+
+sequence:
+  - id: artifacts_handoff
+    action: "escribir artifacts + handoff + manifest"
+  - id: compact
+    action: compact
+    delivery: steer
+  - id: prompt
+    action: prompt
+    delivery: queue
+    text: handoff
+  - id: end_turn
+    action: end_turn
+  - id: compaction_ended
+    event: session.compaction.ended
+  - id: new_turn
+    action: new_turn
+
+guards:
+  ref: core/policies/compaction.yaml#guards
+  no_active_children: true
+  no_pending_question: true
+  no_critical_section: true
+  no_compact_in_flight: true
+  task_boundary: required
+  handoff_validated: true
+
+children:
+  policy: forbidden
+  on_active_children:
+    action: defer
+    event: COMPACT_DEFERRED_CHILDREN
+    compact: false
+  phase_2: TODO  # children/parallel + compact con children
+
+native_backstop:
+  ref: core/policies/compaction.yaml#native_backstop
+  enabled: true
+  fraction: 0.85
+  keep_tokens: 24000
+  buffer: "15%"
+  buffer_min_tokens: 16384
+
+cache:
+  measured:
+    compaction_hit: 0.028
+    step_hit: 0.972
+  fix_required_before_optimization: true
+  fix_order:
+    - align_compaction_model_to_session_model_and_variant
+    - measure_cache_hit
+    - if_low_generate_plus_session_compaction_hook
+    - keep_native_fallback
+  metric: "cache.read / (input + cache.read)"
+  prewarm: forbidden
+  warm_window_s: 300
+
+evaluation:
+  ab_compact_on_off: required
+  stage: milestone_1_5
+
+failure:
+  state: COMPACT_FAILED
+  fallback: native_backstop
+  retry: TODO
+
+crash_recovery:
+  ledger: append_only
+  idempotency_key: "compact:{run}:{task}:{attempt}"
+  reconcile_events:
+    - session.compaction.started
+    - session.compaction.ended
+    - session.compaction.failed
+
+forbidden:
+  - "compactar con children activos"
+  - "pre-warm del cache"
+  - "buffer 75%"
+  - "más de un worker"
+  - "compactar en critical section"
+  - "compactar con pregunta pendiente"
+  - "custom driver en modelos unprofiled hasta definir política"
+
+assumptions:
+  - id: AC-1
+    item: "retry de COMPACT_FAILED"
+    status: TODO
+    note: "No definido en docs."
+  - id: AC-2
+    item: "compact con children"
+    status: TODO
+    note: "Fase 2; no se implementa en milestone 1.5."
+  - id: AC-3
+    item: "keep_tokens del summary"
+    status: ASSUMPTION
+    note: "Native usa 24k; el custom por perfil referencia compaction.yaml (`1m`: keep 32768; `p4-256k`: keep 24000)."

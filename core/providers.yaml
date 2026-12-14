@@ -1,0 +1,126 @@
+# core/providers.yaml
+# Discovery, auth y locality de providers.
+# Los hechos de modelos (límites, capabilities, costo) viven en models.yaml.
+version: 1
+status: draft
+
+defaults:
+  # Decidido: opencode-go para lead/review cloud; strata para exec local.
+  tier_provider:
+    lead: opencode-go
+    review: strata      # T2 arranca local; promover a opencode-go solo con calibración
+    exec: strata
+  any_provider_selectable: true
+  limits_fallback:
+    # D-07: catálogo del provider > snapshot pineado. Sin defaults inventados.
+    precedence:
+      - override
+      - provider_catalog
+      - snapshot
+    missing_field: unknown
+    on_unknown: fail_closed
+    warn_on_snapshot: true
+
+providers:
+  opencode-go:
+    type: opencode
+    enabled: true
+    optional: false
+    locality: cloud
+    data_class: external
+    auth:
+      mode: managed
+      note: "Auth de OpenCode Go administrada por el runtime; el harness no almacena la key."
+    discovery:
+      method: cli
+      command: opencode models
+      filter_prefix: opencode-go/
+      exposes:
+        - model_id
+      does_not_expose:
+        - context
+        - output
+        - capabilities
+        - cost
+      fallback: limits_fallback
+    health:
+      method: adapter_auth_status
+      status: TODO
+    notes:
+      - "Provider default para lead/review cloud."
+      - "Cualquier model listado es seleccionable si el adapter lo resuelve."
+
+  strata:
+    type: openai_compatible
+    enabled: true
+    optional: false
+    locality: local
+    data_class: internal
+    base_url: http://127.0.0.1:8090/v1
+    direct_urls:
+      - http://127.0.0.1:8080/v1
+    auth:
+      mode: none
+      note: "Proxy local sin auth real; la config actual envía el placeholder 'strata-local'."
+    discovery:
+      method: http
+      origin: http://127.0.0.1:8090
+      models_path: /v1/models
+      props_path: /props
+      metrics_path: /metrics
+      preflight:
+        - props
+        - metrics
+      preflight_fields:
+        - n_ctx
+        - slots
+    health:
+      method: preflight
+      probe: /props
+    notes:
+      - "8090 es el proxy autoload; 8080 es el engine directo."
+      - "Local: los datos no salen del host."
+      - "El perfil activo se valida con /props y /metrics antes de usarlo."
+
+  deepseek:
+    type: openai_compatible
+    enabled: false
+    optional: true
+    locality: cloud
+    data_class: external
+    base_url: https://api.deepseek.com/v1
+    auth:
+      mode: env
+      key_env: DEEPSEEK_API_KEY
+    discovery:
+      method: http
+      models_path: /models
+    status: unverified
+    notes:
+      - "Provider directo opcional; no es default."
+      - "Verificar endpoint, auth y modelos antes de habilitar."
+
+selection:
+  any_provider: true
+  precedence:
+    - constraints
+    - role
+    - tier
+    - default
+  locality:
+    cloud_egress: allowed_with_warning
+    redaction: none
+    note: "Sin redaction automática hacia providers cloud."
+  data_class:
+    internal: "el dato se queda en el host"
+    external: "el dato sale del host"
+
+assumptions:
+  - id: PV-1
+    item: "salud de opencode-go"
+    status: TODO
+    note: "El método de health del adapter no está definido en los docs."
+  - id: PV-2
+    item: "endpoint directo de DeepSeek"
+    status: unverified
+    note: "Provider opcional, disabled por default; verificar antes de habilitar."

@@ -1,0 +1,137 @@
+# core/policies/clarify.yaml
+# Consolidación del protocolo CLARIFY / AWAIT_USER (fsm-spec §11).
+version: 1
+status: draft
+scope:
+  - CLARIFY
+  - AWAIT_USER
+sources:
+  - docs/fsm-spec.md
+  - core/charters/orchestrator.md
+  - core/schemas/decisions.v1.json
+
+vector:
+  scale:
+    min: 0
+    max: 3
+  semantics: TODO  # fsm §11 fija 0–3; no define el significado de cada nivel
+  dimensions:
+    - id: goal
+      description: "objetivo y resultado esperado"
+    - id: scope
+      description: "alcance y límites del cambio"
+    - id: acceptance
+      description: "criterios de aceptación y forma de verificarlos"
+    - id: constraints
+      description: "restricciones duras y supuestos"
+    - id: non_goals
+      description: "lo que queda explícitamente afuera"
+    - id: environment
+      description: "entorno, comandos, paths y perfil"
+    - id: risk
+      description: "riesgo, reversibilidad y aprobaciones"
+
+targets:
+  high:
+    minima:
+      goal: 2
+      scope: 2
+      acceptance: 2
+    note: "Tolerancia alta: solo se exigen las dimensiones de plan."
+  medium:
+    minima:
+      goal: 2
+      scope: 2
+      acceptance: 2
+      constraints: 2
+      risk: 2
+  low:
+    minima:
+      goal: 2
+      scope: 2
+      acceptance: 2
+      constraints: 2
+      non_goals: 2
+      environment: 2
+      risk: 2
+    note: "Target low es el floor más estricto (fsm §11)."
+
+target_selection:
+  owner: orchestrator
+  method: infer_from_task_and_confirm_conversationally
+  override: user_any_time
+  output_field: ambiguity_target  # TriageDecision
+
+questions:
+  max_per_batch: 3
+  required_fields:
+    - id
+    - text
+    - default
+    - impact
+  format:
+    - "default recomendado + impacto"
+    - "lenguaje del usuario; sin jerga de enum"
+
+convergence:
+  max_rounds: null  # sin round cap fijo; el guard es la convergencia
+  stall_rounds: 2
+  stop_when:
+    - id: minima_met
+      guard: all_blocking_minima_met
+    - id: user_ready
+      guard: user_says_ready
+    - id: stall
+      guard: two_rounds_without_vector_change
+    - id: no_plan_impact
+      guard: next_question_would_not_change_plan
+    - id: timeout
+      guard: clarify_timeout
+  on_stall:
+    options:
+      - PLAN_with_assumptions
+      - ESCALATE
+    chooser: orchestrator
+
+await_user:
+  timeout_s:
+    value: null
+    status: TODO
+    note: "fsm §11 no fija duración; configurar por run."
+  on_timeout:
+    high:
+      action: PLAN_with_assumptions
+      log_assumptions: true
+      notify_user: true
+    low:
+      action: PAUSED
+    medium:
+      action: TODO
+      note: "fsm solo define high y low."
+
+constraint_epoch:
+  initial: 0
+  increments_on:
+    - accepted_answer
+    - user_override
+  propagates_to:
+    - brief
+    - handoff
+    - ledger
+    - artifacts
+    - evidence
+  stale_guard: "GATE/VERIFY rechazan evidencia con epoch viejo."
+
+assumptions:
+  - id: CL-1
+    item: "duración del timeout de AWAIT_USER"
+    status: TODO
+    note: "No está en fsm; se deja null."
+  - id: CL-2
+    item: "comportamiento de timeout con target medium"
+    status: TODO
+    note: "fsm solo define high y low."
+  - id: CL-3
+    item: "semántica de los valores 0–3"
+    status: TODO
+    note: "Se usa el floor 2; no se inventa una escala cualitativa."

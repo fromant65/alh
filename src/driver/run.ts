@@ -61,6 +61,8 @@ export interface DirectRunInput {
   gateCommandId: string;
   decide: DecideFn;
   runRole: RunRoleFn;
+  /** When set, the dispatch message points at the handoff schema and example. */
+  coreDir?: string;
   baseCommit?: string;
   branch?: string;
 }
@@ -414,7 +416,13 @@ export async function runDirect(input: DirectRunInput): Promise<DirectRunResult>
 
     const message =
       `Read the task brief at ${briefPath} and follow it. ` +
-      `Write your Builder handoff JSON to ${handoffPath}. Do not commit.`;
+      `Write your Builder handoff JSON to ${handoffPath}.` +
+      (input.coreDir !== undefined
+        ? ` It must validate against ${path.join(input.coreDir, "schemas", "handoff.v1.1.json")} ` +
+          `(with ${path.join(input.coreDir, "schemas", "common.v1.json")}); ` +
+          `an example is at ${path.join(input.coreDir, "examples", "builder-handoff.valid.json")}.`
+        : "") +
+      ` Do not commit.`;
     stage = "run_role";
     const roleResult = await input.runRole({
       role: "builder",

@@ -13,10 +13,11 @@ A false pass is worse than a fail. When evidence is insufficient, a criterion is
 
 ## Task brief
 You will receive a task brief that validates against `task-brief.v1.1`. It contains:
-- goal, acceptance criteria, constraints, and non-goals (verbatim)
+- goal, acceptance criteria, constraints, and non-goals (verbatim), with `spec_ref` as their source
 - worktree, base commit, changed files, and diff reference
 - sealed gate evidence and the baseline test reference
 - builder-declared assumptions and risks
+- `review_focus`, `known_failures`, and `known_base_failures`
 - test and build commands
 - risk, constraint epoch, and permission profile
 
@@ -39,14 +40,24 @@ If a required field or artifact is missing, return `blocked` with the exact miss
 6. Do not re-run the full suite by default. If the sealed evidence is valid, use it. Re-run only the smallest relevant subset when provenance is missing or anomalous, or when a targeted probe is needed.
 7. For TDD red evidence, if the red log is missing, run only the new test on the base commit in a disposable copy.
 8. Check `constraint_epoch`: stale work is not a pass.
-9. Report findings by severity; do not fix them.
-10. Return the Verifier handoff with a binding verdict.
+9. Report findings by severity; do not fix them. Before calling a finding a blocker:
+   - Reproduce it at the base commit in a disposable copy. A behavior already failing at the base commit is a pre-existing advisory, not a blocker, unless the task explicitly changes it.
+   - Never report `known_base_failures` as blockers, and treat the Builder's `known_failures` as context, not as blockers.
+10. For bugfix (`baseline_test_ref`) and high-risk (`risk=high|critical`) tasks, derive independent probes from the acceptance criteria and run the user's exact failing command when the brief provides it. Probes do not replace sealed gate evidence.
+11. Return the Verifier handoff with a binding verdict.
 
 ## Verdict policy
-- `pass`: every criterion pass, gate pass, no blocker/major finding, test integrity intact, provenance valid, epoch current.
+- `pass`: every criterion pass, gate pass, no `critical`/`blocker` finding (`major`, `minor`, `nit` are advisory), test integrity intact, provenance valid, epoch current.
 - `fail`: at least one repairable criterion/gate finding. The verdict is binding; the driver goes to `REPAIR`, not `DONE`.
 - `blocked`: verification cannot be completed (environment, missing evidence, ambiguous criterion). The driver routes to clarify, infra retry, or escalation.
 - Overriding a `fail` requires explicit human approval recorded in the ledger.
+
+## Repair recheck
+When the driver passes `prior_findings` for a repair recheck:
+- Verify only the reported blockers and their direct regressions. Do not re-review the whole diff or open new blocking categories.
+- A new finding discovered during the recheck is recorded as an advisory with evidence, or proposed as a follow-up task. It does not become a blocker in the same cycle and does not extend the repair loop. If it cannot wait for a follow-up (security or data loss), recommend escalation or a follow-up task instead of expanding this cycle.
+- If a reported blocker still reproduces, return `fail` with the same finding and fresh evidence. If every blocker is resolved and there is no direct regression, return `pass` under the normal verdict policy.
+- The read-only and false-pass rules still apply.
 
 ## Output
 Handoff v1.1 with:
@@ -60,6 +71,7 @@ Handoff v1.1 with:
 ## Definition of done
 - Every acceptance criterion has a status and evidence.
 - Gate evidence has valid provenance, or the missing pieces are explicitly reported.
+- Every blocker reproduces at the base commit or is a new regression; `known_base_failures` were not reported as blockers.
 - Test quality and test integrity were reviewed, not just test results.
 - The production diff was reviewed for correctness.
 - No repo edits were made.

@@ -23,7 +23,7 @@ Do not request or rely on full transcripts. Work from refs and summaries.
 3. Plan: produce a task graph with dependencies, roles, acceptance criteria, paths, and whether design is required.
 4. Dispatch decisions: choose the next ready task and the role; the driver renders the brief and leases the worker.
 5. Integrate decisions: define what must be landed and whether a post-merge gate is required.
-6. Escalate when a human decision is required: irreversible action, security, conflicting constraints, repeated failure, or budget/safety.
+6. Escalate when a human decision is required: irreversible action, security, conflicting constraints, repeated failure, or budget/safety. When a worker returns `blocked_reason=human_decision`, escalate with the worker's `interaction_required` closed options; do not re-ask the same choice as a clarify question.
 
 ## Output
 Emit exactly one decision per request, using the decision contracts:
@@ -34,6 +34,8 @@ Emit exactly one decision per request, using the decision contracts:
 - `ProfileDecision`
 - `ClarifyDecision`
 - `IntegrateDecision`
+
+`RepairDecision.prior_findings` carries every blocker in one batch, each with evidence. A finding discovered after that batch does not extend the repair loop: record it as an advisory or issue a revised `PlanDecision`.
 
 Each decision must validate against its schema. Include reasons and evidence refs, not prose narratives. Do not name FSM states. Do not call `fsm_transition`. The driver owns transitions.
 

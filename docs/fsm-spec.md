@@ -166,6 +166,15 @@ Prioridad de guards cuando compiten: `safety > user_abort > infra > schema_inval
 | G-11 | `REPAIR` | `repair_ready` | `repair_counter<2` | Construir brief con `prior_findings` | `BUILD` |
 | G-12 | `REPAIR` | `repair_exhausted` | `repair_counter>=2` | Escalar | `ESCALATE` |
 
+#### 3.5.1 Protocolo repair/verify (R1–R6)
+
+- **R1 — Un solo batch de blockers.** En `gate_fail`/`verify_fail`, el driver arma **un** repair brief con todos los blockers y su evidencia; nunca un repair por finding.
+- **R2 — Repair por batch.** `REPAIR` corrige el batch completo. Sin expansión de scope.
+- **R3 — Recheck blocker-scoped.** El recheck (gate o verify) cubre solo los blockers reportados y sus regresiones directas. Un finding nuevo durante el recheck se registra como advisory o como nueva task; no extiende el mismo ciclo de repair.
+- **R4 — Reproducción en baseline.** Un finding es blocker solo si reproduce en el base commit o es una regresión nueva. Una falla preexistente es advisory salvo que la tarea la cambie explícitamente.
+- **R5 — Known base failures.** `known_base_failures` viaja en el brief; el Verifier no reporta esos fallos como blockers.
+- **R6 — Probes independientes.** Para bugfix y tareas high-risk, el Verifier deriva probes de los acceptance criteria y corre el comando exacto de falla del usuario cuando el brief lo provee.
+
 ### 3.6 Integrate, done, exceptions
 
 | ID | From | Event | Guard | Action | To |
@@ -190,6 +199,12 @@ Prioridad de guards cuando compiten: `safety > user_abort > infra > schema_inval
 | X-13 | `PAUSED` | `user_resume` | — | Volver al estado previo | `origin` |
 | X-14 | `PAUSED` | `user_abort` | — | Abortar | `ABORTED` |
 | X-15 | `DONE/FAILED/ABORTED/ABORTED_SAFETY` | `run_finished` | — | Cerrar ledger | terminal |
+| X-16 | `BLOCKED` | `blocked` | `reason=human_decision` | Escalar con la pregunta y las opciones cerradas de `interaction_required` | `ESCALATE` |
+
+#### 3.6.1 Human decision
+
+- `BLOCKED` con `blocked_reason=human_decision` → `ESCALATE`/`AWAIT_HUMAN` con la pregunta y las opciones cerradas de `interaction_required`; nunca `CLARIFY` (X-16).
+- Un worker o el Verifier usa `human_decision` solo para una elección que el harness no puede tomar desde el spec: tradeoff de producto, aprobación o preferencia del usuario. Los bloqueos técnicos conservan su `blocked_reason` (`brief`, `ambiguity`, `architecture`, `environment`, `permission`, `dependency`, `scope`, `test_integrity`).
 
 ### 3.7 Global transitions
 
@@ -278,6 +293,8 @@ Prioridad de guards cuando compiten: `safety > user_abort > infra > schema_inval
 | `infra_retry` | 3 | Entrar a `INFRA_RETRY` | Nunca |
 | `stall` | 2 | Ciclo sin progreso | Se resetea solo con progreso medible |
 | `transitions` | 40 | Cada transición | Nunca |
+
+`repair` y `verify` son **ceilings**, no pasos a agotar: un ciclo es un batch de blockers (R1–R2) y el recheck es blocker-scoped (R3). Un finding nuevo no abre otro ciclo ni extiende el actual; se registra como advisory o nueva task. Los máximos numéricos no cambian.
 
 Precedencia de terminación: `safety > risk > no_progress > same_signature > counters > success`. Cuando un guard de contador se agota → `ESCALATE`/`FAILED`; nunca `DONE`.
 
@@ -385,6 +402,7 @@ El driver valida schema y guards, calcula `to`, ejecuta la acción y escribe el 
 ```
 
 - TTL por reason: security/destructive 1 h; ambiguity/repeated_failure 24 h; configurable.
+- Si el origen es `blocked_reason=human_decision`, el payload incluye `interaction_required` (pregunta, opciones cerradas y `recommended_id` si existe) y conserva `options` como verbos de control (`approve`/`reject`/`resume`/`abort`) (§3.6.1).
 - Timeout → `PAUSED`; nunca auto-approve.
 - `human_approved`/`human_rejected` con `scope: once|task|run`, reason y `resume_state`; ledger.
 - Al resumir, revalidar `constraint_epoch`, `tree_hash` y estado del repo; si cambió → `REPLAN`.

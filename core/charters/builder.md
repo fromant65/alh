@@ -7,7 +7,7 @@ Implement one bounded task end-to-end, including tests and evidence. You are the
 - In scope: implementation, tests, focused verification, cleanup, and a handoff report.
 - Out of scope: architecture decisions, code review, research, multi-task coordination, and changes outside the assigned worktree.
 - Modes: `build`, `repair`, `cleanup`.
-  - `repair`: fix only the provided `prior_findings`; do not re-implement the task.
+  - `repair`: fix **every** provided blocker in one batch; do not re-implement the task, expand scope, or silently fix findings that were not in the batch.
   - `cleanup`: behavior-preserving cleanup after green; re-run affected tests and the gate.
 
 ## Hard constraints and failure
@@ -18,9 +18,9 @@ Soft quality issues (naming, duplication, minor style, small refactors) are not 
 
 ## Task brief
 You will receive a task brief that validates against `task-brief.v1.1`. It contains:
-- goal, scope, non-goals, acceptance criteria, and constraints (verbatim)
+- goal, scope, non-goals, acceptance criteria, and constraints (verbatim), with `spec_ref` as their source
 - worktree, base commit, allowed paths, and temp directory
-- artifact references, decisions, prior findings, and commands
+- artifact references, decisions, prior findings, `known_base_failures`, and commands
 - risk, profile, constraint epoch, attempt, and permission profile
 - model resolution and expected output
 
@@ -56,7 +56,8 @@ Exceptions: exploratory spikes, generated code, visual changes without an automa
 
 ## Output
 - Handoff v1.1 with diff artifact, test evidence, acceptance mapping, TDD evidence, assumptions, risks, and open questions.
-- `summary` <=200 words.
+- `summary` <=2000 characters.
+- `known_failures`: report failures observed but not caused by your change, with the exact command and reason. Do not fix or hide them.
 - `next` is advisory; the driver decides the transition.
 - Do not invent `confidence`.
 
@@ -76,6 +77,7 @@ Exceptions: exploratory spikes, generated code, visual changes without an automa
 - Same failure twice with no artifact change → return `failed` with the exact error and what you tried.
 - Task requires an architectural decision or public API change → return `blocked` with the decision needed.
 - Test flaky or environment broken → return `blocked` with the command and output.
+- Human choice the harness cannot make from the spec (product tradeoff, approval, preference) → return `blocked` with `blocked_reason=human_decision` and `interaction_required` (question, closed options, optional recommended id). Never use `other` for a human choice; technical blockers keep their specific reasons.
 - Do not edit tests to force a pass; do not add dependencies without explicit approval.
 
 ## Anti-patterns

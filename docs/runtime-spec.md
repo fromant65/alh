@@ -418,6 +418,7 @@ TODO:
   - Bugfix: Feature + `REPRODUCE` antes de `BUILD`; Builder escribe test; harness lo corre en base commit limpio y sella red log.
 - Direct high-risk: `risk=high` → `VERIFY`/T1; `critical/irreversible` → `ESCALATE` humano (`FSM §14`).
 - `BUILD` handoff: `status=done` → GATE; `blocked` → BLOCKED; `failed && repair_ok` → REPAIR; `!repair_ok` → ESCALATE (`FSM D-09..D-12`).
+- `BLOCKED` con `blocked_reason=human_decision` → `ESCALATE`/`AWAIT_HUMAN` con la pregunta y opciones cerradas de `interaction_required`; no `CLARIFY` (`FSM X-16`).
 - `GATE`: `gate_pass` → VERIFY si orchestrated, INTEGRATE si solo; `gate_fail` → REPAIR/ESCALATE; `gate_error` → INFRA_RETRY (`FSM G-01..G-04`).
 - `VERIFY`: `verify_pass` → INTEGRATE; `verify_fail` → REPAIR/ESCALATE; `verify_blocked` → INFRA_RETRY/CLARIFY; `stale_work` → REPLAN (`FSM G-05..G-10`).
 - `INTEGRATE`: `integrate_ok` → DISPATCH/DONE; `integrate_conflict` → REPAIR/ESCALATE/REPLAN; `post_gate_fail` → REPAIR/ESCALATE (`FSM I-01..I-05`).
@@ -442,6 +443,7 @@ TODO:
 - `no_progress`: `criteria_delta=0 && failing_tests_delta=0 && new_evidence=0` durante 2 ciclos (`FSM §4.3`).
 - `same_failure_signature`: misma firma canónica 2 veces; normalizar timings/paths/pointers (`FSM §4.3`).
 - Un counter agotado → `ESCALATE`/`FAILED`, nunca `DONE` (`FSM §6`).
+- `repair` y `verify` son ceilings, no pasos a agotar: un ciclo es un batch de blockers y el recheck es blocker-scoped; un finding nuevo no extiende el ciclo (`FSM §6`, §3.5.1).
 - Safety ceiling separado del quality budget; no hay hard budget de tokens/tiempo por tarea (`NEXT §2.6`).
 
 #### 5.1.3 Validación de contratos [D]
@@ -452,7 +454,7 @@ TODO:
 2. Worker devuelve handoff; Driver lo valida antes de cualquier transición.
 3. Brief/handoff inválido → `SCHEMA_REPAIR`, no al estado siguiente.
 4. Handoff aceptado solo si artefactos/hashes referenciados existen y coinciden.
-5. `summary` ≤200 palabras; sin chain-of-thought, sin secretos, sin logs crudos.
+5. `summary` ≤2000 caracteres; sin chain-of-thought, sin secretos, sin logs crudos.
 6. Artefactos por path + SHA-256; nunca pegar archivos/transcripts completos.
 
 #### 5.1.4 TODO de Driver/ledger
@@ -578,6 +580,7 @@ Payload (`FSM §10.2`):
 ```
 
 - TTL por reason: security/destructive 1 h; ambiguity/repeated_failure 24 h; configurable (`FSM §10.2`; `NEXT §2.6`).
+- `human_decision` no es un blocker técnico: el payload incluye `interaction_required` (pregunta y opciones cerradas, `recommended_id` si existe); no se re-pregunta por `CLARIFY` (`FSM §3.6.1`).
 - Timeout → `PAUSED`; nunca auto-approve (`FSM §10.2`).
 - `human_approved`/`human_rejected` con `scope: once|task|run`, reason y `resume_state`; ledger (`FSM §10.2`).
 - Al resumir, revalidar `constraint_epoch`, `tree_hash` y estado del repo; si cambió → `REPLAN` (`FSM §10.2`).
@@ -605,6 +608,21 @@ Payload (`FSM §10.2`):
 - **TODO-76** — Definir `checkpoint_ref` y el mecanismo de checkpoint/cancel del worker.
 - **TODO-77** — Definir cómo se reanuda `PAUSED` cuando `origin` ya no es válido y cómo se elige `REPLAN` vs `CLARIFY`.
 - **TODO-78** — Definir `pending_user_messages` y el orden con `AWAIT_USER`/`AWAIT_HUMAN`.
+
+### 5.6 Brief rendering [D]
+
+El driver renderiza el brief en un orden fijo; los detalles críticos no van en el medio (`FSM §3.4` `brief.render(task)`; `core/README.md`). El orden es:
+
+1. `goal`
+2. `acceptance_criteria` (texto verbatim)
+3. `constraints` (texto verbatim)
+4. `allowed_paths`
+5. `spec_ref` y referencias a artefactos
+6. la próxima acción única, al final
+
+- Si un campo no aplica al rol, se omite sin reordenar el resto.
+- `spec_ref` es el artifact URI del spec o request verbatim y es la fuente de verdad; `context` es un resumen acotado y no lo reemplaza. El adapter no parafrasea `acceptance_criteria[].text` ni `constraints[]`.
+- El brief se valida ya renderizado (§5.1.3); inválido → `SCHEMA_REPAIR`.
 
 ---
 

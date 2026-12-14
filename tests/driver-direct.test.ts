@@ -15,6 +15,7 @@ import * as path from "node:path";
 import { validateHandoff } from "../src/adapter/handoff";
 import { ArtifactStore } from "../src/artifacts/store";
 import {
+  briefTaskId,
   DriverError,
   runDirect,
   type DecideFn,
@@ -700,5 +701,76 @@ describe("runDirect", () => {
     expect(state.tasks["T-1"]?.status).toBe("blocked");
     expect(events.some((event) => event.type === "gate_sealed")).toBe(false);
     expect(events.some((event) => event.type === "run_finished")).toBe(false);
+  });
+
+  test("maps plan task ids to brief-safe ids at dispatch", async () => {
+    const cases = [
+      { planId: "t1", expected: "T-t1" },
+      { planId: "T-2", expected: "T-2" },
+    ];
+    for (const { planId, expected } of cases) {
+      const root = tempRoot();
+      const { repo } = initRepo(root);
+      const decideFake = fakeDecide([{ ...PLAN_TASK, id: planId }]);
+      const roleFake = fakeRunRole({ markFile: "built.txt" });
+      const input = directInput(root, repo, decideFake.decide, roleFake.runRole, {
+        runId: `run-direct-id-${expected}`,
+      });
+
+      const result = await runDirect(input);
+
+      expect(result.outcome).toBe("done");
+      expect(result.finalState).toBe("DONE");
+      const landedCommit = result.landedCommit;
+      if (landedCommit === undefined) throw new Error("expected a landed commit");
+
+      const runDirPath = path.join(storeRoot(repo), "runs", input.runId);
+      const tempDir = path.join(runDirPath, "tasks", expected, "tmp");
+      const brief = JSON.parse(
+        readFileSync(path.join(tempDir, "brief.json"), "utf8"),
+      ) as { task_id: string; acceptance_criteria: Array<{ id: string }> };
+      expect(brief.task_id).toBe(expected);
+      expect(brief.acceptance_criteria[0]?.id).toBe(`${expected}-AC1`);
+      expect(roleFake.calls[0]?.tempDir).toBe(tempDir);
+
+      const events = readEvents(path.join(runDirPath, "events.jsonl"));
+      const state = replay(input.runId, events);
+      expect(state.state).toBe("DONE");
+      expect(state.tasks[expected]).toMatchObject({
+        task_id: expected,
+        status: "done",
+      });
+      expect(Object.keys(state.tasks)).toEqual([expected]);
+      const dispatched = events.filter(
+        (event): event is Extract<LedgerEvent, { type: "task_dispatched" }> =>
+          event.type === "task_dispatched",
+      );
+      expect(dispatched).toHaveLength(1);
+      expect(dispatched[0]?.task_id).toBe(expected);
+
+      // The validated plan artifact keeps the raw Orchestrator id.
+      const conversation = ConversationLog.open(runDirPath);
+      const planEntry = conversation
+        .all()
+        .filter((entry) => entry.kind === "decision")
+        .map((entry) => JSON.parse(entry.content) as { tasks?: Array<{ id: string }> })
+        .find((decision) => Array.isArray(decision.tasks));
+      expect(planEntry?.tasks?.[0]?.id).toBe(planId);
+
+      // Landing uses the mapped id in the commit message and landing ref.
+      expect(git(repo, "log", "-1", "--format=%s", landedCommit)).toBe(
+        `land ${input.runId} ${expected}`,
+      );
+      expect(
+        gitStatus(repo, "rev-parse", "--verify", "--quiet", `refs/harness/landing/${expected}`),
+      ).toBe(0);
+    }
+  });
+
+  test("briefTaskId maps, sanitizes and resolves the empty degenerate case", () => {
+    expect(briefTaskId("T-2")).toBe("T-2");
+    expect(briefTaskId("t1")).toBe("T-t1");
+    expect(briefTaskId("my task/1")).toBe("T-my-task-1");
+    expect(briefTaskId("")).toBe("T-task");
   });
 });

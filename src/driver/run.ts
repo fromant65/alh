@@ -125,6 +125,20 @@ interface PlanTask {
   paths?: string[];
 }
 
+const BRIEF_TASK_ID = /^T-[A-Za-z0-9._-]+$/;
+const BRIEF_TASK_ID_FALLBACK = "T-task";
+
+/**
+ * Map a plan task id into the brief task-id namespace. Already valid `T-` ids
+ * are kept; any other id gets a `T-` prefix with disallowed characters replaced
+ * by `-`. The degenerate `T-` result (empty id body) becomes `T-task`.
+ */
+export function briefTaskId(planId: string): string {
+  if (BRIEF_TASK_ID.test(planId)) return planId;
+  const sanitized = planId.replace(/[^A-Za-z0-9._-]/g, "-");
+  return sanitized.length === 0 ? BRIEF_TASK_ID_FALLBACK : `T-${sanitized}`;
+}
+
 function parseFirstPlanTask(decision: unknown): PlanTask {
   if (!isRecord(decision)) {
     throw new DriverError("task", "plan decision must be an object");
@@ -325,7 +339,10 @@ export async function runDirect(input: DirectRunInput): Promise<DirectRunResult>
     });
 
     stage = "task";
-    const task = parseFirstPlanTask(planResult.decision);
+    const planTask = parseFirstPlanTask(planResult.decision);
+    // The plan artifact keeps the raw Orchestrator id; the driver uses the
+    // brief-safe id for brief, ledger, worktree temp dirs, gate and landing.
+    const task: PlanTask = { ...planTask, id: briefTaskId(planTask.id) };
 
     stage = "worktree";
     const worktree = path.join(worktreeRoot, pid, "tasks", input.runId);

@@ -289,3 +289,68 @@ Raw provider diagnostic: HTTP `200`, `finish_reason: "stop"`,
 non-empty and valid on the first attempt with the new 16384 default, so no
 32768 retry was needed. The empty-content failure is resolved for the deep
 decide prompt.
+
+## Addendum — task 0025: plan task ids aligned with the brief contract
+
+The earlier real run `real-e2e-3` failed at brief render: the Go plan produced
+task ids `t1`/`t2`, the driver passed `t1` as the brief `task_id`, and
+`renderBrief` rejected it with
+`/task_id: must match pattern "^T-[A-Za-z0-9._-]+$"`.
+
+Fix:
+
+- `briefTaskId` in `src/driver/run.ts` deterministically maps plan ids into the
+  brief namespace: valid `T-` ids (`^T-[A-Za-z0-9._-]+$`) are kept; otherwise
+  the id gets a `T-` prefix with disallowed characters replaced by `-`; the
+  degenerate `T-` case (empty id body) becomes `T-task`. `runDirect` uses the
+  mapped id for the brief, ledger events, task temp dir, gate and landing; the
+  raw plan artifact is unchanged.
+- `core/schemas/decisions.v1.json` now sets
+  `"pattern": "^T-[A-Za-z0-9._-]+$"` on `plan_decision.tasks[].id`, so the
+  Orchestrator sees the namespace in its composed system prompt and `decide`
+  repairs nonconforming plans.
+- Driver tests cover `t1` → `T-t1`, `T-2` staying `T-2`, sanitization and the
+  `T-task` fallback, and verify raw plan retention plus mapped brief/ledger/
+  landing.
+
+### Real retry via fish
+
+Fresh temp repo `/tmp/opencode/probe-0025-7xBhIb/repo` (initial commit
+`940de41e2ed00dc5dd37058139322e2f62a0d9bd`, `main`), new run id `real-e2e-5`.
+The Go API key was inherited from fish universal variables and never printed.
+
+Command:
+
+```sh
+fish -c 'cd ~/dev/local_harness; set -x PATH $HOME/.bun/bin $PATH; bun src/cli.ts run --cwd /tmp/opencode/probe-0025-7xBhIb/repo --run real-e2e-5 --goal "Create hello.txt containing the word hello" --gate-command "test -f hello.txt && grep -qx hello hello.txt"'
+```
+
+Observed stdout (stderr empty), exit code `0`:
+
+```json
+{
+  "runId": "real-e2e-5",
+  "outcome": "done",
+  "finalState": "DONE",
+  "landedCommit": "738779740bdb9e94796837634a724d0861c31e09",
+  "integrationRef": "refs/heads/harness/integration",
+  "gateTree": "de99cd754330240776dd9881df0e5fb10ffe6430"
+}
+```
+
+Result details:
+
+- The real Go plan already returned schema-conforming ids
+  `T-create-hello` (builder) and `T-verify-hello` (verifier, dep
+  `T-create-hello`).
+- Brief `task_id` `T-create-hello`, acceptance ids `T-create-hello-AC1`/
+  `T-create-hello-AC2`; the ledger records `T-create-hello` on dispatch,
+  handoff, gate, integration and DONE transitions.
+- Gate `gate.dev` sealed `pass` with tree
+  `de99cd754330240776dd9881df0e5fb10ffe6430`.
+- Ledger ended in `DONE` with `run_finished {outcome: "done"}`.
+- Landed commit `738779740bdb9e94796837634a724d0861c31e09` on
+  `refs/heads/harness/integration`, subject `land real-e2e-5 T-create-hello`;
+  the integration tree contains `hello.txt` whose content is `hello`.
+- Main worktree unchanged: HEAD `940de41e2ed00dc5dd37058139322e2f62a0d9bd` on
+  `main`, `git status --porcelain` empty.

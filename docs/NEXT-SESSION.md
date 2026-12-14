@@ -154,12 +154,16 @@ Tres artefactos separados:
 - T2 corregido a local (`strata/qwen4-1m`); promoción a cloud solo con calibración.
 - Milestone 1.5 corregido: al final de Fase 1, antes de Fase 2.
 
-**Pendiente antes de codear:**
+**Estado (2026-12-14): P0 completo. Fase 0 iniciada.**
 
-1. Resolver **P0** de `docs/OPEN-DECISIONS.md` (proceso/API, storage, adapter boundary, gate/seal, landing, campos faltantes, defaults cloud, P4, pilot, cache de compact, TUI scope, ledger view, `DesignDecision`, `profile_degraded`).
-2. Escribir `docs/tui-spec.md` (solo configuración/management).
-3. Setup: git init en `local_harness`; config OpenCode V2 (agents, permissions, system/subagent); plugin/client 2.3.x; Docker evaluator; `OPENCODE_DISABLE_PROJECT_CONFIG=1`; managed config; provider IDs.
-4. Empezar Fase 0: driver/ledger + gate + schemas/charters + roles/models/policies.
+1. ✅ P0 resuelto: D-01 a D-15 (`docs/OPEN-DECISIONS.md`). D-09/D-10 quedan en P1 por timing.
+2. ✅ Lenguaje: **TypeScript + Bun 1.4.5** (TypeScript 7.0.2); binario único probado (105 MB).
+3. ✅ `git init` + commit inicial `79e2b90` (55 archivos).
+4. ✅ **Slice 0.1**: store en `<git-common-dir>/harness/`, ledger JSONL append-only por run, replay determinístico, CLI `harness runs|status|log`; 11 tests, typecheck limpio.
+5. Pendiente: `docs/tui-spec.md`; config OpenCode V2; Docker evaluator.
+6. Próximo slice: **gate** (`git write-tree` + seal + cache key) y artifact store.
+
+Fase 0 restante: driver/FSM sobre el ledger, gate, artifact store. Schemas, charters, roles/models/policies ya existen.
 
 ---
 
@@ -167,7 +171,7 @@ Tres artefactos separados:
 
 - **Strata**: 127.0.0.1:8080 directo; 8090 proxy autoload. Perfil actual 256k parallel 1; 1M/P4 vía launchers `modelo-qwen4-*` y proxy. **KV streaming int8 en RAM pinned**: 1M = 10.31 GiB; P4 256k = 4 × 2.58 GiB (misma pileta). **Expert arena = 16.25 GiB de RAM** (no entra: ~10.7 disponibles → mmap). **VRAM**: expert cache auto (~14.96 GiB), slot sessions 0.77/slot, MTP 0.93, reserve 512 MiB; 670 MiB libres con todo cargado. 30.5 GB RAM; la restricción real es RAM, no VRAM.
 - **OpenCode**: CLI 2.3.0, `@opencode/plugin` 2.0.4; config global V1 con 14 agentes; `opencode models` lista `opencode-go/*` y `strata/*`; Docker 29.10.1, bwrap; no Podman.
-- **Proyecto**: `~/dev/local_harness` **no es git repo** todavía.
+- **Proyecto**: `~/dev/local_harness` es git repo desde 2026-12-14; store en `.git/harness/`; Bun 1.4.5 y TypeScript 7.0.2 (devDeps locales).
 - **Cuentas**: OpenCode Go auth stored; Gemini API key stored.
 
 ---

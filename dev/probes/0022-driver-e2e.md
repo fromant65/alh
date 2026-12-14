@@ -228,3 +228,64 @@ The 400 `MissingSessionID` no longer occurs: the endpoint returned parseable JSO
 content that validates against the compiled triage schema, with usage input 78,
 output 234, reasoning 169 and cached read 0. The live Go Orchestrator path is now
 unblocked with `OPENCODE_API_KEY` exported.
+
+## Addendum — task 0024: decision schemas in the Orchestrator prompt and output ceiling
+
+A real `harness run` (run `real-e2e-2`) then failed at triage with
+`provider returned empty content`. The raw response had
+`finish_reason: "length"`, `content: ""`, and a long `reasoning_content` in
+which the model tried to infer the decision fields. The `response_format`
+`json_schema` was not enough for this provider/model; the task 0023 probe had
+worked because its user message described the fields, while the real system
+prompt was only `harness/orchestrator-seed/v1\n<charter>` with no decision
+shapes. The 4096 default `max_tokens` was consumed by reasoning.
+
+Fix:
+
+- `buildOrchestratorCharter(coreDir)` in `src/driver/wiring.ts` reads
+  `charters/orchestrator.md` and `schemas/decisions.v1.json` and appends a
+  stable `## Decision contracts (JSON Schema)` section containing the six
+  `$defs` entries as formatted JSON (`triage_decision`, `plan_decision`,
+  `repair_decision`, `profile_decision`, `clarify_decision`,
+  `integrate_decision`). No timestamps are included, so the seed prefix stays
+  byte-identical across runs. `src/cli.ts` now calls this function instead of
+  reading the bare charter.
+- `GoChatClient` default `maxTokens` is now `16384` (option override kept). The
+  value is a ceiling; actual spend is reported by the provider usage.
+
+### Real re-probe via fish
+
+The Go API key was inherited from fish universal variables and never printed.
+Probe script (`/tmp/opencode/probe-0024-go-decide.ts`) reproduced the driver's
+prompt exactly: it built the system prompt with `buildOrchestratorCharter(coreDir)`,
+persisted the spec with `persistSpec`, built the seed with `buildSeed`, appended
+the two seed messages and the triage event (`{goal, spec_ref}`) to a
+`ConversationLog` (3 messages: `system,user,user`; system prompt 9367 chars),
+and called `GoChatClient({model: "deepseek-v4.1-flash", sessionId: "probe-0024"})`
+with the compiled triage schema and the default output ceiling.
+
+Command:
+
+```sh
+fish -c 'cd ~/dev/local_harness; set -x PATH $HOME/.bun/bin $PATH; bun /tmp/opencode/probe-0024-go-decide.ts'
+```
+
+Observed stdout (stderr empty), exit code `0`:
+
+```text
+--- attempt 1 (default maxTokens 16384) ---
+STATUS=ok
+CONTENT_LENGTH=371
+CONTENT={"mode":"solo","task_class":"feature","risk":"low","required_roles":["builder","verifier"],"profile":"current","ambiguity_target":"low","reasons":["Goal is a single unambiguous file creation: hello.txt containing hello.","No constraints are specified and the change is low risk.","Verification should confirm exact file content before integration."],"constraint_epoch":0}
+FINISH_REASON=stop
+USAGE={"input":2397,"output":309,"reasoning":223,"cachedRead":0}
+JSON_PARSE=ok
+SCHEMA_VALID=true
+```
+
+Raw provider diagnostic: HTTP `200`, `finish_reason: "stop"`,
+`content` 371 chars, `reasoning_content` 1071 chars, request `max_tokens`
+16384, usage input 2397, output 309, reasoning 223, cached read 0. Content was
+non-empty and valid on the first attempt with the new 16384 default, so no
+32768 retry was needed. The empty-content failure is resolved for the deep
+decide prompt.

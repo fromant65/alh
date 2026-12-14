@@ -16,6 +16,7 @@ import {
   type RunRoleFn,
 } from "../src/driver/run";
 import {
+  buildOrchestratorCharter,
   createDecideFn,
   createRunRoleFn,
   goApiModelId,
@@ -140,6 +141,48 @@ describe("goApiModelId", () => {
     );
     expect(goApiModelId("strata/strata-qwen4-1m")).toBe("strata/strata-qwen4-1m");
     expect(goApiModelId("other-provider/some-model")).toBe("other-provider/some-model");
+  });
+});
+
+describe("buildOrchestratorCharter", () => {
+  test("appends the six decision schemas deterministically", () => {
+    const first = buildOrchestratorCharter(coreDir);
+    const second = buildOrchestratorCharter(coreDir);
+    expect(first).toBe(second);
+
+    const charter = readFileSync(
+      path.join(coreDir, "charters", "orchestrator.md"),
+      "utf8",
+    );
+    const decisions = JSON.parse(
+      readFileSync(path.join(coreDir, "schemas", "decisions.v1.json"), "utf8"),
+    ) as { $defs: Record<string, unknown> };
+    const names = Object.keys(decisions.$defs);
+    expect(names).toEqual([
+      "triage_decision",
+      "plan_decision",
+      "repair_decision",
+      "profile_decision",
+      "clarify_decision",
+      "integrate_decision",
+    ]);
+
+    expect(first.startsWith(charter)).toBe(true);
+    expect(first).toContain("## Decision contracts (JSON Schema)");
+    expect(first).toContain(
+      "Return exactly one JSON object matching the schema for the requested kind.\n" +
+        "Do not wrap it in prose or markdown fences.",
+    );
+    expect(first).toContain("```json\n" + JSON.stringify(decisions.$defs, null, 2));
+    for (const name of names) {
+      expect(first).toContain(name);
+    }
+  });
+
+  test("the CLI uses the composed charter for the Orchestrator run", () => {
+    const source = readFileSync(path.join(root, "src", "cli.ts"), "utf8");
+    expect(source).toContain("buildOrchestratorCharter(HARNESS_CORE_DIR)");
+    expect(source).not.toContain('"charters", "orchestrator.md"');
   });
 });
 

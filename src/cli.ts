@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
 import {
+  buildOrchestratorCharter,
   createDecideFn,
   createRunRoleFn,
   DEFAULT_ORCHESTRATOR_MODEL,
@@ -119,10 +120,7 @@ async function runCommand(args: readonly string[], cwd: string): Promise<number>
   const gateCommand = readFlag(args, "--gate-command") ?? "bun test";
   const constraints = readFlags(args, "--constraint");
 
-  const charter = readFileSync(
-    path.join(HARNESS_CORE_DIR, "charters", "orchestrator.md"),
-    "utf8",
-  );
+  const charter = buildOrchestratorCharter(HARNESS_CORE_DIR);
   const worktreeRoot = resolveWorktreeRoot();
   const store = storeRoot(cwd);
 

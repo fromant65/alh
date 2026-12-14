@@ -165,7 +165,7 @@ describe("GoChatClient request", () => {
         json_schema: { name: "triage", schema },
       },
       temperature: 0,
-      max_tokens: 4096,
+      max_tokens: 16384,
     });
   });
 

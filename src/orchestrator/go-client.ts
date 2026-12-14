@@ -20,7 +20,7 @@ export interface GoChatClientOptions {
 
 const DEFAULT_BASE_URL = "https://opencode.ai/inference/go";
 const DEFAULT_TIMEOUT_MS = 120_000;
-const DEFAULT_MAX_TOKENS = 4096;
+const DEFAULT_MAX_TOKENS = 16384;
 const DEFAULT_TEMPERATURE = 0;
 const MAX_ERROR_BODY_CHARS = 1000;
 const USER_AGENT = "local-harness/0.1";

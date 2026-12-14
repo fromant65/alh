@@ -41,6 +41,47 @@ export function goApiModelId(registryModel: string): string {
     : registryModel;
 }
 
+/**
+ * Orchestrator system prompt: the role charter plus the decision contract
+ * schemas. The result is byte-identical for the same core dir so the seed
+ * prefix stays stable across runs.
+ */
+export function buildOrchestratorCharter(coreDir: string): string {
+  const charterFile = path.join(coreDir, "charters", "orchestrator.md");
+  const decisionsFile = path.join(coreDir, "schemas", "decisions.v1.json");
+
+  let charter: string;
+  try {
+    charter = readFileSync(charterFile, "utf8");
+  } catch (error) {
+    throw new Error(`cannot read charter ${charterFile}: ${messageOf(error)}`);
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(decisionsFile, "utf8"));
+  } catch (error) {
+    throw new Error(
+      `cannot read decisions schema ${decisionsFile}: ${messageOf(error)}`,
+    );
+  }
+  if (!isRecord(parsed) || !isRecord(parsed["$defs"])) {
+    throw new Error(`decisions schema at ${decisionsFile} has no $defs object`);
+  }
+
+  const defsJson = JSON.stringify(parsed["$defs"], null, 2);
+  const separator = charter.endsWith("\n") ? "\n" : "\n\n";
+  return (
+    `${charter}${separator}` +
+    "## Decision contracts (JSON Schema)\n\n" +
+    "Return exactly one JSON object matching the schema for the requested kind.\n" +
+    "Do not wrap it in prose or markdown fences.\n\n" +
+    "```json\n" +
+    `${defsJson}\n` +
+    "```\n"
+  );
+}
+
 /** `max_steps` for a worker role, read from `core/roles.yaml`. */
 export function workerSteps(role: HarnessRole, coreDir: string): number {
   const file = path.join(coreDir, "roles.yaml");

@@ -50,3 +50,13 @@ state (replay enforces it). Gate logs are kept under
 - Test-first with observed RED.
 - Gate evidence sealed in the ledger, never self-certified by the worker.
 - Orchestrator owns git; workers never commit.
+
+## Known limitations (accepted for now)
+
+- `runGate` timeouts kill only the direct child process, not its descendants.
+  A test runner could spawn orphans. Revisit when the driver owns process
+  supervision; the seal marks the run `invalid`, so no false proof is kept.
+- The seal JSON is written with a plain write, not temp+rename+fsync. A crash
+  mid-write leaves an unreadable artifact, which the Verifier rejects.
+- Tree objects are pinned only after task 0002 (`refs/harness/gates/<tree>`).
+

@@ -98,6 +98,25 @@ Convención: `[P0]` bloquea el primer código; `[P1]` se decide durante el prime
 - **Sin módulos del core en otro lenguaje.** Un adapter futuro en otro lenguaje es un **proceso** que habla el mismo contrato, no un módulo enlazado.
 - **Fundamento:** el harness es plano de control (I/O + validación); el tiempo lo domina la inferencia. TS+Bun es el ecosistema nativo de OpenCode y el de mejor soporte para JSON Schema. Rust/Go no aportan rendimiento relevante acá.
 
+### D-16 — Artifact store — ✅ RESUELTO
+- Content-addressed `<store>/artifacts/sha256/<2>/<hex>` + sidecar `<hex>.json`; ref `artifact://sha256/<hex>`; escritura temp+fsync+rename; dedupe; GC diferido.
+
+### D-17 — Event schema del ledger — ✅ RESUELTO
+- Unión tipada; `state_entered` suma `{event, guard, actor, task_id?}`; eventos nuevos por slice (`decision`, `human_requested`, `human_resolved`); payloads grandes por ref; agregar es non-breaking, cambiar exige `v:2` o tipo nuevo.
+
+### D-18 — Tabla FSM — ✅ RESUELTO
+- Tabla TS `as const satisfies Row[]` con ids del spec + registries de guards/actions puros; `step` exige exactamente una transición; acciones como descriptores; tests de completitud, unicidad, tabla, guards, determinismo y replay.
+
+### D-19 — Conversación del Orchestrator — ✅ RESUELTO
+- `<run>/conversation.jsonl` append-only; seed puro y canónico; user antes de la llamada, assistant después de validar; decisiones como artifacts + `decision` en el ledger; recovery reconstruye seed + decisiones y falla cerrado si falta; compactación por generación con tombstone (1.5).
+
+### D-20 — Adapter OpenCode — ✅ RESUELTO
+- CLI-first (`opencode run --format json`) detrás de `runRole()`; handoff en `temp_dir/handoff.json`; un agente OpenCode por rol con `steps`/modelo/variant/permisos; nunca `--auto`; attach-or-start del service; fail closed si no se confirma el modelo efectivo.
+
+### D-21 — Brief producer — ✅ RESUELTO
+- Driver renderiza el brief; `spec_ref` lo persiste el driver al inicio; acceptance/constraints verbatim con check de substring; `known_base_failures` desde baseline gate cacheado por `(base_commit, command_id, env_hash)`; orden de render fijo con golden test.
+- **Detalle completo:** `docs/driver-design.md`.
+
 ---
 
 ## P1 — decidir durante el primer slice

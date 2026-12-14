@@ -1,0 +1,123 @@
+# Driver design — six decisions
+
+Status: decided 2026-12-14 (D-16..D-21). This document is the implementation
+contract for the driver; the specs remain authoritative where they disagree.
+
+## 1. Artifact store (D-16)
+
+- Content-addressed: `<git-common-dir>/harness/artifacts/sha256/<first2>/<hex>`
+  plus a sidecar `<hex>.json`.
+- Sidecar: `{version, sha256, bytes, kind, media_type, created_at, producer,
+  run_id?, task_id?}`.
+- Ref: `artifact://sha256/<hex>`; `artifact_ref.sha256` is the same value.
+- Write: temp file + fsync + rename in the same directory; if the blob exists,
+  reuse it (dedupe). Fsync the directory after rename.
+- API: `putFile(path, meta)`, `putBytes(bytes, meta)`, `get(ref)`, `stat(ref)`.
+- GC is deferred: a future `harness gc` marks from ledger refs and gate refs,
+  then prunes unreferenced blobs. Fase 0 never deletes.
+
+## 2. Ledger events (D-17)
+
+- Keep the typed discriminated union. Do not adopt a generic `payload: unknown`.
+- Extend `state_entered` with `{ event, guard, actor, task_id? }` so the log
+  records *why* the FSM moved. `state` = `state_after`, `from` = `state_before`.
+- Add events per slice. The driver slice adds `decision`, `human_requested`,
+  `human_resolved`; later states add theirs.
+- Large payloads travel by reference: `handoff_ref`, `seal_ref`, `decision_ref`.
+  Small fields stay inline.
+- Evolution rule: adding a type or an optional field is non-breaking; changing
+  or removing a field is breaking and needs `v:2` or a new type. Old logs must
+  keep replaying.
+
+## 3. FSM table (D-18)
+
+- `src/fsm/table.ts`: `Row = {id, from, event, guard, action, to}`, typed
+  `as const satisfies readonly Row[]`. `id` matches the spec (`G-01`, `D-09`,
+  `X-16`).
+- `src/fsm/guards.ts`: pure `Record<GuardId, (ctx) => boolean>`.
+- `src/fsm/actions.ts`: action descriptors (`seal_gate`, `dispatch`,
+  `escalate`, ...); the driver executes them, `step` does no I/O.
+- `step(state, event, ctx)`: filter by `from/event`, evaluate guards in table
+  order, require exactly one match. Zero → `no_transition`; two →
+  `ambiguous_transition`.
+- `origin` returns for `PAUSED`; `terminal` targets for DONE/FAILED/ABORTED.
+- Tests: enum completeness, `(from,event,guard)` uniqueness, table-driven
+  transitions, guard units, determinism, replay.
+
+## 4. Orchestrator conversation (D-19)
+
+- `<run>/conversation.jsonl`, append-only:
+  `{seq, role, content, kind: seed|event|decision, ref?, ts}`.
+- Seed: pure `buildSeed(ledger, charter, repo)`; canonical JSON (sorted keys, no
+  timestamps, no dynamic counters); versioned format. Same inputs → same bytes,
+  so the provider prefix cache hits.
+- Order: append the user event before the API call; append the assistant
+  decision after it validates. A crash between them leaves a pending user
+  message; resume retries with the idempotency key.
+- The ledger records `decision {kind, decision_ref, conversation_seq}`; the
+  decision artifact is the validated JSON.
+- Recovery: rebuild the seed from the ledger and re-append stored decisions. If
+  a decision artifact is missing, fail closed to `PAUSED`/`ESCALATE`.
+- Compaction (milestone 1.5): `compaction_applied {generation, range,
+  summary_ref}` tombstone; open `conversation.<gen+1>.jsonl` with the summary +
+  tail; never rewrite the old prefix.
+
+## 5. Adapter (D-20)
+
+- CLI-first: `opencode run --format json` behind `runRole(brief)`.
+- Handoff at `temp_dir/handoff.json` (`handoff_path` in the brief). The adapter
+  reads it, validates the schema, and copies it to the artifact store. A missing
+  or invalid handoff is `handoff_invalid` → one `SCHEMA_REPAIR`.
+- One generated OpenCode agent per role (`harness-builder`, `harness-verifier`,
+  `harness-researcher`, `harness-architect`) with `steps = max_steps`, model,
+  variant and permissions. Never `--auto`.
+- Server: attach to the background service; if absent, `opencode service start`;
+  if that fails, fail closed. `--standalone` per run is deferred.
+- Verify the effective model against `model_resolution`; if it cannot be
+  confirmed, reject the handoff.
+
+## 6. Brief producer (D-21)
+
+- The Orchestrator decides what; the driver renders the brief:
+  `renderBrief(plan, policy, artifacts, repo)` is pure and golden-tested.
+- `spec_ref`: the driver persists the user request or benchmark manifest as an
+  artifact at run start and passes the URI in the seed. The Orchestrator
+  references it; it does not invent it.
+- Verbatim enforcement: every `acceptance_criteria[].text` and `constraint` must
+  appear verbatim in the spec artifact. A miss is an invalid brief →
+  `SCHEMA_REPAIR`/`REPLAN`, never dispatch.
+- Render order: `goal`, `acceptance`, `constraints`, `allowed_paths`, `spec_ref`
+  and artifacts, single next action last.
+- `known_base_failures`: the harness runs the prescribed commands on the base
+  commit once per `(base_commit, command_id, env_hash)` and caches the result.
+  If the baseline cannot run, the brief records `unknown` and those failures
+  cannot become blockers.
+
+## Module layout
+
+```
+src/artifacts/store.ts
+src/fsm/{states,events,table,guards,actions,step}.ts
+src/orchestrator/{seed,conversation,decide}.ts
+src/adapter/opencode.ts
+src/brief/{render,verbatim,baseline}.ts
+src/driver/{run,dispatch,gate}.ts
+```
+
+## First slices
+
+1. **0.3 Artifact store**: put/get/stat, dedupe, atomic write, sidecar; tests.
+2. **0.4 FSM table**: states/events/table/guards/actions/step; table tests.
+3. **0.5 Orchestrator conversation**: seed + conversation + fake decide; tests.
+4. **0.6 Adapter + brief renderer**: CLI run, handoff file, agent config;
+   integration against OpenCode.
+5. **0.7 Baseline gate**: run on base, cache by the gate key.
+
+## Open questions for implementation
+
+- Exact `opencode run --format json` fields (session id, effective model, usage);
+  verify in 0.6 and fail closed if absent.
+- Agent config generation: global vs project config; how the harness owns it.
+- Baseline gate cost and when to reuse a cached baseline across runs.
+- Verbatim check normalization: whitespace and line wrapping; substring is the
+  baseline, normalization rules must be explicit.

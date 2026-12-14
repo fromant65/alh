@@ -168,8 +168,9 @@ Tres artefactos separados:
 5d. ✅ **Driver 0.3–0.4b2**: artifact store content-addressed; motor FSM con tabla de **88 filas** del path Direct; **230 tests**. 0.4c (Reproduce/Feature) diferido.
 5e. ✅ **Driver 0.5 y 0.7**: seed/conversation/decide con Ajv y repair; spec artifact, verbatim check, renderBrief y baseline gate cacheado; **285 tests**.
 5f. ✅ **Driver 0.6 adapter**: agentes por rol, `--standalone` con `OPENCODE_CONFIG_CONTENT`, handoff validado, modelo efectivo y tokens desde `session_v2`; IDs reales `strata/strata-qwen4-1m` y `strata/strata-qwen4-256k-p4`; **319 tests**.
-6. Pendiente: cliente Go real de `decide`, landing controller (D-05), 0.8 driver loop, 0.4c (Reproduce/Feature); `docs/tui-spec.md`, config OpenCode V2, Docker evaluator.
-7. Próximo: **slice 0.5c** — cliente HTTP Go (request/response, `response_format`, usage, errores) con fetch inyectable.
+5g. ✅ **Driver 0.5c/0.6c/0.8**: cliente Go real con schemas self-contained; lock + land + publish; `runDirect`, wiring y `harness run`; **376 tests**. **Primer e2e real del driver**: modelo local, gate y landing reales, `DONE` (ver `dev/probes/0022-driver-e2e.md`).
+6. Pendiente: verificación del Go decide real (requiere `OPENCODE_API_KEY`), 0.4c (Reproduce/Feature), `docs/tui-spec.md`, config OpenCode V2, Docker evaluator, benchmark.
+7. Próximo: exportar `OPENCODE_API_KEY` y correr `harness run` real; o 0.4c si preferís completar el FSM.
 
 Fase 0 restante: driver/FSM sobre el ledger y artifact store. Schemas, charters, roles/models/policies, ledger y gate ya existen.
 

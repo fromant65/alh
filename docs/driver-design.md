@@ -113,23 +113,26 @@ src/driver/{run,dispatch,gate}.ts
 
 ## First slices
 
-Status (2026-12-14): 0.3, 0.4a/b1/b2, 0.5a/b, 0.6a/b and 0.7a/b are
-integrated. 0.4c (Reproduce + Feature branches) is deferred until the driver
-uses those paths.
+Status (2026-12-14): 0.3, 0.4a/b1/b2, 0.5a/b/c, 0.6a/b/c, 0.7a/b and 0.8a/b are
+integrated. First real driver e2e probe passed with the local model worker
+(`dev/probes/0022-driver-e2e.md`). Still open: live Go decide verification
+(needs `OPENCODE_API_KEY`), 0.4c (Reproduce + Feature branches), TUI spec,
+OpenCode V2 setup, Docker evaluator, benchmark.
 
 1. ✅ **0.3 Artifact store**: put/get/stat, dedupe, atomic write, sidecar; tests.
 2. ✅ **0.4 FSM table**: states/events/table/guards/actions/step; 88 Direct rows;
    table tests. Split into 0.4a (engine + happy path), 0.4b1 (control rows),
    0.4b2 (execution/exception rows).
 3. ✅ **0.5 Orchestrator**: deterministic seed, conversation log, decide with
-   Ajv validation, one repair, decision event.
-4. ✅ **0.6 Adapter**: per-role agents, `--standalone` run, handoff file
-   validation, effective model + usage from `session_v2`.
+   Ajv validation, one repair, decision event; real Go client with bundled
+   schemas and usage.
+4. ✅ **0.6 Adapter + landing**: per-role agents, `--standalone` run, handoff
+   validation, session model/usage verification; project lock, integration
+   land, publish.
 5. ✅ **0.7 Brief**: spec artifact, verbatim check, ordered renderer with
    validation, cached baseline gate.
-6. ⏳ **0.8 Driver loop**: wire FSM + ledger + gate + artifacts + adapter +
-   conversation; first end-to-end Direct task. Also pending: the real Go decide
-   client and the landing controller (D-05) before the loop can land.
+6. ✅ **0.8 Driver**: `runDirect`, real wiring, `harness run`; e2e probe DONE
+   with local model, real gate and landing. 0.4c pending (Reproduce/Feature).
 
 ## Open questions for implementation
 

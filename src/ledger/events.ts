@@ -1,34 +1,13 @@
+import type { FsmState } from "../fsm/types";
+
 export const LEDGER_VERSION = 1 as const;
 
 export type RunMode = "direct" | "feature" | "bugfix";
 export type Role = "builder" | "verifier" | "researcher" | "architect";
 
-export type FsmState =
-  | "TRIAGE"
-  | "PROFILE"
-  | "PROFILE_SWITCH"
-  | "CLARIFY"
-  | "AWAIT_USER"
-  | "PLAN"
-  | "DESIGN"
-  | "DISPATCH"
-  | "REPRODUCE"
-  | "BUILD"
-  | "GATE"
-  | "VERIFY"
-  | "REPAIR"
-  | "INTEGRATE"
-  | "REPLAN"
-  | "BLOCKED"
-  | "SCHEMA_REPAIR"
-  | "INFRA_RETRY"
-  | "ESCALATE"
-  | "AWAIT_HUMAN"
-  | "PAUSED"
-  | "DONE"
-  | "FAILED"
-  | "ABORTED"
-  | "ABORTED_SAFETY";
+// The FSM owns the state vocabulary; the ledger depends on it, never the reverse.
+export { FSM_STATES } from "../fsm/types";
+export type { FsmState };
 
 export type HandoffStatus = "done" | "blocked" | "failed";
 export type GateResult = "pass" | "fail";
@@ -36,33 +15,6 @@ export type RunOutcome = "done" | "failed" | "aborted";
 
 export const RUN_MODES: readonly RunMode[] = ["direct", "feature", "bugfix"];
 export const ROLES: readonly Role[] = ["builder", "verifier", "researcher", "architect"];
-export const FSM_STATES: readonly FsmState[] = [
-  "TRIAGE",
-  "PROFILE",
-  "PROFILE_SWITCH",
-  "CLARIFY",
-  "AWAIT_USER",
-  "PLAN",
-  "DESIGN",
-  "DISPATCH",
-  "REPRODUCE",
-  "BUILD",
-  "GATE",
-  "VERIFY",
-  "REPAIR",
-  "INTEGRATE",
-  "REPLAN",
-  "BLOCKED",
-  "SCHEMA_REPAIR",
-  "INFRA_RETRY",
-  "ESCALATE",
-  "AWAIT_HUMAN",
-  "PAUSED",
-  "DONE",
-  "FAILED",
-  "ABORTED",
-  "ABORTED_SAFETY",
-];
 export const HANDOFF_STATUSES: readonly HandoffStatus[] = ["done", "blocked", "failed"];
 export const GATE_RESULTS: readonly GateResult[] = ["pass", "fail"];
 export const RUN_OUTCOMES: readonly RunOutcome[] = ["done", "failed", "aborted"];

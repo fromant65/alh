@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { runGate } from "../src/gate/run";
@@ -52,6 +60,41 @@ function commitAll(dir: string): void {
 
 function sha256(text: string | Uint8Array): string {
   return createHash("sha256").update(text).digest("hex");
+}
+
+/** A `git` that rejects `update-ref` and delegates every other subcommand to
+ *  the real binary. Prepending it to PATH pins fail deterministically without
+ *  touching the temp repo, unlike chmod/bare-repo tricks that leave it broken. */
+function fakeGitRejectingUpdateRef(): string {
+  const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const binDir = tempDir();
+  const shim = path.join(binDir, "git");
+  writeFileSync(
+    shim,
+    [
+      "#!/bin/sh",
+      'if [ "$1" = "update-ref" ]; then',
+      '  echo "fake git: update-ref rejected" >&2',
+      "  exit 128",
+      "fi",
+      `exec ${JSON.stringify(realGit)} "$@"`,
+      "",
+    ].join("\n"),
+  );
+  chmodSync(shim, 0o755);
+  return binDir;
+}
+
+/** Run fn with dir prepended to PATH, restoring PATH even when fn throws. */
+function withPathPrefix<T>(dir: string, fn: () => T): T {
+  const previous = process.env.PATH;
+  process.env.PATH = `${dir}${path.delimiter}${previous ?? ""}`;
+  try {
+    return fn();
+  } finally {
+    if (previous === undefined) delete process.env.PATH;
+    else process.env.PATH = previous;
+  }
 }
 
 afterEach(() => {
@@ -153,6 +196,31 @@ describe("testFilesHash", () => {
 
     writeFile(repo, "tests/extra.spec.ts", "extra\n");
     expect(testFilesHash(repo, gitTreeHash(repo))).not.toBe(changed);
+  });
+});
+
+describe("runGit maxBuffer", () => {
+  test("lists a tree whose ls-tree output exceeds 1 MiB", () => {
+    const repo = tempRepo();
+    // One shared deep directory of ~600 chars: each ls-tree record is ~667
+    // bytes, so 2,000 files exceed Node's 1 MiB default maxBuffer.
+    const segment = "d".repeat(150);
+    const deep = [segment, segment, segment, segment].join("/");
+    for (let index = 0; index < 2_000; index++) {
+      writeFile(repo, `${deep}/f${String(index).padStart(4, "0")}.txt`, "x\n");
+    }
+    const tree = gitTreeHash(repo);
+
+    const listing = execFileSync("git", ["ls-tree", "-r", "-z", tree], {
+      cwd: repo,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    expect(Buffer.byteLength(listing, "utf8")).toBeGreaterThan(1024 * 1024);
+
+    expect(() => testFilesHash(repo, tree)).not.toThrow();
+    expect(testFilesHash(repo, tree)).toBe(sha256(""));
   });
 });
 
@@ -267,6 +335,31 @@ describe("runGate", () => {
     expect(result.seal?.test_files_hash).toBe(tests);
     expect(readFileSync(logPath, "utf8")).toContain("gate-ok");
     expect(JSON.parse(readFileSync(sealPath, "utf8")) as unknown).toEqual(result.seal);
+
+    const ref = `refs/harness/gates/${tree}`;
+    expect(git(repo, "show-ref", "--verify", ref)).toBe(`${tree} ${ref}`);
+  });
+
+  test("pins the before tree idempotently across repeated gates", () => {
+    const repo = tempRepo();
+    writeFile(repo, "src/app.ts", "app\n");
+    const tree = gitTreeHash(repo);
+    const outDir = tempDir();
+    const ref = `refs/harness/gates/${tree}`;
+
+    for (const name of ["first", "second"]) {
+      const result = runGate({
+        worktree: repo,
+        command: ["sh", "-c", "true"],
+        commandId: "test.unit",
+        logPath: path.join(outDir, "logs", `${name}.log`),
+        sealPath: path.join(outDir, "seals", `${name}.json`),
+      });
+      expect(result.outcome).toBe("pass");
+    }
+
+    expect(git(repo, "show-ref", "--verify", ref)).toBe(`${tree} ${ref}`);
+    expect(git(repo, "for-each-ref", "--format=%(refname)", "refs/harness/gates")).toBe(ref);
   });
 
   test("fails and seals when the command exits non-zero", () => {
@@ -358,6 +451,41 @@ describe("runGate", () => {
     expect(result.reason).toMatch(/spawn failed/i);
     expect(result.seal?.result).toBe("invalid");
     expect(readFileSync(logPath, "utf8")).toBe("");
+  });
+
+  test("is invalid with no seal when the before tree cannot be pinned", () => {
+    // Pin failure method: a fake `git` first on PATH fails only `update-ref`
+    // and delegates everything else to the real git. Chosen over chmod/bare-repo
+    // tricks because it is deterministic and never mutates the repo; PATH is
+    // restored in `finally`, and the retry below proves the repo stays usable.
+    const repo = tempRepo();
+    writeFile(repo, "src/app.ts", "app\n");
+    const tree = gitTreeHash(repo);
+    const outDir = tempDir();
+    const logPath = path.join(outDir, "logs", "pin.log");
+    const sealPath = path.join(outDir, "seals", "pin.json");
+    const ref = `refs/harness/gates/${tree}`;
+    const gate = () =>
+      runGate({
+        worktree: repo,
+        command: ["sh", "-c", "echo gate-ok"],
+        commandId: "test.unit",
+        logPath,
+        sealPath,
+      });
+
+    const result = withPathPrefix(fakeGitRejectingUpdateRef(), gate);
+
+    expect(result.outcome).toBe("invalid");
+    expect(result.reason).toMatch(/could not pin gate tree/i);
+    expect(result.reason).toMatch(/update-ref/);
+    expect(result.seal).toBeNull();
+    expect(existsSync(sealPath)).toBe(false);
+    expect(git(repo, "for-each-ref", "--format=%(refname)", "refs/harness/gates")).toBe("");
+
+    const retry = gate();
+    expect(retry.outcome).toBe("pass");
+    expect(git(repo, "show-ref", "--verify", ref)).toBe(`${tree} ${ref}`);
   });
 
   test("runs the command in cwd when provided", () => {

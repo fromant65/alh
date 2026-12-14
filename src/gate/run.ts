@@ -2,7 +2,7 @@ import { execFileSync, spawnSync, type SpawnSyncOptions } from "node:child_proce
 import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
 import * as path from "node:path";
 import { envHash, sealGate, sha256File, type GateSeal } from "./seal";
-import { gitTreeHash, testFilesHash } from "./tree";
+import { gitTreeHash, pinGateTree, testFilesHash } from "./tree";
 
 export type GateOutcome = "pass" | "fail" | "invalid";
 
@@ -83,9 +83,10 @@ function runCommand(
 }
 
 /**
- * Hash the tree, run the command, hash again, and seal every terminal outcome
- * with the before tree. A tree that moved during the run is never sealed as
- * proof: it is `invalid`.
+ * Pin the before tree, hash it, run the command, hash again, and seal every
+ * terminal outcome with the pinned before tree. A tree that moved during the
+ * run is never sealed as proof: it is `invalid`. A pin failure is also
+ * `invalid` with no seal, because the proof could not be preserved.
  */
 export function runGate(input: {
   worktree: string;
@@ -99,6 +100,16 @@ export function runGate(input: {
   if (input.command[0] === undefined) throw new Error("runGate: command must not be empty");
 
   const treeBefore = gitTreeHash(input.worktree);
+  try {
+    pinGateTree(input.worktree, treeBefore);
+  } catch (error) {
+    // Without a pinned tree the seal proves nothing; claim no pass/fail.
+    return {
+      outcome: "invalid",
+      seal: null,
+      reason: `could not pin gate tree: ${messageOf(error)}`,
+    };
+  }
   const testsBefore = testFilesHash(input.worktree, treeBefore);
   const envHashBefore = environmentHash(input.worktree);
 

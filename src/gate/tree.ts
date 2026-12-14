@@ -12,6 +12,9 @@ function stderrOf(error: unknown): string {
   return "";
 }
 
+/** Generous ceiling for git output: large trees blow past Node's 1 MiB default. */
+const GIT_MAX_BUFFER = 256 * 1024 * 1024;
+
 /** Run git and return raw stdout. Failures are wrapped with the command and stderr. */
 function runGit(worktree: string, args: readonly string[], env?: Record<string, string>): string {
   try {
@@ -19,6 +22,7 @@ function runGit(worktree: string, args: readonly string[], env?: Record<string, 
       cwd: worktree,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: GIT_MAX_BUFFER,
       env: env === undefined ? process.env : { ...process.env, ...env },
     });
   } catch (error) {
@@ -41,6 +45,13 @@ export function gitTreeHash(worktree: string): string {
   } finally {
     rmSync(indexDir, { recursive: true, force: true });
   }
+}
+
+/** Pin a tree under refs/harness/gates/<treeHash> so `git gc` cannot prune it
+ *  while a seal references it. The ref name is the tree id, so pinning the
+ *  same tree again is idempotent. */
+export function pinGateTree(worktree: string, treeHash: string): void {
+  runGit(worktree, ["update-ref", `refs/harness/gates/${treeHash}`, treeHash]);
 }
 
 /** sha256 over the sorted `path\0blob` pairs of test files in the given tree. */

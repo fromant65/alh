@@ -113,8 +113,9 @@ src/driver/{run,dispatch,gate}.ts
 
 ## First slices
 
-Status (2026-12-14): 0.3, 0.4a/b1/b2, 0.5a/b and 0.7a/b are integrated. 0.4c
-(Reproduce + Feature branches) is deferred until the driver uses those paths.
+Status (2026-12-14): 0.3, 0.4a/b1/b2, 0.5a/b, 0.6a/b and 0.7a/b are
+integrated. 0.4c (Reproduce + Feature branches) is deferred until the driver
+uses those paths.
 
 1. ✅ **0.3 Artifact store**: put/get/stat, dedupe, atomic write, sidecar; tests.
 2. ✅ **0.4 FSM table**: states/events/table/guards/actions/step; 88 Direct rows;
@@ -122,12 +123,13 @@ Status (2026-12-14): 0.3, 0.4a/b1/b2, 0.5a/b and 0.7a/b are integrated. 0.4c
    0.4b2 (execution/exception rows).
 3. ✅ **0.5 Orchestrator**: deterministic seed, conversation log, decide with
    Ajv validation, one repair, decision event.
-4. ⏳ **0.6 Adapter**: CLI run, handoff file, agent config; integration against
-   OpenCode.
+4. ✅ **0.6 Adapter**: per-role agents, `--standalone` run, handoff file
+   validation, effective model + usage from `session_v2`.
 5. ✅ **0.7 Brief**: spec artifact, verbatim check, ordered renderer with
    validation, cached baseline gate.
 6. ⏳ **0.8 Driver loop**: wire FSM + ledger + gate + artifacts + adapter +
-   conversation; first end-to-end Direct task.
+   conversation; first end-to-end Direct task. Also pending: the real Go decide
+   client and the landing controller (D-05) before the loop can land.
 
 ## Open questions for implementation
 

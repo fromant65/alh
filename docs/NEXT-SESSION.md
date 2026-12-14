@@ -167,8 +167,9 @@ Tres artefactos separados:
 5c. ✅ **Driver design D-16..D-21** (`docs/driver-design.md`): artifact store, event schema, tabla FSM, conversación del Orchestrator, adapter y brief producer.
 5d. ✅ **Driver 0.3–0.4b2**: artifact store content-addressed; motor FSM con tabla de **88 filas** del path Direct; **230 tests**. 0.4c (Reproduce/Feature) diferido.
 5e. ✅ **Driver 0.5 y 0.7**: seed/conversation/decide con Ajv y repair; spec artifact, verbatim check, renderBrief y baseline gate cacheado; **285 tests**.
-6. Pendiente: 0.6 adapter (0.6a config/command/handoff, 0.6b ejecución real), 0.8 driver loop; `docs/tui-spec.md`, config OpenCode V2, Docker evaluator.
-7. Próximo: **slice 0.6a** — agent config, command builder y validación de handoff, con executor inyectable.
+5f. ✅ **Driver 0.6 adapter**: agentes por rol, `--standalone` con `OPENCODE_CONFIG_CONTENT`, handoff validado, modelo efectivo y tokens desde `session_v2`; IDs reales `strata/strata-qwen4-1m` y `strata/strata-qwen4-256k-p4`; **319 tests**.
+6. Pendiente: cliente Go real de `decide`, landing controller (D-05), 0.8 driver loop, 0.4c (Reproduce/Feature); `docs/tui-spec.md`, config OpenCode V2, Docker evaluator.
+7. Próximo: **slice 0.5c** — cliente HTTP Go (request/response, `response_format`, usage, errores) con fetch inyectable.
 
 Fase 0 restante: driver/FSM sobre el ledger y artifact store. Schemas, charters, roles/models/policies, ledger y gate ya existen.
 

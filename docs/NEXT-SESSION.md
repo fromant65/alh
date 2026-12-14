@@ -159,11 +159,12 @@ Tres artefactos separados:
 1. ✅ P0 resuelto: D-01 a D-15 (`docs/OPEN-DECISIONS.md`). D-09/D-10 quedan en P1 por timing.
 2. ✅ Lenguaje: **TypeScript + Bun 1.4.5** (TypeScript 7.0.2); binario único probado (105 MB).
 3. ✅ `git init` + commit inicial `79e2b90` (55 archivos).
-4. ✅ **Slice 0.1**: store en `<git-common-dir>/harness/`, ledger JSONL append-only por run, replay determinístico, CLI `harness runs|status|log`; 11 tests, typecheck limpio.
-5. Pendiente: `docs/tui-spec.md`; config OpenCode V2; Docker evaluator.
-6. Próximo slice: **gate** (`git write-tree` + seal + cache key) y artifact store.
+4. ✅ **Slice 0.1**: store en `<git-common-dir>/harness/`, ledger JSONL append-only por run, replay determinístico, CLI `harness runs|status|log`; 11 tests.
+5. ✅ **Slice 0.2**: gate completo (tree hash, pin en `refs/harness/gates/<tree>`, seal, cache key, before/after, maxBuffer 256 MiB) y loop dogfoodeado con `dev-0001`/`dev-0002`; 33 tests, typecheck limpio.
+6. Pendiente: artifact store, driver/FSM, `docs/tui-spec.md`, config OpenCode V2, Docker evaluator.
+7. Próximo: artifact store + driver skeleton.
 
-Fase 0 restante: driver/FSM sobre el ledger, gate, artifact store. Schemas, charters, roles/models/policies ya existen.
+Fase 0 restante: driver/FSM sobre el ledger y artifact store. Schemas, charters, roles/models/policies, ledger y gate ya existen.
 
 ---
 

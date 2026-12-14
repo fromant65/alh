@@ -58,5 +58,6 @@ state (replay enforces it). Gate logs are kept under
   supervision; the seal marks the run `invalid`, so no false proof is kept.
 - The seal JSON is written with a plain write, not temp+rename+fsync. A crash
   mid-write leaves an unreadable artifact, which the Verifier rejects.
-- Tree objects are pinned only after task 0002 (`refs/harness/gates/<tree>`).
+- Gate refs accumulate one per distinct tree and are never evicted; a
+  `harness gc` will be needed once the store grows.
 

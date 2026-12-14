@@ -2,17 +2,9 @@ import type { ValidateFunction } from "ajv/dist/2020.js";
 import type { ArtifactMetaInput, ArtifactStore } from "../artifacts/store";
 import type { ConversationLog } from "./conversation";
 import { compileDecisionSchema } from "./schemas";
-import type { ChatMessage, DecisionKind } from "./types";
+import type { ChatClient, ChatUsage, DecisionKind } from "./types";
 
-export type { ChatMessage, DecisionKind } from "./types";
-
-export interface ChatClient {
-  complete(input: {
-    messages: ChatMessage[];
-    schemaName: string;
-    schema: object;
-  }): Promise<{ text: string }>;
-}
+export type { ChatClient, ChatMessage, ChatUsage, DecisionKind } from "./types";
 
 export interface DecideInput {
   kind: DecisionKind;
@@ -29,6 +21,7 @@ export interface DecideResult {
   decision: unknown;
   decisionRef: string;
   conversationSeq: number;
+  usage?: ChatUsage;
 }
 
 export class DecisionInvalidError extends Error {
@@ -90,6 +83,7 @@ export async function decide(input: DecideInput): Promise<DecideResult> {
     schemaName: kind,
     schema,
   });
+  let usage = first.usage;
   let attempt = parseAndValidate(first.text, validate);
 
   if (!attempt.ok) {
@@ -108,6 +102,7 @@ export async function decide(input: DecideInput): Promise<DecideResult> {
       schemaName: kind,
       schema,
     });
+    usage = second.usage;
     attempt = parseAndValidate(second.text, validate);
 
     if (!attempt.ok) {
@@ -141,9 +136,11 @@ export async function decide(input: DecideInput): Promise<DecideResult> {
     ref: stat.ref,
   });
 
-  return {
+  const result: DecideResult = {
     decision: attempt.decision,
     decisionRef: stat.ref,
     conversationSeq: decisionEntry.seq,
   };
+  if (usage !== undefined) result.usage = usage;
+  return result;
 }

@@ -11,6 +11,22 @@ export interface ChatMessage {
   content: string;
 }
 
+export interface ChatUsage {
+  input?: number;
+  output?: number;
+  reasoning?: number;
+  cachedRead?: number;
+  cachedWrite?: number;
+}
+
+export interface ChatClient {
+  complete(input: {
+    messages: ChatMessage[];
+    schemaName: string;
+    schema: object;
+  }): Promise<{ text: string; usage?: ChatUsage }>;
+}
+
 export type ConversationKind = "seed" | "event" | "decision";
 
 export interface ConversationEntry {

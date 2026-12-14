@@ -49,19 +49,19 @@ Phase 2 (no en first slice): `COMPACT_CANDIDATE`, `AWAIT_CHILDREN`, `COMPACT_REQ
 
 ### Triage / profile
 
-`triage_decision`, `triage_invalid`, `profile_ok`, `profile_mismatch`, `profile_ready`, `profile_failed`.
+`triage_decision`, `triage_invalid`, `triage_revise`, `profile_ok`, `profile_mismatch`, `profile_ready`, `profile_failed`.
 
 ### Clarify
 
-`clarify_needed`, `clarify_question`, `clarify_answer`, `clarify_timeout`, `clarify_converged`, `clarify_user_stop`.
+`clarify_needed`, `clarify_question`, `clarify_answer`, `clarify_timeout`, `clarify_converged`, `clarify_user_stop`, `no_progress`.
 
 ### Plan / design
 
-`plan_ready`, `plan_invalid`, `design_required`, `design_ready`, `design_blocked`, `replan_requested`, `replan_ready`, `replan_exhausted`.
+`plan_ready`, `plan_invalid`, `unresolved_blocker`, `design_required`, `design_ready`, `design_blocked`, `replan_requested`, `replan_ready`, `replan_exhausted`.
 
 ### Execution
 
-`task_ready`, `dispatch`, `reproduced`, `not_reproduced`, `worker_handoff`, `handoff_invalid`, `worker_timeout`, `worker_lost`.
+`task_ready`, `no_task_ready`, `brief_invalid`, `dispatch`, `reproduced`, `not_reproduced`, `worker_handoff`, `handoff_invalid`, `worker_timeout`, `worker_lost`.
 
 ### Gate / verify
 
@@ -73,7 +73,7 @@ Phase 2 (no en first slice): `COMPACT_CANDIDATE`, `AWAIT_CHILDREN`, `COMPACT_REQ
 
 ### Exception / human
 
-`blocked`, `schema_fixed`, `schema_exhausted`, `infra_ready`, `infra_exhausted`, `human_approved`, `human_rejected`, `human_timeout`.
+`blocked`, `schema_fixed`, `schema_exhausted`, `infra_ready`, `infra_exhausted`, `human_approved`, `human_rejected`, `human_timeout`, `transition_limit`.
 
 Phase 2: `compact_requested`, `compact_started`, `compact_ended`, `compact_failed`, `handoff_queued`, `handoff_delivered`, `child_report`, `child_timeout`.
 

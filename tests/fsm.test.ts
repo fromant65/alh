@@ -55,8 +55,9 @@ const SPEC_STATES: readonly FsmState[] = [
   "ABORTED_SAFETY",
 ];
 
-// docs/fsm-spec.md §2, phase 1 only. `no_task_ready` is required by D-03 even
-// though §2 does not list it.
+// docs/fsm-spec.md §2, phase 1 only. `no_task_ready` (D-03), `triage_revise`
+// (T-10), `no_progress` (C-07) and `unresolved_blocker` (P-04) are required by
+// their rows even though §2 does not list them.
 const SPEC_EVENTS: readonly FsmEvent[] = [
   // Entry / control
   "run_start",
@@ -71,6 +72,7 @@ const SPEC_EVENTS: readonly FsmEvent[] = [
   // Triage / profile
   "triage_decision",
   "triage_invalid",
+  "triage_revise",
   "profile_ok",
   "profile_mismatch",
   "profile_ready",
@@ -82,7 +84,9 @@ const SPEC_EVENTS: readonly FsmEvent[] = [
   "clarify_timeout",
   "clarify_converged",
   "clarify_user_stop",
+  "no_progress",
   // Plan / design
+  "unresolved_blocker",
   "plan_ready",
   "plan_invalid",
   "design_required",
@@ -127,18 +131,53 @@ const SPEC_EVENTS: readonly FsmEvent[] = [
 ];
 
 const EXPECTED_ROW_IDS: readonly string[] = [
+  // §3.1 Intake, triage, profile (T-05 split into T-05a/T-05b)
   "T-01",
   "T-02",
   "T-03",
-  "T-05",
+  "T-04",
+  "T-05a",
+  "T-05b",
+  "T-06",
+  "T-07",
+  "T-08",
+  "T-09",
+  "T-10",
+  // §3.2 Clarify (C-07 split into C-07a/C-07b)
+  "C-01",
+  "C-02",
+  "C-03",
+  "C-04",
+  "C-05",
+  "C-06",
+  "C-07a",
+  "C-07b",
+  "C-08",
+  "C-09",
+  // §3.3 Plan, design, replan (P-02 before P-01; P-04 split)
+  "P-02",
   "P-01",
+  "P-03",
+  "P-04a",
+  "P-04b",
+  "P-05",
+  "P-06",
+  "P-07",
+  "P-08",
+  "P-09",
+  "P-10",
+  // §3.4 Dispatch, build
   "D-01",
   "D-03",
   "D-09",
+  // §3.5 Gate
   "G-01",
+  // §3.6 Integrate
   "I-01",
+  // §3.7 Global transitions
   "Z-01",
   "Z-02",
+  // §3.6 Terminal close
   "X-15",
 ];
 
@@ -157,6 +196,53 @@ function counters(): TransitionContext["counters"] {
 
 function context(overrides: Partial<TransitionContext> = {}): TransitionContext {
   return { counters: counters(), ...overrides };
+}
+
+function profileBlock(
+  overrides: Partial<NonNullable<TransitionContext["profile"]>> = {},
+): NonNullable<TransitionContext["profile"]> {
+  return {
+    matches_task: true,
+    no_active_workers: true,
+    switch_attempts: 0,
+    props_match: true,
+    ambiguity_target: "low",
+    ...overrides,
+  };
+}
+
+function clarifyBlock(
+  overrides: Partial<NonNullable<TransitionContext["clarify"]>> = {},
+): NonNullable<TransitionContext["clarify"]> {
+  return {
+    target: "high",
+    target_met: false,
+    converged: false,
+    answer_valid: false,
+    changed_scope: false,
+    rounds_no_change: 0,
+    can_assume: false,
+    new_target: false,
+    ...overrides,
+  };
+}
+
+function planBlock(
+  overrides: Partial<NonNullable<TransitionContext["plan"]>> = {},
+): NonNullable<TransitionContext["plan"]> {
+  return {
+    valid: true,
+    deps_ok: true,
+    design_required: false,
+    all_tasks_done: false,
+    ...overrides,
+  };
+}
+
+function designBlock(
+  overrides: Partial<NonNullable<TransitionContext["design"]>> = {},
+): NonNullable<TransitionContext["design"]> {
+  return { adr_valid: true, ...overrides };
 }
 
 describe("state and event vocabulary", () => {
@@ -181,7 +267,7 @@ describe("table validation", () => {
     expect(() => validateTable(TABLE)).not.toThrow();
   });
 
-  test("the table has exactly the 13 slice rows in spec order", () => {
+  test("the table has exactly the 40 slice rows in spec order", () => {
     expect(TABLE.map((row) => row.id).join(",")).toBe(EXPECTED_ROW_IDS.join(","));
   });
 
@@ -419,7 +505,7 @@ describe("step", () => {
   });
 
   test("is deterministic for the same (state, event, ctx)", () => {
-    const ctx = context({ plan: { valid: true, deps_ok: true, all_tasks_done: false } });
+    const ctx = context({ plan: planBlock() });
     const first = step(TABLE, "PLAN", "plan_ready", ctx);
     const second = step(TABLE, "PLAN", "plan_ready", ctx);
 
@@ -428,7 +514,7 @@ describe("step", () => {
   });
 });
 
-describe("the 13 slice rows", () => {
+describe("the table rows", () => {
   interface RowCase {
     id: string;
     from: FsmState;
@@ -438,6 +524,7 @@ describe("the 13 slice rows", () => {
   }
 
   const cases: readonly RowCase[] = [
+    // §3.1 Intake, triage, profile
     { id: "T-01", from: "INTAKE", event: "run_start", ctx: context(), to: "TRIAGE" },
     { id: "T-02", from: "INTAKE", event: "user_abort", ctx: context(), to: "ABORTED" },
     {
@@ -448,19 +535,205 @@ describe("the 13 slice rows", () => {
       to: "PROFILE",
     },
     {
-      id: "T-05",
+      id: "T-04",
+      from: "TRIAGE",
+      event: "triage_invalid",
+      ctx: context({ counters: { ...counters(), schema_repair: 0 } }),
+      to: "SCHEMA_REPAIR",
+    },
+    {
+      id: "T-05a",
       from: "PROFILE",
       event: "profile_ok",
-      ctx: context({ profile: { matches_task: true } }),
+      ctx: context({ profile: profileBlock({ ambiguity_target: "medium" }) }),
+      to: "CLARIFY",
+    },
+    {
+      id: "T-05b",
+      from: "PROFILE",
+      event: "profile_ok",
+      ctx: context({ profile: profileBlock({ ambiguity_target: "high" }) }),
       to: "PLAN",
+    },
+    {
+      id: "T-06",
+      from: "PROFILE",
+      event: "profile_mismatch",
+      ctx: context({ profile: profileBlock({ matches_task: false, no_active_workers: true }) }),
+      to: "PROFILE_SWITCH",
+    },
+    {
+      id: "T-07",
+      from: "PROFILE_SWITCH",
+      event: "profile_ready",
+      ctx: context({ profile: profileBlock({ props_match: true }) }),
+      to: "PLAN",
+    },
+    {
+      id: "T-08",
+      from: "PROFILE_SWITCH",
+      event: "profile_failed",
+      ctx: context({ profile: profileBlock({ switch_attempts: 1 }) }),
+      to: "PROFILE",
+    },
+    {
+      id: "T-09",
+      from: "PROFILE_SWITCH",
+      event: "profile_failed",
+      ctx: context({ profile: profileBlock({ switch_attempts: 2 }) }),
+      to: "ESCALATE",
+    },
+    {
+      id: "T-10",
+      from: "PROFILE",
+      event: "triage_revise",
+      ctx: context({ clarify: clarifyBlock({ changed_scope: true }) }),
+      to: "TRIAGE",
+    },
+    // §3.2 Clarify
+    {
+      id: "C-01",
+      from: "CLARIFY",
+      event: "clarify_needed",
+      ctx: context({ clarify: clarifyBlock({ target_met: false }) }),
+      to: "AWAIT_USER",
+    },
+    {
+      id: "C-02",
+      from: "CLARIFY",
+      event: "clarify_converged",
+      ctx: context({ clarify: clarifyBlock({ target_met: true, converged: true }) }),
+      to: "PLAN",
+    },
+    {
+      id: "C-03",
+      from: "AWAIT_USER",
+      event: "clarify_answer",
+      ctx: context({ clarify: clarifyBlock({ answer_valid: true }) }),
+      to: "CLARIFY",
+    },
+    {
+      id: "C-04",
+      from: "AWAIT_USER",
+      event: "clarify_timeout",
+      ctx: context({ clarify: clarifyBlock({ target: "high" }) }),
+      to: "PLAN",
+    },
+    {
+      id: "C-05",
+      from: "AWAIT_USER",
+      event: "clarify_timeout",
+      ctx: context({ clarify: clarifyBlock({ target: "low" }) }),
+      to: "PAUSED",
+    },
+    {
+      id: "C-06",
+      from: "AWAIT_USER",
+      event: "clarify_user_stop",
+      ctx: context(),
+      to: "PLAN",
+    },
+    {
+      id: "C-07a",
+      from: "CLARIFY",
+      event: "no_progress",
+      ctx: context({ clarify: clarifyBlock({ rounds_no_change: 2, can_assume: true }) }),
+      to: "PLAN",
+    },
+    {
+      id: "C-07b",
+      from: "CLARIFY",
+      event: "no_progress",
+      ctx: context({ clarify: clarifyBlock({ rounds_no_change: 2, can_assume: false }) }),
+      to: "ESCALATE",
+    },
+    {
+      id: "C-08",
+      from: "CLARIFY",
+      event: "user_override",
+      ctx: context({ clarify: clarifyBlock({ new_target: true }) }),
+      to: "CLARIFY",
+    },
+    { id: "C-09", from: "AWAIT_USER", event: "user_abort", ctx: context(), to: "ABORTED" },
+    // §3.3 Plan, design, replan. P-02 is ordered before P-01 on purpose.
+    {
+      id: "P-02",
+      from: "PLAN",
+      event: "plan_ready",
+      ctx: context({ plan: planBlock({ design_required: true }) }),
+      to: "DESIGN",
     },
     {
       id: "P-01",
       from: "PLAN",
       event: "plan_ready",
-      ctx: context({ plan: { valid: true, deps_ok: true, all_tasks_done: false } }),
+      ctx: context({ plan: planBlock({ design_required: false }) }),
       to: "DISPATCH",
     },
+    {
+      id: "P-03",
+      from: "PLAN",
+      event: "plan_invalid",
+      ctx: context({ counters: { ...counters(), schema_repair: 1 } }),
+      to: "SCHEMA_REPAIR",
+    },
+    {
+      id: "P-04a",
+      from: "PLAN",
+      event: "unresolved_blocker",
+      ctx: context({ plan: planBlock({ blocker: "ambiguity" }) }),
+      to: "CLARIFY",
+    },
+    {
+      id: "P-04b",
+      from: "PLAN",
+      event: "unresolved_blocker",
+      ctx: context({ plan: planBlock({ blocker: "other" }) }),
+      to: "ESCALATE",
+    },
+    {
+      id: "P-05",
+      from: "DESIGN",
+      event: "design_ready",
+      ctx: context({ design: designBlock({ adr_valid: true }) }),
+      to: "PLAN",
+    },
+    {
+      id: "P-06",
+      from: "DESIGN",
+      event: "design_blocked",
+      ctx: context({ design: designBlock({ blocked_reason: "ambiguity" }) }),
+      to: "CLARIFY",
+    },
+    {
+      id: "P-07",
+      from: "DESIGN",
+      event: "design_blocked",
+      ctx: context({ design: designBlock({ blocked_reason: "architecture" }) }),
+      to: "ESCALATE",
+    },
+    {
+      id: "P-08",
+      from: "PLAN",
+      event: "replan_requested",
+      ctx: context({ counters: { ...counters(), replan: 1 } }),
+      to: "REPLAN",
+    },
+    {
+      id: "P-09",
+      from: "REPLAN",
+      event: "replan_ready",
+      ctx: context({ replan: { schema_valid: true } }),
+      to: "PLAN",
+    },
+    {
+      id: "P-10",
+      from: "REPLAN",
+      event: "replan_exhausted",
+      ctx: context({ counters: { ...counters(), replan: 2 } }),
+      to: "ESCALATE",
+    },
+    // §3.4 Dispatch, build
     {
       id: "D-01",
       from: "DISPATCH",
@@ -474,7 +747,7 @@ describe("the 13 slice rows", () => {
       id: "D-03",
       from: "DISPATCH",
       event: "no_task_ready",
-      ctx: context({ plan: { valid: true, deps_ok: true, all_tasks_done: true } }),
+      ctx: context({ plan: planBlock({ all_tasks_done: true }) }),
       to: "INTEGRATE",
     },
     {
@@ -484,6 +757,7 @@ describe("the 13 slice rows", () => {
       ctx: context({ handoff: { status: "done", schema_valid: true } }),
       to: "GATE",
     },
+    // §3.5 Gate
     {
       id: "G-01",
       from: "GATE",
@@ -491,6 +765,7 @@ describe("the 13 slice rows", () => {
       ctx: context({ gate: { result: "pass", test_integrity: true, tree_match: true } }),
       to: "INTEGRATE",
     },
+    // §3.6 Integrate
     {
       id: "I-01",
       from: "INTEGRATE",
@@ -498,6 +773,7 @@ describe("the 13 slice rows", () => {
       ctx: context({ integrate: { landing_ok: true, post_gate_pass: true } }),
       to: "DONE",
     },
+    // §3.7 Global
     {
       id: "Z-01",
       from: "BUILD",
@@ -506,6 +782,7 @@ describe("the 13 slice rows", () => {
       to: "ABORTED_SAFETY",
     },
     { id: "Z-02", from: "BUILD", event: "user_abort", ctx: context(), to: "ABORTED" },
+    // §3.6 Terminal close
     {
       id: "X-15",
       from: "DONE",
@@ -523,6 +800,33 @@ describe("the 13 slice rows", () => {
     });
   }
 
+  test("P-02 is ordered before P-01 in the table", () => {
+    const p02 = TABLE.findIndex((row) => row.id === "P-02");
+    const p01 = TABLE.findIndex((row) => row.id === "P-01");
+
+    expect(p02).toBeGreaterThanOrEqual(0);
+    expect(p01).toBeGreaterThanOrEqual(0);
+    expect(p02).toBeLessThan(p01);
+  });
+
+  test("a design-required plan goes to DESIGN; otherwise it goes to DISPATCH", () => {
+    const design = step(
+      TABLE,
+      "PLAN",
+      "plan_ready",
+      context({ plan: planBlock({ design_required: true }) }),
+    );
+    const dispatch = step(
+      TABLE,
+      "PLAN",
+      "plan_ready",
+      context({ plan: planBlock({ design_required: false }) }),
+    );
+
+    expect([design.row.id, design.to]).toEqual(["P-02", "DESIGN"]);
+    expect([dispatch.row.id, dispatch.to]).toEqual(["P-01", "DISPATCH"]);
+  });
+
   test("Z-01 covers every non-terminal state", () => {
     const nonTerminal = FSM_STATES.filter((state) => !TERMINAL_STATES.includes(state));
     expect(nonTerminal.length).toBe(22);
@@ -531,11 +835,11 @@ describe("the 13 slice rows", () => {
     }
   });
 
-  test("Z-02 covers every non-terminal state and T-02 wins at INTAKE", () => {
+  test("Z-02 covers every non-terminal state except the specific abort rows", () => {
     const nonTerminal = FSM_STATES.filter((state) => !TERMINAL_STATES.includes(state));
     expect(nonTerminal.length).toBe(22);
     for (const state of nonTerminal) {
-      const expected = state === "INTAKE" ? "T-02" : "Z-02";
+      const expected = state === "INTAKE" ? "T-02" : state === "AWAIT_USER" ? "C-09" : "Z-02";
       expect(step(TABLE, state, "user_abort", context()).row.id).toBe(expected);
     }
   });
@@ -566,13 +870,17 @@ describe("guards", () => {
 
   test("profile_matches_task", () => {
     expect(GUARDS.profile_matches_task(empty)).toBe(false);
-    expect(GUARDS.profile_matches_task(context({ profile: { matches_task: false } }))).toBe(false);
-    expect(GUARDS.profile_matches_task(context({ profile: { matches_task: true } }))).toBe(true);
+    expect(GUARDS.profile_matches_task(context({ profile: profileBlock({ matches_task: false }) }))).toBe(
+      false,
+    );
+    expect(GUARDS.profile_matches_task(context({ profile: profileBlock({ matches_task: true }) }))).toBe(
+      true,
+    );
   });
 
   test("plan_valid requires a valid plan and dependencies", () => {
     const plan = (valid: boolean, deps_ok: boolean) =>
-      context({ plan: { valid, deps_ok, all_tasks_done: false } });
+      context({ plan: planBlock({ valid, deps_ok }) });
 
     expect(GUARDS.plan_valid(empty)).toBe(false);
     expect(GUARDS.plan_valid(plan(false, true))).toBe(false);
@@ -601,8 +909,7 @@ describe("guards", () => {
   });
 
   test("all_tasks_done", () => {
-    const plan = (all_tasks_done: boolean) =>
-      context({ plan: { valid: true, deps_ok: true, all_tasks_done } });
+    const plan = (all_tasks_done: boolean) => context({ plan: planBlock({ all_tasks_done }) });
 
     expect(GUARDS.all_tasks_done(empty)).toBe(false);
     expect(GUARDS.all_tasks_done(plan(false))).toBe(false);
@@ -645,16 +952,310 @@ describe("guards", () => {
   });
 });
 
+describe("control guards", () => {
+  const empty = context();
+
+  test("schema_repair_ok allows fewer than two schema repairs", () => {
+    expect(GUARDS.schema_repair_ok(empty)).toBe(true);
+    expect(
+      GUARDS.schema_repair_ok(context({ counters: { ...counters(), schema_repair: 1 } })),
+    ).toBe(true);
+    expect(
+      GUARDS.schema_repair_ok(context({ counters: { ...counters(), schema_repair: 2 } })),
+    ).toBe(false);
+    expect(GUARDS.schema_repair_ok({} as TransitionContext)).toBe(false);
+  });
+
+  test("no_active_workers", () => {
+    expect(GUARDS.no_active_workers(empty)).toBe(false);
+    expect(
+      GUARDS.no_active_workers(context({ profile: profileBlock({ no_active_workers: false }) })),
+    ).toBe(false);
+    expect(
+      GUARDS.no_active_workers(context({ profile: profileBlock({ no_active_workers: true }) })),
+    ).toBe(true);
+  });
+
+  test("props_match", () => {
+    expect(GUARDS.props_match(empty)).toBe(false);
+    expect(GUARDS.props_match(context({ profile: profileBlock({ props_match: false }) }))).toBe(
+      false,
+    );
+    expect(GUARDS.props_match(context({ profile: profileBlock({ props_match: true }) }))).toBe(true);
+  });
+
+  test("switch_attempts_lt_2 and switch_attempts_gte_2 split at two", () => {
+    const attempts = (n: number) => context({ profile: profileBlock({ switch_attempts: n }) });
+
+    expect(GUARDS.switch_attempts_lt_2(empty)).toBe(false);
+    expect(GUARDS.switch_attempts_gte_2(empty)).toBe(false);
+    expect(GUARDS.switch_attempts_lt_2(attempts(1))).toBe(true);
+    expect(GUARDS.switch_attempts_gte_2(attempts(1))).toBe(false);
+    expect(GUARDS.switch_attempts_lt_2(attempts(2))).toBe(false);
+    expect(GUARDS.switch_attempts_gte_2(attempts(2))).toBe(true);
+  });
+
+  test("clarify_changed_scope", () => {
+    expect(GUARDS.clarify_changed_scope(empty)).toBe(false);
+    expect(
+      GUARDS.clarify_changed_scope(context({ clarify: clarifyBlock({ changed_scope: false }) })),
+    ).toBe(false);
+    expect(
+      GUARDS.clarify_changed_scope(context({ clarify: clarifyBlock({ changed_scope: true }) })),
+    ).toBe(true);
+  });
+
+  test("target_not_met", () => {
+    expect(GUARDS.target_not_met(empty)).toBe(false);
+    expect(GUARDS.target_not_met(context({ clarify: clarifyBlock({ target_met: true }) }))).toBe(
+      false,
+    );
+    expect(GUARDS.target_not_met(context({ clarify: clarifyBlock({ target_met: false }) }))).toBe(
+      true,
+    );
+  });
+
+  test("all_blocking_minima_met requires a met target and convergence", () => {
+    const met = (target_met: boolean, converged: boolean) =>
+      context({ clarify: clarifyBlock({ target_met, converged }) });
+
+    expect(GUARDS.all_blocking_minima_met(empty)).toBe(false);
+    expect(GUARDS.all_blocking_minima_met(met(false, true))).toBe(false);
+    expect(GUARDS.all_blocking_minima_met(met(true, false))).toBe(false);
+    expect(GUARDS.all_blocking_minima_met(met(true, true))).toBe(true);
+  });
+
+  test("answer_valid", () => {
+    expect(GUARDS.answer_valid(empty)).toBe(false);
+    expect(GUARDS.answer_valid(context({ clarify: clarifyBlock({ answer_valid: false }) }))).toBe(
+      false,
+    );
+    expect(GUARDS.answer_valid(context({ clarify: clarifyBlock({ answer_valid: true }) }))).toBe(true);
+  });
+
+  test("target_high and target_low are mutually exclusive", () => {
+    expect(GUARDS.target_high(empty)).toBe(false);
+    expect(GUARDS.target_low(empty)).toBe(false);
+    expect(GUARDS.target_high(context({ clarify: clarifyBlock({ target: "high" }) }))).toBe(true);
+    expect(GUARDS.target_low(context({ clarify: clarifyBlock({ target: "high" }) }))).toBe(false);
+    expect(GUARDS.target_high(context({ clarify: clarifyBlock({ target: "low" }) }))).toBe(false);
+    expect(GUARDS.target_low(context({ clarify: clarifyBlock({ target: "low" }) }))).toBe(true);
+  });
+
+  test("clarify_assume and clarify_escalate require two unchanged rounds", () => {
+    const stalled = (rounds_no_change: number, can_assume: boolean) =>
+      context({ clarify: clarifyBlock({ rounds_no_change, can_assume }) });
+
+    expect(GUARDS.clarify_assume(empty)).toBe(false);
+    expect(GUARDS.clarify_escalate(empty)).toBe(false);
+    expect(GUARDS.clarify_assume(stalled(1, true))).toBe(false);
+    expect(GUARDS.clarify_escalate(stalled(1, false))).toBe(false);
+    expect(GUARDS.clarify_assume(stalled(2, true))).toBe(true);
+    expect(GUARDS.clarify_escalate(stalled(2, true))).toBe(false);
+    expect(GUARDS.clarify_assume(stalled(2, false))).toBe(false);
+    expect(GUARDS.clarify_escalate(stalled(2, false))).toBe(true);
+  });
+
+  test("new_target", () => {
+    expect(GUARDS.new_target(empty)).toBe(false);
+    expect(GUARDS.new_target(context({ clarify: clarifyBlock({ new_target: false }) }))).toBe(false);
+    expect(GUARDS.new_target(context({ clarify: clarifyBlock({ new_target: true }) }))).toBe(true);
+  });
+
+  test("profile_matches_and_needs_clarify requires a medium or low target", () => {
+    const target = (
+      ambiguity_target: NonNullable<TransitionContext["profile"]>["ambiguity_target"],
+    ) => context({ profile: profileBlock({ ambiguity_target }) });
+
+    expect(GUARDS.profile_matches_and_needs_clarify(empty)).toBe(false);
+    expect(GUARDS.profile_matches_and_needs_clarify(target("low"))).toBe(true);
+    expect(GUARDS.profile_matches_and_needs_clarify(target("medium"))).toBe(true);
+    expect(GUARDS.profile_matches_and_needs_clarify(target("high"))).toBe(false);
+    expect(
+      GUARDS.profile_matches_and_needs_clarify(
+        context({ profile: profileBlock({ matches_task: false, ambiguity_target: "medium" }) }),
+      ),
+    ).toBe(false);
+  });
+
+  test("profile_matches_and_can_plan requires a high target", () => {
+    expect(GUARDS.profile_matches_and_can_plan(empty)).toBe(false);
+    expect(
+      GUARDS.profile_matches_and_can_plan(
+        context({ profile: profileBlock({ ambiguity_target: "high" }) }),
+      ),
+    ).toBe(true);
+    expect(
+      GUARDS.profile_matches_and_can_plan(
+        context({ profile: profileBlock({ ambiguity_target: "medium" }) }),
+      ),
+    ).toBe(false);
+    expect(
+      GUARDS.profile_matches_and_can_plan(
+        context({ profile: profileBlock({ ambiguity_target: "low" }) }),
+      ),
+    ).toBe(false);
+    expect(
+      GUARDS.profile_matches_and_can_plan(
+        context({ profile: profileBlock({ matches_task: false, ambiguity_target: "high" }) }),
+      ),
+    ).toBe(false);
+  });
+
+  test("design_required", () => {
+    expect(GUARDS.design_required(empty)).toBe(false);
+    expect(GUARDS.design_required(context({ plan: planBlock({ design_required: false }) }))).toBe(
+      false,
+    );
+    expect(GUARDS.design_required(context({ plan: planBlock({ design_required: true }) }))).toBe(
+      true,
+    );
+  });
+
+  test("plan_dispatch_ready excludes design-required plans", () => {
+    expect(GUARDS.plan_dispatch_ready(empty)).toBe(false);
+    expect(GUARDS.plan_dispatch_ready(context({ plan: planBlock({ valid: false }) }))).toBe(false);
+    expect(GUARDS.plan_dispatch_ready(context({ plan: planBlock({ deps_ok: false }) }))).toBe(
+      false,
+    );
+    expect(
+      GUARDS.plan_dispatch_ready(context({ plan: planBlock({ design_required: true }) })),
+    ).toBe(false);
+    expect(
+      GUARDS.plan_dispatch_ready(context({ plan: planBlock({ design_required: false }) })),
+    ).toBe(true);
+  });
+
+  test("adr_valid", () => {
+    expect(GUARDS.adr_valid(empty)).toBe(false);
+    expect(GUARDS.adr_valid(context({ design: designBlock({ adr_valid: false }) }))).toBe(false);
+    expect(GUARDS.adr_valid(context({ design: designBlock({ adr_valid: true }) }))).toBe(true);
+  });
+
+  test("design_blocked_ambiguity and design_blocked_architecture split on the reason", () => {
+    expect(GUARDS.design_blocked_ambiguity(empty)).toBe(false);
+    expect(GUARDS.design_blocked_architecture(empty)).toBe(false);
+    expect(
+      GUARDS.design_blocked_ambiguity(
+        context({ design: designBlock({ blocked_reason: "ambiguity" }) }),
+      ),
+    ).toBe(true);
+    expect(
+      GUARDS.design_blocked_architecture(
+        context({ design: designBlock({ blocked_reason: "ambiguity" }) }),
+      ),
+    ).toBe(false);
+    expect(
+      GUARDS.design_blocked_ambiguity(
+        context({ design: designBlock({ blocked_reason: "architecture" }) }),
+      ),
+    ).toBe(false);
+    expect(
+      GUARDS.design_blocked_architecture(
+        context({ design: designBlock({ blocked_reason: "architecture" }) }),
+      ),
+    ).toBe(true);
+  });
+
+  test("plan_blocker_ambiguity and plan_blocker_other split on the blocker", () => {
+    expect(GUARDS.plan_blocker_ambiguity(empty)).toBe(false);
+    expect(GUARDS.plan_blocker_other(empty)).toBe(false);
+    expect(
+      GUARDS.plan_blocker_ambiguity(context({ plan: planBlock({ blocker: "ambiguity" }) })),
+    ).toBe(true);
+    expect(
+      GUARDS.plan_blocker_other(context({ plan: planBlock({ blocker: "ambiguity" }) })),
+    ).toBe(false);
+    expect(GUARDS.plan_blocker_ambiguity(context({ plan: planBlock({ blocker: "other" }) }))).toBe(
+      false,
+    );
+    expect(GUARDS.plan_blocker_other(context({ plan: planBlock({ blocker: "other" }) }))).toBe(true);
+  });
+
+  test("replan_counter_lt_2 and replan_counter_gte_2 split at two", () => {
+    const replans = (n: number) => context({ counters: { ...counters(), replan: n } });
+
+    expect(GUARDS.replan_counter_lt_2(replans(1))).toBe(true);
+    expect(GUARDS.replan_counter_gte_2(replans(1))).toBe(false);
+    expect(GUARDS.replan_counter_lt_2(replans(2))).toBe(false);
+    expect(GUARDS.replan_counter_gte_2(replans(2))).toBe(true);
+    expect(GUARDS.replan_counter_lt_2({} as TransitionContext)).toBe(false);
+    expect(GUARDS.replan_counter_gte_2({} as TransitionContext)).toBe(false);
+  });
+
+  test("replan_schema_valid", () => {
+    expect(GUARDS.replan_schema_valid(empty)).toBe(false);
+    expect(GUARDS.replan_schema_valid(context({ replan: { schema_valid: false } }))).toBe(false);
+    expect(GUARDS.replan_schema_valid(context({ replan: { schema_valid: true } }))).toBe(true);
+  });
+});
+
+describe("split rows are mutually exclusive", () => {
+  test("T-05a and T-05b pick exactly one destination per ambiguity target", () => {
+    for (const ambiguity_target of ["low", "medium", "high"] as const) {
+      const ctx = context({ profile: profileBlock({ ambiguity_target }) });
+      const clarify = GUARDS.profile_matches_and_needs_clarify(ctx);
+      const plan = GUARDS.profile_matches_and_can_plan(ctx);
+
+      expect([clarify, plan].filter(Boolean)).toHaveLength(1);
+      expect(clarify).toBe(ambiguity_target !== "high");
+      expect(plan).toBe(ambiguity_target === "high");
+    }
+  });
+
+  test("C-07a and C-07b never hold together", () => {
+    for (const can_assume of [true, false]) {
+      for (const rounds_no_change of [0, 1, 2, 3]) {
+        const ctx = context({ clarify: clarifyBlock({ rounds_no_change, can_assume }) });
+        const hits = [GUARDS.clarify_assume(ctx), GUARDS.clarify_escalate(ctx)].filter(Boolean);
+
+        expect(hits).toHaveLength(rounds_no_change >= 2 ? 1 : 0);
+      }
+    }
+  });
+
+  test("P-04a and P-04b never hold together", () => {
+    const withBlocker = (blocker: "ambiguity" | "other") =>
+      context({ plan: planBlock({ blocker }) });
+
+    expect(
+      [
+        GUARDS.plan_blocker_ambiguity(withBlocker("ambiguity")),
+        GUARDS.plan_blocker_other(withBlocker("ambiguity")),
+      ].filter(Boolean),
+    ).toHaveLength(1);
+    expect(
+      [
+        GUARDS.plan_blocker_ambiguity(withBlocker("other")),
+        GUARDS.plan_blocker_other(withBlocker("other")),
+      ].filter(Boolean),
+    ).toHaveLength(1);
+    expect(
+      [
+        GUARDS.plan_blocker_ambiguity(context({ plan: planBlock() })),
+        GUARDS.plan_blocker_other(context({ plan: planBlock() })),
+      ].filter(Boolean),
+    ).toHaveLength(0);
+  });
+});
+
 describe("actions", () => {
   test("every implemented action has a descriptor", () => {
     const expected: readonly ActionId[] = [
       "start_run",
       "triage",
       "profile",
+      "profile_switch",
+      "clarify",
       "plan",
+      "design",
+      "replan",
       "dispatch",
       "gate",
       "integrate",
+      "schema_repair",
+      "escalate",
+      "pause",
       "abort",
       "abort_safety",
       "finish",

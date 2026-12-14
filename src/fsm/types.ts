@@ -51,8 +51,10 @@ export function isTerminalState(state: FsmState): boolean {
 }
 
 /**
- * docs/fsm-spec.md §2, phase 1. `no_task_ready` is used by D-03 but missing
- * from the §2 list; it is added here because the row cannot exist without it.
+ * docs/fsm-spec.md §2, phase 1. `no_task_ready` (D-03), `triage_revise`
+ * (T-10), `no_progress` (C-07) and `unresolved_blocker` (P-04) are used by
+ * §3 rows but missing from the §2 list; they are added here because the rows
+ * cannot exist without them.
  */
 export const FSM_EVENTS = [
   // Entry / control
@@ -68,6 +70,7 @@ export const FSM_EVENTS = [
   // Triage / profile
   "triage_decision",
   "triage_invalid",
+  "triage_revise",
   "profile_ok",
   "profile_mismatch",
   "profile_ready",
@@ -79,7 +82,9 @@ export const FSM_EVENTS = [
   "clarify_timeout",
   "clarify_converged",
   "clarify_user_stop",
+  "no_progress",
   // Plan / design
+  "unresolved_blocker",
   "plan_ready",
   "plan_invalid",
   "design_required",
@@ -126,8 +131,9 @@ export const FSM_EVENTS = [
 export type FsmEvent = (typeof FSM_EVENTS)[number];
 
 /**
- * Guards implemented in this slice (Direct happy path + global abort/safety).
- * Failure-edge guards are 0.4b.
+ * Guards implemented in this slice: Direct happy path, global abort/safety,
+ * terminal close and the 0.4b1 control rows (triage, profile, clarify, plan,
+ * design, replan). Execution/landing exception guards are 0.4b2.
  */
 export type GuardId =
   | "always"
@@ -138,17 +144,50 @@ export type GuardId =
   | "all_tasks_done"
   | "handoff_done_valid"
   | "gate_pass_direct"
-  | "integrate_ok_direct";
+  | "integrate_ok_direct"
+  | "schema_repair_ok"
+  | "no_active_workers"
+  | "props_match"
+  | "switch_attempts_lt_2"
+  | "switch_attempts_gte_2"
+  | "clarify_changed_scope"
+  | "target_not_met"
+  | "all_blocking_minima_met"
+  | "answer_valid"
+  | "target_high"
+  | "target_low"
+  | "clarify_assume"
+  | "clarify_escalate"
+  | "new_target"
+  | "profile_matches_and_needs_clarify"
+  | "profile_matches_and_can_plan"
+  | "design_required"
+  | "plan_dispatch_ready"
+  | "adr_valid"
+  | "design_blocked_ambiguity"
+  | "design_blocked_architecture"
+  | "plan_blocker_ambiguity"
+  | "plan_blocker_other"
+  | "replan_counter_lt_2"
+  | "replan_counter_gte_2"
+  | "replan_schema_valid";
 
 /** Actions implemented in this slice. Descriptors live in actions.ts. */
 export type ActionId =
   | "start_run"
   | "triage"
   | "profile"
+  | "profile_switch"
+  | "clarify"
   | "plan"
+  | "design"
+  | "replan"
   | "dispatch"
   | "gate"
   | "integrate"
+  | "schema_repair"
+  | "escalate"
+  | "pause"
   | "abort"
   | "abort_safety"
   | "finish";
@@ -184,8 +223,32 @@ export interface TransitionContext {
     transitions: number;
   };
   decision?: { schema_valid: boolean };
-  profile?: { matches_task: boolean };
-  plan?: { valid: boolean; deps_ok: boolean; all_tasks_done: boolean };
+  profile?: {
+    matches_task: boolean;
+    no_active_workers: boolean;
+    switch_attempts: number;
+    props_match: boolean;
+    ambiguity_target: "low" | "medium" | "high";
+  };
+  clarify?: {
+    target: "low" | "high";
+    target_met: boolean;
+    converged: boolean;
+    answer_valid: boolean;
+    changed_scope: boolean;
+    rounds_no_change: number;
+    can_assume: boolean;
+    new_target: boolean;
+  };
+  plan?: {
+    valid: boolean;
+    deps_ok: boolean;
+    design_required: boolean;
+    all_tasks_done: boolean;
+    blocker?: "ambiguity" | "other";
+  };
+  design?: { adr_valid: boolean; blocked_reason?: "ambiguity" | "architecture" };
+  replan?: { schema_valid: boolean };
   task?: { ready: boolean; deps_ok: boolean; role_tier_ok: boolean; profile_ok: boolean };
   handoff?: { status: "done" | "blocked" | "failed"; schema_valid: boolean };
   gate?: { result: "pass" | "fail" | "error"; test_integrity: boolean; tree_match: boolean };

@@ -169,7 +169,7 @@ Tres artefactos separados:
 5e. ✅ **Driver 0.5 y 0.7**: seed/conversation/decide con Ajv y repair; spec artifact, verbatim check, renderBrief y baseline gate cacheado; **285 tests**.
 5f. ✅ **Driver 0.6 adapter**: agentes por rol, `--standalone` con `OPENCODE_CONFIG_CONTENT`, handoff validado, modelo efectivo y tokens desde `session_v2`; IDs reales `strata/strata-qwen4-1m` y `strata/strata-qwen4-256k-p4`; **319 tests**.
 5g. ✅ **Driver 0.5c/0.6c/0.8**: cliente Go real con schemas self-contained; lock + land + publish; `runDirect`, wiring y `harness run`; **376 tests**. **Primer e2e real del driver**: modelo local, gate y landing reales, `DONE` (ver `dev/probes/0022-driver-e2e.md`).
-5h. ✅ **Run real completo** (`real-e2e-5`): Orchestrator Go real + worker OpenCode local + gate + landing. Go requiere `x-opencode-session` y user-agent propio; los contratos de decisión van en el system prompt y el techo de output es 16384. Resultado `DONE`, landed commit `7387797…` en `harness/integration`; **381 tests**.
+5h. ✅ **Run real completo** (`real-e2e-5`, y `real-e2e-6` sin `max_tokens`): Orchestrator Go real + worker OpenCode local + gate + landing. Go requiere `x-opencode-session` y user-agent propio; los contratos de decisión van en el system prompt; **sin cap de completion inventado** (lo aplica el provider/modelo). Resultado `DONE`, landed `7561c40…` en `harness/integration`; **381 tests**.
 6. Pendiente: 0.4c (Reproduce/Feature), `docs/tui-spec.md`, config OpenCode V2, Docker evaluator, benchmark.
 7. Próximo: 0.4c o el setup del TUI/evaluator.
 

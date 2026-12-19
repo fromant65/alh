@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
-import { parseDocument } from "yaml";
+import { parse, parseDocument } from "yaml";
 
 export const CONFIG_FILE_KEYS = ["roles", "models", "providers"] as const;
 export type ConfigFileKey = (typeof CONFIG_FILE_KEYS)[number];
@@ -24,6 +24,10 @@ export interface ConfigDocuments {
   roles?: unknown;
   models?: unknown;
   providers?: unknown;
+}
+
+export interface ValidateConfigOptions {
+  allowedCompactionValues?: ReadonlySet<string>;
 }
 
 export interface CoreValidationResult {
@@ -52,15 +56,82 @@ function makeFinding(
   file: ConfigFileName,
   message: string,
   findingPath?: string,
+  severity: ValidationFinding["severity"] = "error",
 ): ValidationFinding {
   const finding: ValidationFinding = {
-    severity: "error",
+    severity,
     code,
     file,
     message,
   };
   if (findingPath !== undefined) finding.path = findingPath;
   return finding;
+}
+
+export function loadCompactionProfileOptions(
+  coreDir: string,
+): string[] | undefined {
+  const profilesPath = path.join(coreDir, "policies", "profiles.yaml");
+  let raw: string;
+  try {
+    raw = readFileSync(profilesPath, "utf8");
+  } catch {
+    return undefined;
+  }
+  let document: unknown;
+  try {
+    document = parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (!isPlainObject(document) || !isPlainObject(document["profiles"])) {
+    return undefined;
+  }
+  const options: string[] = ["unprofiled"];
+  for (const [key, value] of Object.entries(document["profiles"])) {
+    if (!isPlainObject(value)) continue;
+    if (value["kind"] === "external_manual") continue;
+    if (value["selectable"] === false) continue;
+    options.push(key);
+  }
+  return options;
+}
+
+interface ModelOrigin {
+  locality: string | undefined;
+  dataClass: string | undefined;
+}
+
+function resolveModelOrigin(
+  model: Record<string, unknown>,
+  providerEntries: Record<string, unknown> | undefined,
+): ModelOrigin {
+  const providerId = model["provider"];
+  const providerEntry =
+    isNonEmptyString(providerId) &&
+    providerEntries !== undefined &&
+    Object.prototype.hasOwnProperty.call(providerEntries, providerId)
+      ? providerEntries[providerId]
+      : undefined;
+  const providerRecord = isPlainObject(providerEntry) ? providerEntry : undefined;
+  const pick = (field: "locality" | "data_class"): string | undefined => {
+    const own = model[field];
+    if (isNonEmptyString(own)) return own;
+    const inherited = providerRecord?.[field];
+    return isNonEmptyString(inherited) ? inherited : undefined;
+  };
+  return {
+    locality: pick("locality"),
+    dataClass: pick("data_class"),
+  };
+}
+
+function isLocalOrigin(origin: ModelOrigin): boolean {
+  return origin.locality === "local" || origin.dataClass === "internal";
+}
+
+function isCloudOrigin(origin: ModelOrigin): boolean {
+  return origin.locality === "cloud" || origin.dataClass === "external";
 }
 
 function indexLabel(entry: Record<string, unknown>, index: number): string {
@@ -73,10 +144,16 @@ function modelLabel(entry: Record<string, unknown>, index: number): string {
   return isNonEmptyString(id) ? `model "${id}"` : `models[${index}]`;
 }
 
+interface RoleCrossValidation {
+  modelProviderById?: ReadonlyMap<string, string>;
+  disabledProviderKeys?: ReadonlySet<string>;
+}
+
 function validateRoles(
   root: Record<string, unknown>,
   findings: ValidationFinding[],
   knownModelIds: ReadonlySet<string> | undefined,
+  cross: RoleCrossValidation = {},
 ): void {
   const file: ConfigFileName = "roles.yaml";
   const rawRoles = root["roles"];
@@ -168,6 +245,24 @@ function validateRoles(
         ),
       );
     }
+
+    if (active === true && isNonEmptyString(modelRef)) {
+      const provider = cross.modelProviderById?.get(modelRef);
+      if (
+        provider !== undefined &&
+        cross.disabledProviderKeys?.has(provider) === true
+      ) {
+        findings.push(
+          makeFinding(
+            "roles.disabled_provider",
+            file,
+            `${label} is active but uses model "${modelRef}" from disabled provider "${provider}"`,
+            `${entryPath}.model_ref`,
+            "warning",
+          ),
+        );
+      }
+    }
   }
 
   const catalog = root["catalog"];
@@ -194,6 +289,26 @@ function validateRoles(
         ),
       );
     }
+
+    const activeDefault = catalog["active_default"];
+    if (Array.isArray(activeDefault)) {
+      for (let index = 0; index < activeDefault.length; index += 1) {
+        const roleId: unknown = activeDefault[index];
+        if (!isNonEmptyString(roleId) || !seenIds.has(roleId)) {
+          const detail = isNonEmptyString(roleId)
+            ? `references unknown role "${roleId}"`
+            : "must be a non-empty role id";
+          findings.push(
+            makeFinding(
+              "roles.unknown_active_default",
+              file,
+              `catalog.active_default[${index}] ${detail}`,
+              `catalog.active_default[${index}]`,
+            ),
+          );
+        }
+      }
+    }
   }
 }
 
@@ -201,6 +316,8 @@ function validateModels(
   root: Record<string, unknown>,
   findings: ValidationFinding[],
   knownProviderKeys: ReadonlySet<string> | undefined,
+  providerEntries?: Record<string, unknown>,
+  allowedCompactionValues?: ReadonlySet<string>,
 ): void {
   const file: ConfigFileName = "models.yaml";
   const rawModels = root["models"];
@@ -212,10 +329,14 @@ function validateModels(
   }
 
   const knownModelIds = new Set<string>();
+  const modelById = new Map<string, Record<string, unknown>>();
   for (const entry of rawModels) {
     if (!isPlainObject(entry)) continue;
     const id = entry["id"];
-    if (isNonEmptyString(id)) knownModelIds.add(id);
+    if (isNonEmptyString(id)) {
+      knownModelIds.add(id);
+      if (!modelById.has(id)) modelById.set(id, entry);
+    }
   }
 
   const seenIds = new Set<string>();
@@ -285,6 +406,7 @@ function validateModels(
         );
       } else {
         const seenFallbacks = new Set<string>();
+        const sourceOrigin = resolveModelOrigin(entry, providerEntries);
         for (let fbIndex = 0; fbIndex < fallbacks.length; fbIndex += 1) {
           const fallback: unknown = fallbacks[fbIndex];
           const fallbackPath = `${entryPath}.fallbacks[${fbIndex}]`;
@@ -331,22 +453,50 @@ function validateModels(
           } else {
             seenFallbacks.add(fallback);
           }
+          const fallbackModel = modelById.get(fallback);
+          if (
+            fallbackModel !== undefined &&
+            isLocalOrigin(sourceOrigin) &&
+            isCloudOrigin(resolveModelOrigin(fallbackModel, providerEntries))
+          ) {
+            findings.push(
+              makeFinding(
+                "model.cloud_fallback_egress",
+                file,
+                `${label} is local/internal but lists cloud/external fallback "${fallback}"`,
+                fallbackPath,
+                "warning",
+              ),
+            );
+          }
         }
       }
     }
 
-    if (
-      Object.prototype.hasOwnProperty.call(entry, "compaction") &&
-      !isNonEmptyString(entry["compaction"])
-    ) {
-      findings.push(
-        makeFinding(
-          "models.invalid_compaction",
-          file,
-          `${label} compaction must be a non-empty string`,
-          `${entryPath}.compaction`,
-        ),
-      );
+    if (Object.prototype.hasOwnProperty.call(entry, "compaction")) {
+      const compaction = entry["compaction"];
+      if (!isNonEmptyString(compaction)) {
+        findings.push(
+          makeFinding(
+            "models.invalid_compaction",
+            file,
+            `${label} compaction must be a non-empty string`,
+            `${entryPath}.compaction`,
+          ),
+        );
+      } else if (
+        allowedCompactionValues !== undefined &&
+        !allowedCompactionValues.has(compaction)
+      ) {
+        findings.push(
+          makeFinding(
+            "models.unknown_compaction",
+            file,
+            `${label} compaction "${compaction}" is not an allowed profile (allowed: ${[...allowedCompactionValues].join(", ")})`,
+            `${entryPath}.compaction`,
+          ),
+        );
+      }
     }
   }
 }
@@ -393,9 +543,38 @@ function validateProviders(
       );
     }
   }
+
+  const defaults = root["defaults"];
+  if (isPlainObject(defaults)) {
+    const tierProvider = defaults["tier_provider"];
+    if (isPlainObject(tierProvider)) {
+      for (const [tier, providerRef] of Object.entries(tierProvider)) {
+        const findingPath = `defaults.tier_provider.${tier}`;
+        if (
+          !isNonEmptyString(providerRef) ||
+          !Object.prototype.hasOwnProperty.call(rawProviders, providerRef)
+        ) {
+          const detail = isNonEmptyString(providerRef)
+            ? `references unknown provider "${providerRef}"`
+            : "must be a non-empty provider key";
+          findings.push(
+            makeFinding(
+              "providers.unknown_tier_provider",
+              file,
+              `${findingPath} ${detail}`,
+              findingPath,
+            ),
+          );
+        }
+      }
+    }
+  }
 }
 
-export function validateConfigDocuments(docs: ConfigDocuments): ValidationFinding[] {
+export function validateConfigDocuments(
+  docs: ConfigDocuments,
+  options: ValidateConfigOptions = {},
+): ValidationFinding[] {
   const findings: ValidationFinding[] = [];
   const roots: Partial<Record<ConfigFileKey, Record<string, unknown>>> = {};
 
@@ -432,15 +611,50 @@ export function validateConfigDocuments(docs: ConfigDocuments): ValidationFindin
 
   const providersRoot = roots.providers;
   const rawProviders = providersRoot?.["providers"];
-  const knownProviderKeys = isPlainObject(rawProviders)
-    ? new Set<string>(Object.keys(rawProviders))
+  const providerEntries = isPlainObject(rawProviders) ? rawProviders : undefined;
+  const knownProviderKeys = providerEntries
+    ? new Set<string>(Object.keys(providerEntries))
     : undefined;
 
+  const modelProviderById = new Map<string, string>();
+  if (Array.isArray(rawModels)) {
+    for (const entry of rawModels) {
+      if (!isPlainObject(entry)) continue;
+      const id = entry["id"];
+      const provider = entry["provider"];
+      if (
+        isNonEmptyString(id) &&
+        isNonEmptyString(provider) &&
+        !modelProviderById.has(id)
+      ) {
+        modelProviderById.set(id, provider);
+      }
+    }
+  }
+
+  const disabledProviderKeys = new Set<string>();
+  if (providerEntries !== undefined) {
+    for (const [key, entry] of Object.entries(providerEntries)) {
+      if (isPlainObject(entry) && entry["enabled"] === false) {
+        disabledProviderKeys.add(key);
+      }
+    }
+  }
+
   if (roots.roles !== undefined) {
-    validateRoles(roots.roles, findings, knownModelIds);
+    validateRoles(roots.roles, findings, knownModelIds, {
+      modelProviderById,
+      disabledProviderKeys,
+    });
   }
   if (modelsRoot !== undefined) {
-    validateModels(modelsRoot, findings, knownProviderKeys);
+    validateModels(
+      modelsRoot,
+      findings,
+      knownProviderKeys,
+      providerEntries,
+      options.allowedCompactionValues,
+    );
   }
   if (providersRoot !== undefined) {
     validateProviders(providersRoot, findings);
@@ -497,7 +711,14 @@ export function validateCoreDir(coreDir: string): CoreValidationResult {
     docs[key] = parsed;
   }
 
-  const findings = [...loadFindings, ...validateConfigDocuments(docs)];
+  const compactionOptions = loadCompactionProfileOptions(coreDir);
+  const documentFindings =
+    compactionOptions === undefined
+      ? validateConfigDocuments(docs)
+      : validateConfigDocuments(docs, {
+          allowedCompactionValues: new Set(compactionOptions),
+        });
+  const findings = [...loadFindings, ...documentFindings];
   return {
     ok: findings.every((finding) => finding.severity !== "error"),
     coreDir,

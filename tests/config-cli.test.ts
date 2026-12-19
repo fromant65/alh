@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -34,6 +35,12 @@ function makeCoreFixture(): string {
   for (const file of CONFIG_FILES) {
     copyFileSync(path.join(fixturesCore, file), path.join(dir, file));
   }
+  const policiesDir = path.join(dir, "policies");
+  mkdirSync(policiesDir, { recursive: true });
+  copyFileSync(
+    path.join(fixturesCore, "policies", "profiles.yaml"),
+    path.join(policiesDir, "profiles.yaml"),
+  );
   return dir;
 }
 
@@ -335,6 +342,26 @@ describe("config validate", () => {
       mutate: (dir) => rewriteYaml(dir, "models.yaml", (doc) => { doc.models[0].compaction = ""; }),
     },
     {
+      name: "unknown compaction profile",
+      file: "models.yaml",
+      code: "models.unknown_compaction",
+      mutate: (dir) => rewriteYaml(dir, "models.yaml", (doc) => { doc.models[0].compaction = "inventado"; }),
+    },
+    {
+      name: "non-selectable compaction profile",
+      file: "models.yaml",
+      code: "models.unknown_compaction",
+      mutate: (dir) => rewriteYaml(dir, "models.yaml", (doc) => { doc.models[0].compaction = "seq-256k"; }),
+    },
+    {
+      name: "unknown active_default role",
+      file: "roles.yaml",
+      code: "roles.unknown_active_default",
+      mutate: (dir) => rewriteYaml(dir, "roles.yaml", (doc) => {
+        doc.catalog.active_default = ["orchestrator", "ghost-role"];
+      }),
+    },
+    {
       name: "providers shape",
       file: "providers.yaml",
       code: "providers.shape",
@@ -345,6 +372,12 @@ describe("config validate", () => {
       file: "providers.yaml",
       code: "providers.invalid_enabled",
       mutate: (dir) => rewriteYaml(dir, "providers.yaml", (doc) => { doc.providers.deepseek.enabled = "yes"; }),
+    },
+    {
+      name: "unknown tier provider",
+      file: "providers.yaml",
+      code: "providers.unknown_tier_provider",
+      mutate: (dir) => rewriteYaml(dir, "providers.yaml", (doc) => { doc.defaults.tier_provider.exec = "ghost-provider"; }),
     },
     {
       name: "wrong version",
@@ -416,6 +449,114 @@ describe("config validate", () => {
       }
     });
   }
+
+  test("missing policies/profiles.yaml skips compaction profile value checks", () => {
+    const dir = makeCoreFixture();
+    rmSync(path.join(dir, "policies"), { recursive: true, force: true });
+    rewriteYaml(dir, "models.yaml", (doc) => {
+      doc.models[0].compaction = "inventado";
+    });
+
+    const result = runConfig(["validate", "--core", dir]);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+    const output = JSON.parse(result.stdout) as any;
+    expect(output.ok).toBe(true);
+    expect(
+      output.findings.some(
+        (finding: any) =>
+          finding.code === "models.unknown_compaction" ||
+          finding.code === "models.invalid_compaction",
+      ),
+    ).toBe(false);
+  });
+
+  test("reports cross-validation paths for unknown active_default and tier_provider", () => {
+    const dir = makeCoreFixture();
+    rewriteYaml(dir, "roles.yaml", (doc) => {
+      doc.catalog.active_default.push("ghost-role");
+    });
+    rewriteYaml(dir, "providers.yaml", (doc) => {
+      doc.defaults.tier_provider.review = "ghost-provider";
+    });
+
+    const result = runConfig(["validate", "--core", dir]);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+    const output = JSON.parse(result.stdout) as any;
+    expect(output.ok).toBe(false);
+    const roleFinding = output.findings.find(
+      (finding: any) => finding.code === "roles.unknown_active_default",
+    );
+    expect(roleFinding).toBeDefined();
+    expect(roleFinding.severity).toBe("error");
+    expect(roleFinding.file).toBe("roles.yaml");
+    expect(roleFinding.path).toBe("catalog.active_default[4]");
+    expect(roleFinding.message).toContain("ghost-role");
+
+    const providerFinding = output.findings.find(
+      (finding: any) => finding.code === "providers.unknown_tier_provider",
+    );
+    expect(providerFinding).toBeDefined();
+    expect(providerFinding.severity).toBe("error");
+    expect(providerFinding.file).toBe("providers.yaml");
+    expect(providerFinding.path).toBe("defaults.tier_provider.review");
+    expect(providerFinding.message).toContain("ghost-provider");
+  });
+
+  test("local model with cloud fallback emits non-blocking warning", () => {
+    const dir = makeCoreFixture();
+    rewriteYaml(dir, "models.yaml", (doc) => {
+      const local = doc.models.find(
+        (entry: any) => entry.id === "strata/strata-qwen4-1m",
+      );
+      local.fallbacks = [
+        ...local.fallbacks,
+        "opencode-go/deepseek-v4.1-flash",
+      ];
+    });
+
+    const result = runConfig(["validate", "--core", dir]);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+    const output = JSON.parse(result.stdout) as any;
+    expect(output.ok).toBe(true);
+    const warning = output.findings.find(
+      (finding: any) => finding.code === "model.cloud_fallback_egress",
+    );
+    expect(warning).toBeDefined();
+    expect(warning.severity).toBe("warning");
+    expect(warning.file).toBe("models.yaml");
+    expect(warning.path).toBe("models[3].fallbacks[1]");
+    expect(warning.message).toContain("strata/strata-qwen4-1m");
+    expect(warning.message).toContain("opencode-go/deepseek-v4.1-flash");
+  });
+
+  test("active role using a disabled provider emits non-blocking warning", () => {
+    const dir = makeCoreFixture();
+    rewriteYaml(dir, "providers.yaml", (doc) => {
+      doc.providers["opencode-go"].enabled = false;
+    });
+
+    const result = runConfig(["validate", "--core", dir]);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+    const output = JSON.parse(result.stdout) as any;
+    expect(output.ok).toBe(true);
+    const warnings = output.findings.filter(
+      (finding: any) =>
+        finding.code === "roles.disabled_provider" &&
+        finding.severity === "warning",
+    );
+    expect(warnings.length).toBeGreaterThan(0);
+    const orchestratorWarning = warnings.find((finding: any) =>
+      finding.message.includes("orchestrator"),
+    );
+    expect(orchestratorWarning).toBeDefined();
+    expect(orchestratorWarning.file).toBe("roles.yaml");
+    expect(orchestratorWarning.message).toContain("opencode-go");
+    expect(orchestratorWarning.path).toBe("roles[0].model_ref");
+  });
 
   test("rejects unknown options and missing --core values with exit 1", () => {
     const dir = makeCoreFixture();
@@ -697,7 +838,7 @@ describe("config set-model", () => {
       "set-model",
       "opencode-go/deepseek-v4.1-flash",
       "--compaction",
-      "custom-compaction",
+      "1m",
       "--fallbacks",
       "opencode-go/hy4-flash, opencode-go/deepseek-v4-pro",
       "--dry-run",
@@ -712,7 +853,7 @@ describe("config set-model", () => {
     expect(output.file).toBe(path.join(dir, "models.yaml"));
     expect(output.diff).toContain("--- a/models.yaml\n+++ b/models.yaml\n");
     expect(output.diff).toMatch(/^-    compaction: unprofiled$/m);
-    expect(output.diff).toMatch(/^\+    compaction: custom-compaction$/m);
+    expect(output.diff).toMatch(/^\+    compaction: 1m$/m);
     expect(output.diff).toMatch(/^[-+]      - opencode-go\/deepseek-v4-pro$/m);
     expect(output.diff).toMatch(/^[ -]      - opencode-go\/hy4-flash$/m);
     expect(output.beforeSha256).toBe(sha256(beforeBytes));
@@ -734,7 +875,7 @@ describe("config set-model", () => {
       "set-model",
       targetId,
       "--compaction",
-      "custom-compaction",
+      "1m",
       "--fallbacks",
       "opencode-go/hy4-flash, opencode-go/deepseek-v4-pro",
       "--core",
@@ -748,7 +889,7 @@ describe("config set-model", () => {
     expect(output.file).toBe(modelsPath);
     expect(output.diff).toContain("--- a/models.yaml\n+++ b/models.yaml\n");
     expect(output.diff).toMatch(/^-    compaction: unprofiled$/m);
-    expect(output.diff).toMatch(/^\+    compaction: custom-compaction$/m);
+    expect(output.diff).toMatch(/^\+    compaction: 1m$/m);
     expect(output.diff).toMatch(/^[-+]      - opencode-go\/deepseek-v4-pro$/m);
     expect(output.diff).toMatch(/^[ -]      - opencode-go\/hy4-flash$/m);
 
@@ -766,7 +907,7 @@ describe("config set-model", () => {
 
     const updated = parse(afterText) as any;
     const model = updated.models.find((entry: any) => entry.id === targetId);
-    expect(model.compaction).toBe("custom-compaction");
+    expect(model.compaction).toBe("1m");
     expect(model.fallbacks).toEqual([
       "opencode-go/hy4-flash",
       "opencode-go/deepseek-v4-pro",
@@ -774,7 +915,7 @@ describe("config set-model", () => {
 
     const expected = JSON.parse(JSON.stringify(original));
     const expectedModel = expected.models.find((entry: any) => entry.id === targetId);
-    expectedModel.compaction = "custom-compaction";
+    expectedModel.compaction = "1m";
     expectedModel.fallbacks = [
       "opencode-go/hy4-flash",
       "opencode-go/deepseek-v4-pro",
@@ -810,7 +951,7 @@ describe("config set-model", () => {
     expect(backupNames(dir, "models.yaml")).toEqual([]);
   });
 
-  test("rejects invalid fallbacks, empty lists/items, and empty compaction without writes", () => {
+  test("rejects invalid fallbacks, empty items, and empty compaction without writes", () => {
     const cases: Array<{ name: string; args: string[]; pattern: RegExp }> = [
       {
         name: "unknown fallback",
@@ -841,11 +982,6 @@ describe("config set-model", () => {
           "opencode-go/hy4-flash,opencode-go/hy4-flash",
         ],
         pattern: /duplicate|models\.duplicate_fallback/i,
-      },
-      {
-        name: "empty fallbacks",
-        args: ["set-model", "opencode-go/deepseek-v4.1-flash", "--fallbacks", ""],
-        pattern: /fallbacks|empty|value/i,
       },
       {
         name: "empty fallback item",
@@ -933,6 +1069,291 @@ describe("config set-model", () => {
     );
     expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
     expect(backupNames(dir, "models.yaml")).toEqual([]);
+  });
+
+  test("--clear-fallbacks and --fallbacks \"\" write [] as valid YAML and preserve comments", () => {
+    const clearDir = makeCoreFixture();
+    const clearBeforeBytes = readBytes(clearDir, "models.yaml");
+    const clearBeforeText = readText(clearDir, "models.yaml");
+    const clearComments = clearBeforeText
+      .split("\n")
+      .filter((line) => line.includes("#"));
+    const clearResult = runConfig([
+      "set-model",
+      "opencode-go/deepseek-v4.1-flash",
+      "--clear-fallbacks",
+      "--core",
+      clearDir,
+    ]);
+    expect(clearResult.status).toBe(0);
+    expect(clearResult.stderr).toBe("");
+    const clearOutput = JSON.parse(clearResult.stdout) as any;
+    expect(clearOutput.changed).toBe(true);
+    expect(clearOutput.diff).toMatch(/^-    fallbacks:$/m);
+    expect(clearOutput.diff).toMatch(/^\+    fallbacks: \[\]$/m);
+    expect(typeof clearOutput.backupPath).toBe("string");
+    expect(readFileSync(clearOutput.backupPath).equals(clearBeforeBytes)).toBe(true);
+    const clearUpdated = parse(readText(clearDir, "models.yaml")) as any;
+    const cleared = clearUpdated.models.find(
+      (entry: any) => entry.id === "opencode-go/deepseek-v4.1-flash",
+    );
+    expect(Array.isArray(cleared.fallbacks)).toBe(true);
+    expect(cleared.fallbacks).toEqual([]);
+    expect(cleared.compaction).toBe("unprofiled");
+    expect(cleared.status).toBe("available");
+    expect(
+      readText(clearDir, "models.yaml")
+        .split("\n")
+        .filter((line) => line.includes("#")),
+    ).toEqual(clearComments);
+
+    const emptyArgDir = makeCoreFixture();
+    const emptyArgBefore = readBytes(emptyArgDir, "models.yaml");
+    const emptyArgResult = runConfig([
+      "set-model",
+      "opencode-go/hy4-flash",
+      "--fallbacks",
+      "",
+      "--core",
+      emptyArgDir,
+    ]);
+    expect(emptyArgResult.status).toBe(0);
+    expect(emptyArgResult.stderr).toBe("");
+    const emptyArgOutput = JSON.parse(emptyArgResult.stdout) as any;
+    expect(emptyArgOutput.changed).toBe(true);
+    expect(typeof emptyArgOutput.backupPath).toBe("string");
+    expect(readFileSync(emptyArgOutput.backupPath).equals(emptyArgBefore)).toBe(true);
+    const emptyArgUpdated = parse(readText(emptyArgDir, "models.yaml")) as any;
+    const emptyArgModel = emptyArgUpdated.models.find(
+      (entry: any) => entry.id === "opencode-go/hy4-flash",
+    );
+    expect(Array.isArray(emptyArgModel.fallbacks)).toBe(true);
+    expect(emptyArgModel.fallbacks).toEqual([]);
+
+    const inlineDir = makeCoreFixture();
+    const inlineText = readText(inlineDir, "models.yaml");
+    const inlineSource = inlineText.replace(
+      "    fallbacks:\n      - opencode-go/deepseek-v4-pro\n      - opencode-go/hy4-flash\n",
+      "    fallbacks: [opencode-go/deepseek-v4-pro, opencode-go/hy4-flash]\n",
+    );
+    expect(inlineSource).not.toBe(inlineText);
+    writeText(inlineDir, "models.yaml", inlineSource);
+    const inlineComments = inlineSource
+      .split("\n")
+      .filter((line) => line.includes("#"));
+    const inlineResult = runConfig([
+      "set-model",
+      "opencode-go/deepseek-v4.1-flash",
+      "--clear-fallbacks",
+      "--core",
+      inlineDir,
+    ]);
+    expect(inlineResult.status).toBe(0);
+    expect(inlineResult.stderr).toBe("");
+    const inlineOutput = JSON.parse(inlineResult.stdout) as any;
+    expect(inlineOutput.changed).toBe(true);
+    expect(inlineOutput.diff).toMatch(
+      /^-    fallbacks: \[opencode-go\/deepseek-v4-pro, opencode-go\/hy4-flash\]$/m,
+    );
+    expect(inlineOutput.diff).toMatch(/^\+    fallbacks: \[\]$/m);
+    const inlineUpdated = parse(readText(inlineDir, "models.yaml")) as any;
+    expect(
+      inlineUpdated.models.find(
+        (entry: any) => entry.id === "opencode-go/deepseek-v4.1-flash",
+      ).fallbacks,
+    ).toEqual([]);
+    expect(
+      readText(inlineDir, "models.yaml")
+        .split("\n")
+        .filter((line) => line.includes("#")),
+    ).toEqual(inlineComments);
+  });
+
+  test("rejects --clear-fallbacks together with --fallbacks without writes", () => {
+    const dir = makeCoreFixture();
+    const beforeBytes = readBytes(dir, "models.yaml");
+    expectCliError(
+      runConfig([
+        "set-model",
+        "opencode-go/deepseek-v4.1-flash",
+        "--clear-fallbacks",
+        "--fallbacks",
+        "opencode-go/hy4-flash",
+        "--core",
+        dir,
+      ]),
+      /clear-fallbacks|fallbacks|combined|together/i,
+    );
+    expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
+    expect(backupNames(dir, "models.yaml")).toEqual([]);
+  });
+
+  test("rejects unknown and non-selectable compaction profiles without writes", () => {
+    for (const value of ["inventado", "seq-256k"]) {
+      const dir = makeCoreFixture();
+      const beforeBytes = readBytes(dir, "models.yaml");
+      expectCliError(
+        runConfig([
+          "set-model",
+          "opencode-go/deepseek-v4.1-flash",
+          "--compaction",
+          value,
+          "--core",
+          dir,
+        ]),
+        /unknown_compaction|not an allowed|profile/i,
+      );
+      expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
+      expect(backupNames(dir, "models.yaml")).toEqual([]);
+    }
+  });
+
+  test("local model with cloud fallback previews and applies with warning", () => {
+    const previewDir = makeCoreFixture();
+    const previewBefore = readBytes(previewDir, "models.yaml");
+    const preview = runConfig([
+      "set-model",
+      "strata/strata-qwen4-1m",
+      "--fallbacks",
+      "opencode-go/deepseek-v4.1-flash",
+      "--dry-run",
+      "--core",
+      previewDir,
+    ]);
+    expect(preview.status).toBe(0);
+    expect(preview.stderr).toBe("");
+    const previewOutput = JSON.parse(preview.stdout) as any;
+    expect(previewOutput.changed).toBe(true);
+    expect(Array.isArray(previewOutput.warnings)).toBe(true);
+    const previewWarning = previewOutput.warnings.find(
+      (entry: any) => entry.code === "model.cloud_fallback_egress",
+    );
+    expect(previewWarning).toBeDefined();
+    expect(previewWarning.message).toContain("strata/strata-qwen4-1m");
+    expect(previewWarning.message).toContain("opencode-go/deepseek-v4.1-flash");
+    expect("backupPath" in previewOutput).toBe(false);
+    expect(readBytes(previewDir, "models.yaml").equals(previewBefore)).toBe(true);
+    expect(backupNames(previewDir, "models.yaml")).toEqual([]);
+
+    const applyDir = makeCoreFixture();
+    const apply = runConfig([
+      "set-model",
+      "strata/strata-qwen4-1m",
+      "--fallbacks",
+      "opencode-go/deepseek-v4.1-flash",
+      "--core",
+      applyDir,
+    ]);
+    expect(apply.status).toBe(0);
+    expect(apply.stderr).toBe("");
+    const applyOutput = JSON.parse(apply.stdout) as any;
+    expect(applyOutput.changed).toBe(true);
+    expect(
+      applyOutput.warnings.some(
+        (entry: any) => entry.code === "model.cloud_fallback_egress",
+      ),
+    ).toBe(true);
+    expect(typeof applyOutput.backupPath).toBe("string");
+    const updated = parse(readText(applyDir, "models.yaml")) as any;
+    expect(
+      updated.models.find(
+        (entry: any) => entry.id === "strata/strata-qwen4-1m",
+      ).fallbacks,
+    ).toEqual(["opencode-go/deepseek-v4.1-flash"]);
+  });
+
+  test("local->local and cloud->cloud fallbacks do not emit the egress warning", () => {
+    const localDir = makeCoreFixture();
+    const local = runConfig([
+      "set-model",
+      "strata/strata-qwen4-1m",
+      "--fallbacks",
+      "llama/muse-glimmer-1.5",
+      "--dry-run",
+      "--core",
+      localDir,
+    ]);
+    expect(local.status).toBe(0);
+    const localOutput = JSON.parse(local.stdout) as any;
+    expect(localOutput.changed).toBe(true);
+    const localWarnings = localOutput.warnings ?? [];
+    expect(
+      localWarnings.some(
+        (entry: any) => entry.code === "model.cloud_fallback_egress",
+      ),
+    ).toBe(false);
+
+    const cloudDir = makeCoreFixture();
+    const cloud = runConfig([
+      "set-model",
+      "opencode-go/deepseek-v4.1-flash",
+      "--fallbacks",
+      "opencode-go/hy4-flash",
+      "--dry-run",
+      "--core",
+      cloudDir,
+    ]);
+    expect(cloud.status).toBe(0);
+    const cloudOutput = JSON.parse(cloud.stdout) as any;
+    expect(cloudOutput.changed).toBe(true);
+    const cloudWarnings = cloudOutput.warnings ?? [];
+    expect(
+      cloudWarnings.some(
+        (entry: any) => entry.code === "model.cloud_fallback_egress",
+      ),
+    ).toBe(false);
+  });
+
+  test("no-op mutation validates current config and throws on pre-existing errors", () => {
+    const dir = makeCoreFixture();
+    rewriteYaml(dir, "roles.yaml", (doc) => {
+      doc.catalog.active_min = 99;
+    });
+    const beforeRoles = readBytes(dir, "roles.yaml");
+    const beforeModels = readBytes(dir, "models.yaml");
+    const beforeProviders = readBytes(dir, "providers.yaml");
+
+    expectCliError(
+      runConfig([
+        "set-role",
+        "orchestrator",
+        "--model",
+        "opencode-go/deepseek-v4.1-flash",
+        "--core",
+        dir,
+      ]),
+      /validation|active_count|active role count/i,
+    );
+    expect(readBytes(dir, "roles.yaml").equals(beforeRoles)).toBe(true);
+    expect(backupNames(dir, "roles.yaml")).toEqual([]);
+
+    expectCliError(
+      runConfig([
+        "set-model",
+        "opencode-go/deepseek-v4.1-flash",
+        "--compaction",
+        "unprofiled",
+        "--core",
+        dir,
+      ]),
+      /validation|active_count|active role count/i,
+    );
+    expect(readBytes(dir, "models.yaml").equals(beforeModels)).toBe(true);
+    expect(backupNames(dir, "models.yaml")).toEqual([]);
+
+    expectCliError(
+      runConfig([
+        "set-provider-enabled",
+        "deepseek",
+        "--enabled",
+        "false",
+        "--core",
+        dir,
+      ]),
+      /validation|active_count|active role count/i,
+    );
+    expect(readBytes(dir, "providers.yaml").equals(beforeProviders)).toBe(true);
+    expect(backupNames(dir, "providers.yaml")).toEqual([]);
   });
 });
 
@@ -1036,7 +1457,12 @@ describe("config set-provider-enabled", () => {
     expect(disabled.stderr).toBe("");
     const output = JSON.parse(disabled.stdout) as any;
     expect(output.changed).toBe(true);
-    expect("warnings" in output).toBe(false);
+    expect(Array.isArray(output.warnings)).toBe(true);
+    const disabledWarning = output.warnings.find(
+      (entry: any) => entry.code === "roles.disabled_provider",
+    );
+    expect(disabledWarning).toBeDefined();
+    expect(disabledWarning.message).toMatch(/orchestrator|opencode-go/);
     expect(output.diff).toMatch(/^-    enabled: true$/m);
     expect(output.diff).toMatch(/^\+    enabled: false$/m);
     const updated = parse(readText(dir, "providers.yaml")) as any;

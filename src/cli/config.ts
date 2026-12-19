@@ -172,26 +172,44 @@ function runSetModelCommand(args: readonly string[]): number {
   const parsed = parseConfigArgs(
     args,
     ["--core", "--compaction", "--fallbacks"],
-    ["--dry-run", "--no-backup"],
+    ["--dry-run", "--no-backup", "--clear-fallbacks"],
+    ["--fallbacks"],
   );
   const modelId = requireSinglePositional(parsed.positionals, "model id");
   const compaction = parsed.values["--compaction"];
   const fallbacksRaw = parsed.values["--fallbacks"];
+  const clearFallbacks = parsed.switches.has("--clear-fallbacks");
 
-  if (compaction === undefined && fallbacksRaw === undefined) {
-    throw new Error("set-model requires at least one of --compaction or --fallbacks");
+  if (clearFallbacks && fallbacksRaw !== undefined) {
+    throw new Error("--clear-fallbacks cannot be combined with --fallbacks");
+  }
+  if (
+    compaction === undefined &&
+    fallbacksRaw === undefined &&
+    !clearFallbacks
+  ) {
+    throw new Error(
+      "set-model requires at least one of --compaction, --fallbacks, or --clear-fallbacks",
+    );
   }
   if (compaction !== undefined && compaction.trim().length === 0) {
     throw new Error("--compaction requires a non-empty value");
   }
 
   let fallbacks: string[] | undefined;
-  if (fallbacksRaw !== undefined) {
-    const items = fallbacksRaw.split(",").map((item) => item.trim());
-    if (items.length === 0 || items.some((item) => item.length === 0)) {
-      throw new Error("--fallbacks must contain non-empty model ids");
+  if (clearFallbacks) {
+    fallbacks = [];
+  } else if (fallbacksRaw !== undefined) {
+    const trimmed = fallbacksRaw.trim();
+    if (trimmed.length === 0) {
+      fallbacks = [];
+    } else {
+      const items = fallbacksRaw.split(",").map((item) => item.trim());
+      if (items.some((item) => item.length === 0)) {
+        throw new Error("--fallbacks must contain non-empty model ids");
+      }
+      fallbacks = items;
     }
-    fallbacks = items;
   }
 
   const input: SetModelInput = {

@@ -1,6 +1,4 @@
-import { readFileSync } from "node:fs";
 import * as path from "node:path";
-import { parse as parseYaml } from "yaml";
 import {
   readConfigDocument,
   setModel,
@@ -13,6 +11,7 @@ import {
   type SetRoleInput,
 } from "../management";
 import {
+  loadCompactionProfileOptions,
   validateCoreDir,
   type CoreValidationResult,
 } from "../validation";
@@ -185,28 +184,7 @@ function isDown(key: string): boolean {
 }
 
 function profileCompactionOptions(coreDir: string): string[] {
-  const profilesPath = path.join(coreDir, "policies", "profiles.yaml");
-  let raw: string;
-  try {
-    raw = readFileSync(profilesPath, "utf8");
-  } catch {
-    return [];
-  }
-  let doc: unknown;
-  try {
-    doc = parseYaml(raw);
-  } catch {
-    return [];
-  }
-  if (!isPlainObject(doc) || !isPlainObject(doc["profiles"])) return [];
-  const options: string[] = ["unprofiled"];
-  for (const [key, value] of Object.entries(doc["profiles"])) {
-    if (!isPlainObject(value)) continue;
-    if (value["kind"] === "external_manual") continue;
-    if (value["selectable"] === false) continue;
-    options.push(key);
-  }
-  return options;
+  return loadCompactionProfileOptions(coreDir) ?? [];
 }
 
 export function compactionOptions(
@@ -706,11 +684,17 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     const input: SetRoleInput = {
       coreDir,
       roleId: current.id,
-      model: roleStaged.modelRef,
-      tier: roleStaged.tier,
-      active: roleStaged.active,
       dryRun: true,
     };
+    if (roleStaged.modelRef !== current.modelRef) {
+      input.model = roleStaged.modelRef;
+    }
+    if (roleStaged.tier !== toRoleTier(current.tier)) {
+      input.tier = roleStaged.tier;
+    }
+    if (roleStaged.active !== current.active) {
+      input.active = roleStaged.active;
+    }
     try {
       const result = setRole(input);
       if (!result.changed) {
@@ -745,10 +729,14 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     const input: SetModelInput = {
       coreDir,
       modelId: current.id,
-      compaction: modelStaged.compaction,
-      fallbacks: [...modelStaged.fallbacks],
       dryRun: true,
     };
+    if (modelStaged.compaction !== current.compaction) {
+      input.compaction = modelStaged.compaction;
+    }
+    if (!arraysEqual(modelStaged.fallbacks, current.fallbacks)) {
+      input.fallbacks = [...modelStaged.fallbacks];
+    }
     try {
       const result = setModel(input);
       if (!result.changed) {

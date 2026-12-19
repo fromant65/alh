@@ -180,6 +180,95 @@ models:
     expect(lines[commentIndex + 1]).toBe("    status: available");
   });
 
+  test("replacing a block fallback list with zero items writes valid [] and preserves comments", () => {
+    const dir = writeMinimalCore(`version: 1
+status: draft
+models:
+  - id: m1
+    provider: p1
+    fallbacks:
+      - m2 # item comment
+      # keep this comment
+    status: available
+  - id: m2
+    provider: p1
+    status: available
+`);
+
+    const result = setModel({
+      coreDir: dir,
+      modelId: "m1",
+      fallbacks: [],
+    });
+    expect(result.changed).toBe(true);
+
+    const afterText = readFileSync(path.join(dir, "models.yaml"), "utf8");
+    const updated = parse(afterText) as any;
+    expect(Array.isArray(updated.models[0].fallbacks)).toBe(true);
+    expect(updated.models[0].fallbacks).toEqual([]);
+    expect(updated.models[0].status).toBe("available");
+    const lines = afterText.split("\n");
+    const commentIndex = lines.indexOf("      # keep this comment");
+    expect(commentIndex).toBeGreaterThan(0);
+    expect(lines[commentIndex - 1]).toBe("    fallbacks: []");
+    expect(lines[commentIndex + 1]).toBe("    status: available");
+  });
+
+  test("clearing an inline fallback list writes valid [] and keeps comments", () => {
+    const dir = writeMinimalCore(`version: 1
+status: draft
+models:
+  - id: m1
+    provider: p1
+    fallbacks: [m2] # inline comment
+    status: available
+  - id: m2
+    provider: p1
+    status: available
+`);
+
+    const result = setModel({
+      coreDir: dir,
+      modelId: "m1",
+      fallbacks: [],
+    });
+    expect(result.changed).toBe(true);
+
+    const afterText = readFileSync(path.join(dir, "models.yaml"), "utf8");
+    const updated = parse(afterText) as any;
+    expect(Array.isArray(updated.models[0].fallbacks)).toBe(true);
+    expect(updated.models[0].fallbacks).toEqual([]);
+    expect(updated.models[0].status).toBe("available");
+    expect(afterText).toMatch(/^    fallbacks: \[\] # inline comment$/m);
+  });
+
+  test("inserting empty fallbacks on a model without the field writes valid []", () => {
+    const dir = writeMinimalCore(`version: 1
+status: draft
+models:
+  - id: m1
+    provider: p1
+    status: available
+  - id: m2
+    provider: p1
+    status: available
+`);
+
+    const result = setModel({
+      coreDir: dir,
+      modelId: "m1",
+      fallbacks: [],
+    });
+    expect(result.changed).toBe(true);
+
+    const afterText = readFileSync(path.join(dir, "models.yaml"), "utf8");
+    const updated = parse(afterText) as any;
+    expect(Array.isArray(updated.models[0].fallbacks)).toBe(true);
+    expect(updated.models[0].fallbacks).toEqual([]);
+    expect(updated.models[0].status).toBe("available");
+    expect(afterText).toMatch(/^    fallbacks: \[\]$/m);
+  });
+
   test("replacing a null scalar emits valid YAML with separated value", () => {
     const dir = writeMinimalCore(`version: 1
 status: draft

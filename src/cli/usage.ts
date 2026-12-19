@@ -37,7 +37,7 @@ commands:
                           validate roles, models, and providers configuration
   config set-role <role-id> [--model <ref>] [--tier <level>] [--active <true|false>] [--dry-run] [--no-backup]
                           update a role field with diff preview and backup
-  config set-model <model-id> [--compaction <value>] [--fallbacks <id,id,...>] [--dry-run] [--no-backup]
+  config set-model <model-id> [--compaction <value>] [--fallbacks <id,id,...>] [--clear-fallbacks] [--dry-run] [--no-backup]
                           update model compaction or fallbacks with diff preview and backup
   config set-provider-enabled <provider-id> --enabled <true|false> [--dry-run] [--no-backup]
                           enable or disable a provider with diff preview and backup

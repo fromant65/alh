@@ -8,9 +8,11 @@ export function parseConfigArgs(
   args: readonly string[],
   valueFlags: readonly string[],
   booleanFlags: readonly string[] = [],
+  allowEmptyValueFlags: readonly string[] = [],
 ): ParsedConfigArgs {
   const valueFlagSet = new Set(valueFlags);
   const booleanFlagSet = new Set(booleanFlags);
+  const allowEmptyValueFlagSet = new Set(allowEmptyValueFlags);
   const values: Record<string, string> = {};
   const switches = new Set<string>();
   const positionals: string[] = [];
@@ -40,15 +42,22 @@ export function parseConfigArgs(
       throw new Error(`unknown option: ${name}`);
     }
 
+    const allowEmptyValue = allowEmptyValueFlagSet.has(name);
     if (equalsIndex !== -1) {
       const value = arg.slice(equalsIndex + 1);
-      if (value.length === 0) throw new Error(`option ${name} requires a value`);
+      if (value.length === 0 && !allowEmptyValue) {
+        throw new Error(`option ${name} requires a value`);
+      }
       values[name] = value;
       continue;
     }
 
     const next = args[index + 1];
-    if (next === undefined || next.length === 0 || next.startsWith("--")) {
+    if (
+      next === undefined ||
+      (next.length === 0 && !allowEmptyValue) ||
+      next.startsWith("--")
+    ) {
       throw new Error(`option ${name} requires a value`);
     }
     values[name] = next;

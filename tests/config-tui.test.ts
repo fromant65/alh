@@ -863,8 +863,9 @@ describe("config TUI models flow", () => {
     expect(backupNames(noChangeDir, "models.yaml")).toEqual([]);
   });
 
-  test("empty fallbacks fail preview validation on edit without writing or backups", () => {
+  test("empty fallbacks preview, apply as [] with backup/reload, and validate clean", () => {
     const dir = makeCoreFixture();
+    const modelsPath = path.join(dir, "models.yaml");
     const beforeBytes = readBytes(dir, "models.yaml");
     const app = createConfigTui({ coreDir: dir });
 
@@ -888,14 +889,161 @@ describe("config TUI models flow", () => {
     view = press(app, "DOWN");
     expect(selectedLine(view)).toContain("Preview & apply");
     view = press(app, "ENTER");
-    expect(view.split("\n")[0]).toBe(
-      "alh config > Models > Edit opencode-go/deepseek-v4.1-flash",
-    );
-    expect(view).toContain("Preview & apply");
-    expect(view).toMatch(/fallback|empty/i);
-    expect(view).toMatch(/error|requires/i);
+    expect(view).toContain("--- a/models.yaml");
+    expect(view).toContain("+++ b/models.yaml");
+    expect(view).toMatch(/^-    fallbacks:$/m);
+    expect(view).toMatch(/^\+    fallbacks: \[\]$/m);
+    expect(view).not.toMatch(/validation failed|candidate validation/i);
     expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
     expect(backupNames(dir, "models.yaml")).toEqual([]);
+
+    view = press(app, "char:y");
+    expect(view).toContain("Applied models.yaml");
+    expect(view).toContain("backup");
+    expect(view).toContain("fallbacks=0 []");
+    const backups = backupNames(dir, "models.yaml");
+    expect(backups.length).toBe(1);
+    expect(readFileSync(path.join(dir, backups[0]!)).equals(beforeBytes)).toBe(true);
+    const updated = parse(readText(dir, "models.yaml")) as any;
+    const model = updated.models.find(
+      (entry: any) => entry.id === "opencode-go/deepseek-v4.1-flash",
+    );
+    expect(Array.isArray(model.fallbacks)).toBe(true);
+    expect(model.fallbacks).toEqual([]);
+    expect(readText(dir, "models.yaml")).toContain("# core/models.yaml");
+    expect(existsSync(modelsPath)).toBe(true);
+
+    const cliResult = runCli(["config", "validate", "--core", dir]);
+    expect(cliResult.status).toBe(0);
+    expect(cliResult.stderr).toBe("");
+    const validation = JSON.parse(cliResult.stdout) as any;
+    expect(validation.ok).toBe(true);
+    expect(validation.findings).toEqual([]);
+  });
+
+  test("compaction-only edit on model with empty fallbacks succeeds without adding fallbacks", () => {
+    const dir = makeCoreFixture();
+    rewriteYaml(dir, "models.yaml", (doc) => {
+      const model = doc.models.find(
+        (entry: any) => entry.id === "strata/strata-qwen4-1m",
+      );
+      model.fallbacks = [];
+    });
+    const beforeBytes = readBytes(dir, "models.yaml");
+    const app = createConfigTui({ coreDir: dir });
+
+    openModels(app);
+    pressRepeated(app, "DOWN", 3);
+    let view = press(app, "ENTER");
+    expect(selectedLine(view)).toContain("Compaction: 1m");
+    expect(view).toContain("Fallbacks: (none)");
+    view = press(app, "ENTER");
+    view = press(app, "UP");
+    expect(selectedLine(view)).toContain("unprofiled");
+    view = press(app, "ENTER");
+    expect(view).toContain("Compaction: unprofiled");
+    view = pressRepeated(app, "DOWN", 2);
+    expect(selectedLine(view)).toContain("Preview & apply");
+    view = press(app, "ENTER");
+    expect(view).toContain("--- a/models.yaml");
+    expect(view).toMatch(/^-    compaction: 1m$/m);
+    expect(view).toMatch(/^\+    compaction: unprofiled$/m);
+    expect(view).not.toMatch(/^[+-].*fallbacks:/m);
+    expect(view).not.toMatch(/validation failed|candidate validation/i);
+    expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
+    expect(backupNames(dir, "models.yaml")).toEqual([]);
+
+    view = press(app, "char:y");
+    expect(view).toContain("Applied models.yaml");
+    expect(view).toContain("backup");
+    expect(view).toContain("compaction=unprofiled");
+    const updated = parse(readText(dir, "models.yaml")) as any;
+    const model = updated.models.find(
+      (entry: any) => entry.id === "strata/strata-qwen4-1m",
+    );
+    expect(model.compaction).toBe("unprofiled");
+    expect(model.fallbacks).toEqual([]);
+    expect(backupNames(dir, "models.yaml").length).toBe(1);
+  });
+
+  test("compaction-only preview does not add fallbacks when the field is absent", () => {
+    const dir = makeCoreFixture();
+    rewriteYaml(dir, "models.yaml", (doc) => {
+      const model = doc.models.find(
+        (entry: any) => entry.id === "strata/strata-qwen4-1m",
+      );
+      delete model.fallbacks;
+    });
+    const beforeBytes = readBytes(dir, "models.yaml");
+    const app = createConfigTui({ coreDir: dir });
+
+    openModels(app);
+    pressRepeated(app, "DOWN", 3);
+    let view = press(app, "ENTER");
+    view = press(app, "ENTER");
+    view = press(app, "UP");
+    view = press(app, "ENTER");
+    expect(view).toContain("Compaction: unprofiled");
+    view = pressRepeated(app, "DOWN", 2);
+    view = press(app, "ENTER");
+    expect(view).toContain("--- a/models.yaml");
+    expect(view).toMatch(/^-    compaction: 1m$/m);
+    expect(view).toMatch(/^\+    compaction: unprofiled$/m);
+    expect(view).not.toMatch(/^[+-].*fallbacks:/m);
+    view = press(app, "char:y");
+    expect(view).toContain("Applied models.yaml");
+    const updated = parse(readText(dir, "models.yaml")) as any;
+    const model = updated.models.find(
+      (entry: any) => entry.id === "strata/strata-qwen4-1m",
+    );
+    expect(model.compaction).toBe("unprofiled");
+    expect("fallbacks" in model).toBe(false);
+    expect(backupNames(dir, "models.yaml").length).toBe(1);
+    expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(false);
+  });
+
+  test("local model with cloud fallback previews warning, applies, and surfaces validation warning", () => {
+    const dir = makeCoreFixture();
+    const beforeBytes = readBytes(dir, "models.yaml");
+    const app = createConfigTui({ coreDir: dir });
+
+    openModels(app);
+    pressRepeated(app, "DOWN", 3);
+    press(app, "ENTER");
+    press(app, "DOWN");
+    let view = press(app, "ENTER");
+    expect(listRows(view)[0]).toBe("[ ] opencode-go/deepseek-v4.1-flash");
+    view = press(app, "char: ");
+    view = press(app, "ENTER");
+    view = press(app, "DOWN");
+    expect(selectedLine(view)).toContain("Preview & apply");
+    view = press(app, "ENTER");
+    expect(view).toContain("WARNING [model.cloud_fallback_egress]:");
+    expect(view).toContain("strata/strata-qwen4-1m");
+    expect(view).toContain("opencode-go/deepseek-v4.1-flash");
+    expect(view).toContain("--- a/models.yaml");
+    expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
+    expect(backupNames(dir, "models.yaml")).toEqual([]);
+
+    view = press(app, "char:y");
+    expect(view).toContain("Applied models.yaml");
+    expect(view).toContain("backup");
+    expect(view).toContain("WARNING [model.cloud_fallback_egress]:");
+    expect(backupNames(dir, "models.yaml").length).toBe(1);
+    const updated = parse(readText(dir, "models.yaml")) as any;
+    const model = updated.models.find(
+      (entry: any) => entry.id === "strata/strata-qwen4-1m",
+    );
+    expect(model.fallbacks).toContain("opencode-go/deepseek-v4.1-flash");
+
+    view = press(app, "ESCAPE");
+    expect(view).toContain("Roles (10)");
+    view = openValidate(app);
+    expect(view).toContain("warning [model.cloud_fallback_egress]");
+    expect(view).toContain("models.yaml");
+    expect(view).toContain("strata/strata-qwen4-1m");
+    expect(view).toContain("opencode-go/deepseek-v4.1-flash");
+    expect(view).toContain("ok");
   });
 
   test("q/Ctrl-C quit from checklist and small terminals render and scroll safely", () => {

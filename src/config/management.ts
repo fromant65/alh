@@ -21,6 +21,7 @@ import { unifiedDiff } from "./diff";
 import {
   CONFIG_FILE_KEYS,
   CONFIG_FILE_NAMES,
+  loadCompactionProfileOptions,
   validateConfigDocuments,
   type ConfigDocuments,
   type ConfigFileKey,
@@ -322,6 +323,18 @@ function scalarFieldEdit(
   return fieldInsertionEdit(mapNode, key, value, originalText, label);
 }
 
+function findCommentStart(text: string): number {
+  for (let index = 0; index < text.length; index += 1) {
+    if (
+      text[index] === "#" &&
+      (index === 0 || /\s/.test(text[index - 1] ?? ""))
+    ) {
+      return index;
+    }
+  }
+  return -1;
+}
+
 function sequenceReplacementEdit(
   seqNode: unknown,
   items: readonly string[],
@@ -334,6 +347,35 @@ function sequenceReplacementEdit(
   if (originalSlice.trimStart().startsWith("[")) {
     const replacement = `[${items.map((item) => serializeScalar(item)).join(", ")}]`;
     return { start: range[0], end: range[1], replacement };
+  }
+  if (items.length === 0) {
+    const seqLineStart = originalText.lastIndexOf("\n", range[0] - 1) + 1;
+    if (seqLineStart > 0) {
+      const keyLineEnd = seqLineStart - 1;
+      const keyLineStart =
+        originalText.lastIndexOf("\n", keyLineEnd - 1) + 1;
+      const keyLine = originalText
+        .slice(keyLineStart, keyLineEnd)
+        .replace(/\r$/, "");
+      const commentIndex = findCommentStart(keyLine);
+      const beforeComment =
+        commentIndex === -1 ? keyLine : keyLine.slice(0, commentIndex);
+      const comment = commentIndex === -1 ? "" : keyLine.slice(commentIndex);
+      const trimmed = beforeComment.replace(/[ \t]+$/, "");
+      if (trimmed.endsWith(":")) {
+        const spacing = comment.length > 0 ? " " : "";
+        return {
+          start: keyLineStart,
+          end: range[1],
+          replacement: `${trimmed} []${spacing}${comment}${newline}`,
+        };
+      }
+    }
+    return {
+      start: range[0],
+      end: range[1],
+      replacement: `[]${newline}`,
+    };
   }
   const lineStart = originalText.lastIndexOf("\n", range[0] - 1) + 1;
   const indent = " ".repeat(Math.max(0, range[0] - lineStart));
@@ -359,6 +401,13 @@ function sequenceInsertionEdit(
   const indent = mappingIndent(mapNode, originalText, label);
   const insertAt = mappingInsertionPoint(mapNode, originalText, label);
   const prefix = insertAt > 0 && originalText[insertAt - 1] !== "\n" ? newline : "";
+  if (items.length === 0) {
+    return {
+      start: insertAt,
+      end: insertAt,
+      replacement: `${prefix}${indent}${key}: []${newline}`,
+    };
+  }
   const lines = items
     .map((item) => `${indent}  - ${serializeScalar(item)}${newline}`)
     .join("");
@@ -473,7 +522,30 @@ function validateCandidate(
       loadFindings.push(loaded.finding);
     }
   }
-  return [...loadFindings, ...validateConfigDocuments(docs)];
+  const compactionOptions = loadCompactionProfileOptions(coreDir);
+  const documentFindings =
+    compactionOptions === undefined
+      ? validateConfigDocuments(docs)
+      : validateConfigDocuments(docs, {
+          allowedCompactionValues: new Set(compactionOptions),
+        });
+  return [...loadFindings, ...documentFindings];
+}
+
+function throwValidationErrors(errors: readonly ValidationFinding[]): void {
+  if (errors.length === 0) return;
+  const details = errors
+    .map((finding) => `${finding.file} [${finding.code}]: ${finding.message}`)
+    .join("; ");
+  throw new Error(`candidate validation failed: ${details}`);
+}
+
+function validationWarnings(
+  findings: readonly ValidationFinding[],
+): MutationWarning[] {
+  return findings
+    .filter((finding) => finding.severity === "warning")
+    .map((finding) => ({ code: finding.code, message: finding.message }));
 }
 
 function writeAtomically(filePath: string, bytes: Buffer, mode: number): void {
@@ -507,6 +579,15 @@ function finishMutation(
   warnings: MutationWarning[] = [],
 ): MutationResult {
   if (!changed) {
+    const findings = validateCandidate(
+      context.coreDir,
+      context.targetKey,
+      context.doc.toJS(),
+    );
+    throwValidationErrors(
+      findings.filter((finding) => finding.severity === "error"),
+    );
+    const allWarnings = [...warnings, ...validationWarnings(findings)];
     const hash = sha256(context.originalBytes);
     const result: MutationResult = {
       changed: false,
@@ -516,7 +597,7 @@ function finishMutation(
       beforeSha256: hash,
       afterSha256: hash,
     };
-    if (warnings.length > 0) result.warnings = warnings;
+    if (allWarnings.length > 0) result.warnings = allWarnings;
     return result;
   }
 
@@ -531,18 +612,10 @@ function finishMutation(
     context.targetKey,
     candidateDoc.toJS(),
   );
-  const errors = findings.filter((finding) => finding.severity === "error");
-  if (errors.length > 0) {
-    const details = errors
-      .map((finding) => `${finding.file} [${finding.code}]: ${finding.message}`)
-      .join("; ");
-    throw new Error(`candidate validation failed: ${details}`);
-  }
-
-  const validationWarnings = findings
-    .filter((finding) => finding.severity === "warning")
-    .map((finding) => ({ code: finding.code, message: finding.message }));
-  const allWarnings = [...warnings, ...validationWarnings];
+  throwValidationErrors(
+    findings.filter((finding) => finding.severity === "error"),
+  );
+  const allWarnings = [...warnings, ...validationWarnings(findings)];
 
   const candidateBytes = Buffer.from(candidateText, "utf8");
   const beforeSha256 = sha256(context.originalBytes);
@@ -706,10 +779,15 @@ export function setModel(input: SetModelInput): MutationResult {
 
   let nextFallbacks: string[] | undefined;
   if (input.fallbacks !== undefined) {
-    nextFallbacks = input.fallbacks.map((item) => item.trim());
-    if (nextFallbacks.length === 0) {
-      throw new Error("--fallbacks requires at least one model id");
+    const rawFallbacks: unknown = input.fallbacks;
+    if (!Array.isArray(rawFallbacks)) {
+      throw new Error("--fallbacks must be an array of model ids");
     }
+    const items = rawFallbacks as unknown[];
+    if (items.some((item) => typeof item !== "string")) {
+      throw new Error("--fallbacks must contain only model id strings");
+    }
+    nextFallbacks = items.map((item) => (item as string).trim());
     if (nextFallbacks.some((item) => item.length === 0)) {
       throw new Error("--fallbacks contains an empty model id");
     }

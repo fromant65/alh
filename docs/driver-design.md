@@ -114,17 +114,20 @@ src/driver/{run,dispatch,gate}.ts
 ## First slices
 
 Status (2026-12-19): 0.3, 0.4 (a/b1/b2/c), 0.5a/b/c, 0.6a/b/c, 0.7a/b,
-0.8a/b/c1/c2/d and 0.8e (D-24/D-25) are integrated. **Full real run verified**
-for Direct: `real-e2e-5`/`real-e2e-6` used the real Go Orchestrator, the local
-OpenCode worker, the real gate and landing, and reached DONE
-(`dev/probes/0022-driver-e2e.md`). FSM has 99 rows (Direct, Feature, Bugfix,
-ADVISORY); `runDirect` stays Direct-only, `runFeature` covers multi-task
-Feature plans with deps through VERIFY + repair, `runBugfix` adds sealed
-REPRODUCE before BUILD, `researcher`/`architect` plan tasks run through the
-read-only `ADVISORY` path, and the pre-plan Clarify flow uses a pluggable
-`ClarifyChannel` (interactive terminal or scripted `--answers`). Feature/Bugfix
-have not yet been run end-to-end against the real models. Still open: TUI
-spec, OpenCode V2 setup, Docker evaluator, benchmark.
+0.8a/b/c1/c2/d and 0.8e (D-24/D-25/D-26) are integrated. **Real runs
+verified**: Direct with Strata local (`real-e2e-5`/`real-e2e-6`); Feature
+(`real-feature-2`) and Bugfix (`real-bugfix-1`) with the real Go Orchestrator
+and GPU-only worker `llama/muse-glimmer-1.5`
+(`dev/probes/0022-driver-e2e.md`, `dev/probes/0038-real-feature-bugfix-smoke.md`).
+FSM has 99 rows (Direct, Feature, Bugfix, ADVISORY); `runDirect` stays
+Direct-only, `runFeature` covers multi-task Feature plans with deps through
+VERIFY + repair, `runBugfix` adds sealed REPRODUCE before BUILD,
+`researcher`/`architect` plan tasks run through the read-only `ADVISORY`
+path, and the pre-plan Clarify flow uses a pluggable `ClarifyChannel`
+(interactive terminal or scripted `--answers`). Researcher/architect real
+smoke is still pending (architect currently has no write/shell permission to
+write its handoff). Still open: TUI spec, OpenCode V2 setup, Docker
+evaluator, benchmark.
 
 1. ✅ **0.3 Artifact store**: put/get/stat, dedupe, atomic write, sidecar; tests.
 2. ✅ **0.4 FSM table**: 95 rows across Direct, Feature and Reproduce/Bugfix;
@@ -158,7 +161,10 @@ spec, OpenCode V2 setup, Docker evaluator, benchmark.
    (`ClarifyChannel`: terminal + scripted `--answers`) wired to triage
    `ambiguity_target` and `C-01..C-07`, with `constraint_epoch_changed` and
    epoch propagation into briefs/handoffs. Later Clarify triggers that need
-   replanning (`G-09` ambiguity, `D-08a`) remain pending.
+   replanning (`G-09` ambiguity, `D-08a`) remain pending. ✅ **0.8f (D-26)**:
+   no default role timeout in the adapter (optional `--role-timeout-ms`);
+   real Feature/Bugfix smoke passed with Go Orchestrator + GPU-only Muse
+   Glimmer.
 
 ## Open questions for implementation
 

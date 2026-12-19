@@ -141,6 +141,11 @@ Convención: `[P0]` bloquea el primer código; `[P1]` se decide durante el prime
 - **Pendiente:** disparadores posteriores que implican replanificar (`G-09` verifier blocked ambiguo, `D-08a` repro no reproducida ambigua) siguen como estaban (G-09 falla cerrado).
 - **Implementado:** dev-0035 (canal) y dev-0036 (driver/CLI/ledger, 514 tests).
 
+### D-26 — Timeout de role runner — ✅ RESUELTO
+- Se elimina el `DEFAULT_RUN_TIMEOUT_MS` de 5 minutos que el adapter aplicaba a `opencode run`: mató un worker sano en el primer smoke real de Feature (arranque en frío del modelo local ~3 min + trabajo normal), contra NG-09 ("no hard quality budget; tiempo es telemetría; safety ceiling separado").
+- Por defecto el role runner no aplica timeout (espera el exit normal, el `steps` de OpenCode, un error o interrupción del SO/usuario). Un caller puede pasar un deadline explícito con `--role-timeout-ms <ms>` (`WiringInput.roleTimeoutMs`), validado como entero positivo; se forwardea solo si está definido.
+- **Implementado:** dev-0037 (518 tests). El smoke real Feature/Bugfix posterior pasó con `llama/muse-glimmer-1.5` (`dev/probes/0038-real-feature-bugfix-smoke.md`).
+
 ---
 
 ## P1 — decidir durante el primer slice

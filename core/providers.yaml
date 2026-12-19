@@ -100,6 +100,29 @@ providers:
       - "Provider directo opcional; no es default."
       - "Verificar endpoint, auth y modelos antes de habilitar."
 
+  llama:
+    type: openai_compatible
+    enabled: true
+    optional: false
+    locality: local
+    data_class: internal
+    base_url: http://127.0.0.1:9930/v1
+    auth:
+      mode: none
+      note: "Endpoint local llama.cpp (GPU-only); OpenCode usa un placeholder local; alh no almacena credenciales."
+    discovery:
+      method: http
+      origin: http://127.0.0.1:9930
+      models_path: /v1/models
+      exposes:
+        - model_id
+        - status.value
+        - meta.n_ctx
+        - architecture.input_modalities
+    notes:
+      - "Router llama.cpp con autoload; muse-glimmer-1.5 está sleeping hasta que se pide."
+      - "GPU-only (--n-gpu-layers 999, --parallel 1); no cargar junto con Strata Qwen4 si la RAM está justa."
+
 selection:
   any_provider: true
   precedence:
@@ -124,3 +147,7 @@ assumptions:
     item: "endpoint directo de DeepSeek"
     status: unverified
     note: "Provider opcional, disabled por default; verificar antes de habilitar."
+  - id: PV-3
+    item: "health/preflight del provider llama"
+    status: TODO
+    note: "No definido en este slice; /props devolvió n_ctx: 0 mientras muse-glimmer-1.5 estaba sleeping (los hechos por modelo salen de /v1/models)."

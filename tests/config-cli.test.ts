@@ -110,12 +110,31 @@ describe("config read-only commands", () => {
         check: (document: any) => {
           expect(document.version).toBe(1);
           expect(Array.isArray(document.models)).toBe(true);
-          expect(document.models.length).toBe(5);
+          expect(document.models.length).toBe(6);
           const model = document.models.find(
             (entry: any) => entry.id === "opencode-go/deepseek-v4.1-flash",
           );
           expect(model.provider).toBe("opencode-go");
           expect(model.compaction).toBe("unprofiled");
+          expect(document.models[5].id).toBe("llama/muse-glimmer-1.5");
+          const muse = document.models.find(
+            (entry: any) => entry.id === "llama/muse-glimmer-1.5",
+          );
+          expect(muse.provider).toBe("llama");
+          expect(muse.locality).toBe("local");
+          expect(muse.data_class).toBe("internal");
+          expect(muse.tier_hint).toBe("exec");
+          expect(muse.capabilities.tools).toBe(true);
+          expect(muse.capabilities.vision).toBe(true);
+          expect(muse.capabilities.source).toBe("override");
+          expect("json" in muse.capabilities).toBe(false);
+          expect("reasoning" in muse.capabilities).toBe(false);
+          expect(muse.limits.context).toBe(262144);
+          expect(muse.limits.source).toBe("override");
+          expect("output" in muse.limits).toBe(false);
+          expect(muse.compaction).toBe("unprofiled");
+          expect(muse.fallbacks).toEqual([]);
+          expect(muse.status).toBe("available");
         },
       },
       {
@@ -127,6 +146,15 @@ describe("config read-only commands", () => {
           expect(document.providers.strata.locality).toBe("local");
           expect(document.providers.deepseek.enabled).toBe(false);
           expect(document.providers.deepseek.locality).toBe("cloud");
+          const llama = document.providers.llama;
+          expect(llama.enabled).toBe(true);
+          expect(llama.locality).toBe("local");
+          expect(llama.data_class).toBe("internal");
+          expect(llama.base_url).toBe("http://127.0.0.1:9930/v1");
+          expect(llama.auth.mode).toBe("none");
+          expect(llama.auth.key_env).toBeUndefined();
+          expect(llama.auth.token).toBeUndefined();
+          expect(llama.auth.note).not.toMatch(/sk-|api[_-]?key|bearer/i);
         },
       },
     ];

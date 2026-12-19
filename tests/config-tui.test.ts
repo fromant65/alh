@@ -210,8 +210,8 @@ describe("config TUI home and navigation", () => {
     expect(view).toContain("alh config");
     expect(view).toContain(dir);
     expect(view).toContain("Roles (10)");
-    expect(view).toContain("Models (5)");
-    expect(view).toContain("Providers (3)");
+    expect(view).toContain("Models (6)");
+    expect(view).toContain("Providers (4)");
     expect(view).toContain("Validate");
     expect(view).toContain("Validation: ok (0 findings)");
     expect(raw).toMatch(/\x1b\[[0-9;]*7m/);
@@ -224,11 +224,11 @@ describe("config TUI home and navigation", () => {
     const app = createConfigTui({ coreDir: dir });
 
     let view = press(app, "DOWN");
-    expect(selectedLine(view)).toContain("Models (5)");
+    expect(selectedLine(view)).toContain("Models (6)");
     view = press(app, "char:j");
-    expect(selectedLine(view)).toContain("Providers (3)");
+    expect(selectedLine(view)).toContain("Providers (4)");
     view = press(app, "char:k");
-    expect(selectedLine(view)).toContain("Models (5)");
+    expect(selectedLine(view)).toContain("Models (6)");
     view = press(app, "UP");
     expect(selectedLine(view)).toContain("Roles (10)");
 
@@ -244,14 +244,18 @@ describe("config TUI home and navigation", () => {
     view = openModels(app);
     expect(view).toContain("opencode-go/deepseek-v4.1-flash");
     expect(view).toContain("provider=opencode-go");
+    expect(view).toContain("llama/muse-glimmer-1.5");
+    expect(view).toMatch(/llama\/muse-glimmer-1\.5\s+provider=llama\s+locality=local\s+compaction=unprofiled/);
+    expect(view).toContain("fallbacks=0 []");
     view = press(app, "ESCAPE");
-    expect(view).toContain("Models (5)");
+    expect(view).toContain("Models (6)");
 
     view = openProviders(app);
     expect(view).toContain("deepseek");
     expect(view).toContain("locality=cloud");
     expect(view).toContain("data_class=external");
     expect(view).toContain("status=unverified");
+    expect(view).toMatch(/llama\s+enabled=true\s+locality=local\s+data_class=internal/);
   });
 
   test("q and Ctrl-C request exit from home and lists", () => {
@@ -335,6 +339,7 @@ describe("config TUI roles flow", () => {
       "opencode-go/deepseek-v4-pro",
       "strata/strata-qwen4-1m",
       "strata/strata-qwen4-256k-p4",
+      "llama/muse-glimmer-1.5",
     ]) {
       expect(view).toContain(id);
     }

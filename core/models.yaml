@@ -167,6 +167,37 @@ models:
       - strata/strata-qwen4-1m
     status: available
 
+  # Muse Glimmer 1.5 (llama.cpp local GPU-only): hechos observados 2026-12-19 en
+  # GET http://127.0.0.1:9930/v1/models (muse-glimmer-1.5 sleeping): owned_by
+  # llamacpp, source preset, input text/image/video, context_length 1048576
+  # (train), meta.n_ctx 262144 (configurado), meta.n_params 27854794240,
+  # ftype Q4_K - Small; tool use verificado en probe 0046.
+  # D-07: limits.output, json y reasoning quedan unknown (no inventados).
+  - id: llama/muse-glimmer-1.5
+    provider: llama
+    provider_model_id: muse-glimmer-1.5
+    display_name: Muse Glimmer 1.5
+    tier_hint: exec
+    locality: local
+    data_class: internal
+    capabilities:
+      tools: true
+      vision: true
+      source: override
+    limits:
+      context: 262144
+      source: override
+    cost:
+      known: true
+      currency: USD
+      input_per_mtok: 0
+      output_per_mtok: 0
+      source: local
+      note: "Inferencia local GPU-only; no hay precio por token."
+    compaction: unprofiled
+    fallbacks: []
+    status: available
+
 assumptions:
   - id: MD-1
     item: "límites y capabilities de opencode-go"
@@ -184,3 +215,7 @@ assumptions:
     item: "modelos directos de DeepSeek"
     status: TODO
     note: "Provider opcional sin modelos registrados hasta verificar IDs y límites."
+  - id: MD-5
+    item: "hechos de llama/muse-glimmer-1.5"
+    status: RESOLVED
+    note: "Observado 2026-12-19 en /v1/models (owned_by llamacpp, source preset, status sleeping, meta.n_ctx 262144, meta.n_ctx_train 1048576, n_params 27854794240, ftype Q4_K - Small, input text/image/video, output text) y tool use en probe 0046. D-07: limits.output, json y reasoning siguen unknown (no inventados)."

@@ -163,6 +163,13 @@ Convención: `[P0]` bloquea el primer código; `[P1]` se decide durante el prime
 - `runDirect` ahora implementa la reparación que la spec ya exigía (`G-02`/`G-11`/`G-03`): ante gate fail sube log/seal como artifacts, arma un único batch sintético de blocker (D-22), pide y valida un `RepairDecision` (kind `repair`, `task_id` y `strategy`), transiciona `GATE -> REPAIR -> BUILD` con brief `phase: repair` (`attempt` 2/3, `prior_findings`, artifacts del gate, strategy en contexto) y re-corre el gate. Máximo 2 builds de repair; el tercer fallo escala con `gate_repair_exhausted`. El camino inicial de Direct (brief, `tmp/`, dispatch, landing) queda igual.
 - **Implementado:** dev-0039 (523 tests).
 
+### D-30 — Orchestrator en OpenCode (estilo Gentle AI) — ✅ RESUELTO (reemplazo en curso)
+- **Decisión del usuario:** mover el Orchestrator a OpenCode y reemplazar el driver externo + Orchestrator Go HTTP por agentes OpenCode nativos, siguiendo el patrón de Gentle AI.
+- **Agentes (config global V2 `agents`, `src/opencode/install.ts` + `scripts/install-opencode.ts`):** primario visible `harness-orchestrator` (usa la tool nativa `question` para clarify y `subagent` con allowlist para delegar; no edita archivos) y subagentes ocultos `harness-builder` (single writer), `harness-verifier` (read-only, verdict binding), `harness-researcher` (read-only), `harness-architect` (read-only, sin shell). Prompts nativos en `core/opencode/*.md`; sin protocolo de brief/handoff JSON file para subagentes (OpenCode reenvía la respuesta final al padre). Sin `model`/`steps` en el config (heredan el modelo de la sesión como Gentle AI).
+- **Instalación:** merge idempotente del bloque V2 `agents` en `~/.config/opencode/opencode.json` preservando `agent` legacy, providers/plugins/mcp/default_agent existentes; backup `opencode.json.bak-pre-harness-<ts>` y escritura atómica. Aplicado en la config real (backup `20261219T171639Z`); verificado con `opencode debug agents --standalone` (5 agentes presentes; los 4 workers ocultos; agentes previos intactos). `default_agent` no se cambia todavía.
+- **Pendiente de la migración:** herramientas CLI nativas para gate/sellado/ledger/landing que el orquestador pueda llamar (estilo `gentle-ai review`), retirar el driver externo/FSM/Orchestrator Go y sus tests, y adaptar benchmark/evaluator/TUI al nuevo camino. Hasta terminar, el runtime previo queda en el repo sin ser el camino objetivo.
+- **Implementado:** dev-0042 (567 tests) + config global aplicada.
+
 ---
 
 ## P1 — decidir durante el primer slice

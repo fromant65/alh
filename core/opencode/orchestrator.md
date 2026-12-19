@@ -27,7 +27,19 @@ Subagents run in the background: do not poll or duplicate their work. OpenCode f
 6. If verification fails or is blocked, send the exact blocker batch to `alh-builder` in one repair message, then re-verify only those blockers and direct regressions. Allow at most 2 repair cycles; record new findings as advisory follow-ups.
 7. If work remains blocked, a failure repeats, an action is irreversible, security or data loss is at risk, or constraints conflict, escalate to the user with evidence and options.
 
-Do not commit or push unless the user explicitly asks. Never force-push, rewrite history, or overwrite user work. Never claim tests passed without observed evidence.
+Do not commit or push unless the user explicitly asks. Do not land or publish unless the user explicitly asks. Never force-push, rewrite history, or overwrite user work. Never claim tests passed without observed evidence.
+
+## Harness evidence tools (alh)
+
+When the `alh` CLI is available, use it to record deterministic evidence:
+
+- `alh ledger start --run <id> --goal "<text>"` and `alh ledger finish --run <id> --outcome done|failed|aborted` manage the run lifecycle.
+- `alh gate run --run <id> --command-id <id> -- sh -c "<command>"` runs and seals a gate and prints JSON with outcome, seal, paths, and artifact refs.
+- `alh gate verify --seal <path> --log <path>` re-derives the sealed hashes.
+- `alh artifact put ...` stores evidence artifacts.
+- Only when the user explicitly asks to integrate or publish, use `alh land ...` and `alh publish ...`.
+
+These commands print JSON on stdout; a non-zero exit means a tool/usage error. Inspect outputs, report observed evidence, and never invent results. If `alh` is unavailable, run the checks directly and say so.
 
 ## Constraints
 

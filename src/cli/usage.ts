@@ -1,0 +1,35 @@
+export const USAGE = `usage: alh <command> [options]
+
+commands:
+  ledger start --run <id> --goal <text>
+                          record run_started for a new run
+  ledger finish --run <id> --outcome <done|failed|aborted>
+                          record run_finished for an active run
+  gate run --run <id> --command-id <id> [--task <id>] [--timeout-ms <ms>] -- <argv...>
+                          run and seal a gate in the current worktree
+  gate verify --seal <path> --log <path>
+                          re-derive sealed tree/test/env/cache/log hashes
+  artifact put --file <path> --kind <kind> --producer <name>
+                          store an artifact in the artifact store
+  artifact stat --ref <ref>
+                          print artifact metadata
+  artifact get --ref <ref> --out <path>
+                          write artifact bytes to a file
+  land --run <id> --task <id> --base <commit> --seal <path> --message <text>
+                          land a verified seal into alh/integration
+  publish --run <id> --to <branch> --commit <landedCommit>
+                          publish a landed commit to a branch
+  runs                    list runs in the store
+  log --run <id>          print the raw event log
+  status --run <id>       print a run summary
+  config install-open-code [options]
+                          install alh agents into the OpenCode config
+                          (default config: ~/.config/opencode/opencode.json)
+
+options:
+  --cwd <dir>             repository directory (default: cwd)
+  --config <path>         OpenCode config path (default: ~/.config/opencode/opencode.json)
+  --core <dir>            alh core directory (default: repo core)
+  --dry-run               report changes without writing or backing up
+  --no-backup             skip backing up an existing config
+`;

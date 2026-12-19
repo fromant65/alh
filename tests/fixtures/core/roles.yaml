@@ -1,0 +1,339 @@
+# core/roles.yaml
+# Catálogo de roles y entradas de modo/lente.
+# Los charters describen al worker; este catálogo describe al Orchestrator/driver.
+# Catálogo: 10 entradas. Activas por default: 4 (3–5 permitidas).
+version: 1
+status: draft
+
+catalog:
+  active_default:
+    - orchestrator
+    - builder
+    - verifier
+    - researcher
+  active_min: 3
+  active_max: 5
+  catalog_max: 10
+  conditional:
+    - architect
+  optional:
+    - builder-cleanup
+    - verifier-structural
+    - verifier-security
+    - builder-test-author
+    - verifier-plan-review
+
+roles:
+  - id: orchestrator
+    kind: role
+    role: orchestrator
+    purpose: "Servicio de decisión stateless: triage, plan, clarify, repair, integrate y profile. No ejecuta trabajo."
+    tier: lead
+    model_ref: opencode-go/deepseek-v4.1-flash
+    model_ref_source: default
+    mode: decide
+    brief_phase: null
+    writer: false
+    write_scope: none
+    context_lifecycle: persistent
+    skills: []
+    triggers:
+      - always
+    brief_schema: null
+    handoff_schema: core/schemas/decisions.v1.json
+    charter: core/charters/orchestrator.md
+    permissions: orchestrator
+    active: true
+    version: "1.0.0"
+
+  - id: builder
+    kind: role
+    role: builder
+    purpose: "Single writer: implementa una tarea bounded con tests y evidencia."
+    tier: exec
+    model_ref: strata/strata-qwen4-1m
+    model_ref_source: default
+    mode: build
+    modes:
+      - build
+      - repair
+      - cleanup
+    brief_phase: implement
+    writer: true
+    write_scope: worktree_allowed_paths
+    context_lifecycle: fresh_per_task
+    max_steps: 60
+    skills: []
+    triggers:
+      - task_ready
+    brief_schema: core/schemas/task-brief.v1.1.json
+    handoff_schema: core/schemas/handoff.v1.1.json
+    charter: core/charters/builder.md
+    permissions: c-plus
+    active: true
+    version: "1.0.0"
+
+  - id: verifier
+    kind: role
+    role: verifier
+    purpose: "Verificación clean-context read-only de criterios, production diff, test quality y provenance."
+    tier: review
+    model_ref: strata/strata-qwen4-1m
+    model_ref_source: default
+    mode: verify
+    brief_phase: verify
+    writer: false
+    write_scope: none
+    context_lifecycle: fresh_per_verification
+    max_steps: 30
+    skills: []
+    triggers:
+      - gate_pass_orchestrated
+      - direct_high_risk
+    brief_schema: core/schemas/task-brief.v1.1.json
+    handoff_schema: core/schemas/handoff.v1.1.json
+    charter: core/charters/verifier.md
+    permissions: verifier-readonly
+    active: true
+    open_issue: "T2 starts local; promote to opencode-go/hy4-flash only after calibration shows false-pass."
+    version: "1.0.0"
+
+  - id: researcher
+    kind: role
+    role: researcher
+    purpose: "Investigación read-only: repo, docs, logs y dependencias, con evidencia referenciada."
+    tier: review
+    model_ref: strata/strata-qwen4-1m
+    model_ref_source: default
+    mode: research
+    brief_phase: research
+    writer: false
+    write_scope: none
+    context_lifecycle: fresh_per_question
+    max_steps: 25
+    skills: []
+    triggers:
+      - unknowns_block_plan
+      - external_evidence_required
+    brief_schema: core/schemas/task-brief.v1.1.json
+    handoff_schema: core/schemas/handoff.v1.1.json
+    charter: core/charters/researcher.md
+    permissions: researcher-readonly
+    active: true
+    open_issue: "T2 starts local; promote to opencode-go/hy4-flash only after calibration/quality evidence."
+    version: "1.0.0"
+
+  - id: architect
+    kind: role
+    role: architect
+    purpose: "Diseño/ADR read-only para cambios cross-cutting o seams ambiguos. Solo cuando se dispara DESIGN."
+    tier: lead
+    model_ref: opencode-go/deepseek-v4.1-flash
+    model_ref_source: default
+    mode: design
+    brief_phase: design
+    writer: false
+    write_scope: none
+    context_lifecycle: fresh_per_design
+    max_steps: 25
+    skills:
+      - improve-codebase-architecture
+    triggers:
+      - design_required
+    brief_schema: core/schemas/task-brief.v1.1.json
+    handoff_schema: core/schemas/handoff.v1.1.json
+    charter: core/charters/architect.md
+    permissions: architect-readonly
+    active: false
+    version: "1.0.0"
+
+  - id: builder-cleanup
+    kind: mode_entry
+    role: builder
+    purpose: "Cleanup behavior-preserving después de green; no reimplementa la tarea."
+    tier: exec
+    model_ref: strata/strata-qwen4-256k-p4
+    model_ref_source: default
+    mode: cleanup
+    brief_phase: cleanup
+    writer: true
+    write_scope: worktree_allowed_paths
+    context_lifecycle: fresh_after_green
+    skills: []
+    triggers:
+      - post_green_cleanup_requested
+    brief_schema: core/schemas/task-brief.v1.1.json
+    handoff_schema: core/schemas/handoff.v1.1.json
+    charter: core/charters/builder.md
+    permissions: c-plus
+    active: false
+    version: "1.0.0"
+
+  - id: verifier-structural
+    kind: mode_entry
+    role: verifier
+    purpose: "Verifier@lead con lente structural: revisión estricta de diseño y seams en diffs de alto riesgo."
+    tier: lead
+    model_ref: opencode-go/deepseek-v4.1-flash
+    model_ref_source: default
+    mode: structural
+    brief_phase: verify
+    writer: false
+    write_scope: none
+    context_lifecycle: fresh_per_verification
+    skills: []
+    triggers:
+      - risk_high
+      - large_diff
+      - structural_risk
+    brief_schema: core/schemas/task-brief.v1.1.json
+    handoff_schema: core/schemas/handoff.v1.1.json
+    charter: core/charters/verifier.md
+    permissions: verifier-readonly
+    active: false
+    version: "1.0.0"
+
+  - id: verifier-security
+    kind: mode_entry
+    role: verifier
+    purpose: "Verifier@lead con lente security: secretos, authz, input sinks, dependencias y superficie de red."
+    tier: lead
+    model_ref: opencode-go/deepseek-v4.1-flash
+    model_ref_source: default
+    mode: security
+    brief_phase: verify
+    writer: false
+    write_scope: none
+    context_lifecycle: fresh_per_verification
+    skills: []
+    triggers:
+      - security_sensitive
+      - risk_high
+    brief_schema: core/schemas/task-brief.v1.1.json
+    handoff_schema: core/schemas/handoff.v1.1.json
+    charter: core/charters/verifier.md
+    permissions: verifier-readonly
+    active: false
+    version: "1.0.0"
+
+  - id: builder-test-author
+    kind: mode_entry
+    role: builder
+    purpose: "Modo opcional high-risk: escribe tests de aceptación/repro antes de la implementación."
+    tier: exec
+    model_ref: strata/strata-qwen4-256k-p4
+    model_ref_source: default
+    mode: test_author
+    brief_phase: null
+    writer: true
+    write_scope: tests_only
+    context_lifecycle: fresh_per_task
+    skills: []
+    triggers:
+      - risk_high_test_first
+    brief_schema: core/schemas/task-brief.v1.1.json
+    handoff_schema: core/schemas/handoff.v1.1.json
+    charter: core/charters/builder.md
+    permissions: c-plus
+    active: false
+    open_issue: "task-brief v1.1 no tiene phase test_author; mapear a implement o ampliar schema."
+    version: "1.0.0"
+
+  - id: verifier-plan-review
+    kind: mode_entry
+    role: verifier
+    purpose: "Modo opcional high-risk: revisión read-only del plan/acceptance antes de dispatch."
+    tier: lead
+    model_ref: opencode-go/deepseek-v4.1-flash
+    model_ref_source: default
+    mode: plan_review
+    brief_phase: null
+    writer: false
+    write_scope: none
+    context_lifecycle: fresh_per_review
+    skills: []
+    triggers:
+      - risk_high
+      - design_required
+    brief_schema: core/schemas/task-brief.v1.1.json
+    handoff_schema: core/schemas/handoff.v1.1.json
+    charter: core/charters/verifier.md
+    permissions: verifier-readonly
+    active: false
+    open_issue: "task-brief v1.1 no tiene phase plan_review; mapear a verify o ampliar schema."
+    version: "1.0.0"
+
+lenses:
+  db:
+    kind: rubric_overlay
+    applies_to:
+      - verifier
+      - verifier-structural
+    tier: inherited
+    rubric_ref: null
+    status: TODO
+    signals:
+      - schema_migration
+      - query_change
+      - transaction_boundary
+
+  ux:
+    kind: rubric_overlay
+    applies_to:
+      - verifier
+      - verifier-structural
+    tier: inherited
+    rubric_ref: null
+    status: TODO
+    signals:
+      - ui_change
+      - interaction_flow
+      - accessibility
+
+  systems:
+    kind: rubric_overlay
+    applies_to:
+      - verifier
+      - verifier-structural
+    tier: inherited
+    rubric_ref: null
+    status: TODO
+    signals:
+      - concurrency
+      - performance
+      - resource_lifecycle
+      - failure_mode
+
+assumptions:
+  - id: RL-1
+    item: "model_ref exacto por rol"
+    status: ASSUMPTION
+    note: "Tier y provider están decididos; el modelo exacto es seleccionable en runtime. Los refs son defaults."
+  - id: RL-2
+    item: "Verifier/Researcher T2 cloud vs local"
+    status: TODO
+    note: "D-22: T2 arranca local con model_ref strata/strata-qwen4-1m; la calibración y eventual promoción a cloud siguen pendientes."
+  - id: RL-3
+    item: "skills por rol"
+    status: TODO
+    note: "No hay catálogo de skills en core; solo se referencia la skill opcional del charter de Architect."
+  - id: RL-4
+    item: "phase de test_author/plan_review"
+    status: TODO
+    note: "task-brief v1.1 no modela esos modos; las entradas quedan opcionales."
+  - id: RL-5
+    item: "brief del Orchestrator"
+    status: RESOLVED
+    note: "D-12: no hay brief de worker. El Orchestrator recibe un seed determinístico (≤48 KB) + eventos append-only en una conversación persistente; el ledger sigue siendo la fuente de verdad."
+  - id: RL-6
+    item: "DesignDecision"
+    status: RESOLVED
+    note: "D-13: se elimina del FSM. El Architect devuelve handoff `design`; la aprobación del ADR es un PlanDecision con `adr_ref`."
+  - id: RL-7
+    item: "tier de test_author/plan_review"
+    status: ASSUMPTION
+    note: "No especificado; se usa exec para test_author y lead para plan_review."
+  - id: RL-8
+    item: "max_steps por rol"
+    status: ASSUMPTION
+    note: "Builder 60, Verifier 30, Researcher 25, Architect 25: techos iniciales a tunear con el benchmark, no óptimos medidos. El Orchestrator no es worker y no tiene max_steps."

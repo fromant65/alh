@@ -209,6 +209,10 @@ function applyTextEdits(original: string, edits: readonly TextEdit[]): string {
   return result;
 }
 
+function detectNewline(text: string): string {
+  return text.includes("\r\n") ? "\r\n" : "\n";
+}
+
 function serializeScalar(value: string | boolean): string {
   if (typeof value === "boolean") return value ? "true" : "false";
   return stringify(value, { lineWidth: 0 }).replace(/\n$/, "");
@@ -217,20 +221,67 @@ function serializeScalar(value: string | boolean): string {
 function scalarReplacementEdit(
   fieldNode: unknown,
   value: string | boolean,
+  originalText: string,
   label: string,
 ): TextEdit {
   const range = getNodeRange(fieldNode, label);
+  const serialized = serializeScalar(value);
+  let replacement = serialized;
+  if (range[0] === range[1]) {
+    const previous = range[0] > 0 ? (originalText[range[0] - 1] ?? "") : "";
+    const next = originalText[range[0]] ?? "";
+    const needsLeadingSpace = previous.length > 0 && !/\s/.test(previous);
+    const needsTrailingSpace = next.length > 0 && !/\s/.test(next);
+    replacement = `${needsLeadingSpace ? " " : ""}${serialized}${needsTrailingSpace ? " " : ""}`;
+  }
   return {
     start: range[0],
     end: range[1],
-    replacement: serializeScalar(value),
+    replacement,
   };
 }
 
 function mappingIndent(mapNode: unknown, originalText: string, label: string): string {
   const range = getNodeRange(mapNode, label);
   const lineStart = originalText.lastIndexOf("\n", range[0] - 1) + 1;
-  return originalText.slice(lineStart, range[0]);
+  return " ".repeat(Math.max(0, range[0] - lineStart));
+}
+
+function startOfNextLine(text: string, position: number): number {
+  if (position > 0 && text[position - 1] === "\n") return position;
+  const newlineIndex = text.indexOf("\n", position);
+  if (newlineIndex === -1) return text.length;
+  return newlineIndex + 1;
+}
+
+function insertionPointAfterValue(valueNode: unknown, originalText: string): number {
+  if (isMap(valueNode)) {
+    const lastPair = valueNode.items[valueNode.items.length - 1];
+    if (lastPair !== undefined && lastPair.value !== null && lastPair.value !== undefined) {
+      return insertionPointAfterValue(lastPair.value, originalText);
+    }
+  }
+  if (isSeq(valueNode)) {
+    const range = getNodeRange(valueNode, "value");
+    return startOfNextLine(originalText, range[1]);
+  }
+  const range = getNodeRange(valueNode, "value");
+  return startOfNextLine(originalText, range[1]);
+}
+
+function mappingInsertionPoint(
+  mapNode: unknown,
+  originalText: string,
+  label: string,
+): number {
+  const range = getNodeRange(mapNode, label);
+  if (isMap(mapNode)) {
+    const lastPair = mapNode.items[mapNode.items.length - 1];
+    if (lastPair !== undefined && lastPair.value !== null && lastPair.value !== undefined) {
+      return insertionPointAfterValue(lastPair.value, originalText);
+    }
+  }
+  return startOfNextLine(originalText, range[2]);
 }
 
 function fieldInsertionEdit(
@@ -240,14 +291,14 @@ function fieldInsertionEdit(
   originalText: string,
   label: string,
 ): TextEdit {
-  const range = getNodeRange(mapNode, label);
+  const newline = detectNewline(originalText);
   const indent = mappingIndent(mapNode, originalText, label);
-  const insertAt = range[2];
-  const prefix = insertAt > 0 && originalText[insertAt - 1] !== "\n" ? "\n" : "";
+  const insertAt = mappingInsertionPoint(mapNode, originalText, label);
+  const prefix = insertAt > 0 && originalText[insertAt - 1] !== "\n" ? newline : "";
   return {
     start: insertAt,
     end: insertAt,
-    replacement: `${prefix}${indent}${key}: ${serializeScalar(value)}\n`,
+    replacement: `${prefix}${indent}${key}: ${serializeScalar(value)}${newline}`,
   };
 }
 
@@ -261,7 +312,12 @@ function scalarFieldEdit(
 ): TextEdit {
   const entry = findMapEntry(map, key);
   if (entry.found) {
-    return scalarReplacementEdit(entry.valueNode, value, `${label}.${key}`);
+    return scalarReplacementEdit(
+      entry.valueNode,
+      value,
+      originalText,
+      `${label}.${key}`,
+    );
   }
   return fieldInsertionEdit(mapNode, key, value, originalText, label);
 }
@@ -272,22 +328,23 @@ function sequenceReplacementEdit(
   originalText: string,
   label: string,
 ): TextEdit {
+  const newline = detectNewline(originalText);
   const range = getNodeRange(seqNode, label);
-  const originalSlice = originalText.slice(range[0], range[2]);
+  const originalSlice = originalText.slice(range[0], range[1]);
   if (originalSlice.trimStart().startsWith("[")) {
     const replacement = `[${items.map((item) => serializeScalar(item)).join(", ")}]`;
     return { start: range[0], end: range[1], replacement };
   }
   const lineStart = originalText.lastIndexOf("\n", range[0] - 1) + 1;
-  const indent = originalText.slice(lineStart, range[0]);
+  const indent = " ".repeat(Math.max(0, range[0] - lineStart));
   const lines = items.map(
     (item, index) =>
       `${index === 0 ? "" : indent}- ${serializeScalar(item)}`,
   );
   return {
     start: range[0],
-    end: range[2],
-    replacement: `${lines.join("\n")}\n`,
+    end: range[1],
+    replacement: `${lines.join(newline)}${newline}`,
   };
 }
 
@@ -298,17 +355,17 @@ function sequenceInsertionEdit(
   originalText: string,
   label: string,
 ): TextEdit {
-  const range = getNodeRange(mapNode, label);
+  const newline = detectNewline(originalText);
   const indent = mappingIndent(mapNode, originalText, label);
-  const insertAt = range[2];
-  const prefix = insertAt > 0 && originalText[insertAt - 1] !== "\n" ? "\n" : "";
+  const insertAt = mappingInsertionPoint(mapNode, originalText, label);
+  const prefix = insertAt > 0 && originalText[insertAt - 1] !== "\n" ? newline : "";
   const lines = items
-    .map((item) => `${indent}  - ${serializeScalar(item)}\n`)
+    .map((item) => `${indent}  - ${serializeScalar(item)}${newline}`)
     .join("");
   return {
     start: insertAt,
     end: insertAt,
-    replacement: `${prefix}${indent}${key}:\n${lines}`,
+    replacement: `${prefix}${indent}${key}:${newline}${lines}`,
   };
 }
 
@@ -439,10 +496,8 @@ function writeAtomically(filePath: string, bytes: Buffer, mode: number): void {
   }
 }
 
-function ensureSingleTrailingNewline(text: string): string {
-  if (!text.endsWith("\n")) return `${text}\n`;
-  if (text.endsWith("\n\n")) return `${text.replace(/\n+$/, "")}\n`;
-  return text;
+function ensureSingleTrailingNewline(text: string, newline: string): string {
+  return `${text.replace(/(?:\r\n|\r|\n)+$/, "")}${newline}`;
 }
 
 function finishMutation(
@@ -465,8 +520,10 @@ function finishMutation(
     return result;
   }
 
+  const newline = detectNewline(context.originalText);
   const candidateText = ensureSingleTrailingNewline(
     applyTextEdits(context.originalText, edits),
+    newline,
   );
   const candidateDoc = parseYamlDocument(context.filePath, candidateText);
   const findings = validateCandidate(

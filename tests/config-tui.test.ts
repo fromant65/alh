@@ -23,7 +23,7 @@ import {
 } from "../src/config/tui";
 
 const root = path.resolve(import.meta.dir, "..");
-const realCore = path.join(root, "core");
+const fixturesCore = path.join(import.meta.dir, "fixtures", "core");
 const cliScript = path.join(root, "src", "cli.ts");
 const CONFIG_FILES = ["roles.yaml", "models.yaml", "providers.yaml"] as const;
 
@@ -39,12 +39,12 @@ function makeCoreFixture(): string {
   const dir = mkdtempSync(path.join(tmpdir(), "alh-config-tui-"));
   tempDirs.push(dir);
   for (const file of CONFIG_FILES) {
-    copyFileSync(path.join(realCore, file), path.join(dir, file));
+    copyFileSync(path.join(fixturesCore, file), path.join(dir, file));
   }
   const policiesDir = path.join(dir, "policies");
   mkdirSync(policiesDir, { recursive: true });
   copyFileSync(
-    path.join(realCore, "policies", "profiles.yaml"),
+    path.join(fixturesCore, "policies", "profiles.yaml"),
     path.join(policiesDir, "profiles.yaml"),
   );
   return dir;

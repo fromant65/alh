@@ -1,0 +1,221 @@
+# core/models.yaml
+# Registry de hechos/overrides por provider/model.
+# `models.lock` es generado; no se versiona acá.
+# No se registra el 256k secuencial: `seq-256k` es externo/manual (profiles.yaml).
+# Strata: límites/capabilities desde /props y /metrics (verificado con el 1M cargado).
+# source: provider_catalog | override | snapshot
+version: 1
+status: draft
+
+facts_policy:
+  # D-07: el catálogo del provider es la fuente. No hay defaults inventados.
+  precedence:
+    - override          # explícito, fechado y registrado
+    - provider_catalog  # GET https://opencode.ai/inference/go/v1/models (TTL)
+    - snapshot          # core/catalog/go.catalog.json (_meta.fetched_at)
+  missing_field: unknown
+  on_unknown: fail_closed
+  never_assume_context: 200000
+  warn_on_snapshot: true
+
+models:
+  - id: opencode-go/deepseek-v4.1-flash
+    provider: opencode-go
+    provider_model_id: deepseek-v4.1-flash
+    display_name: DeepSeek V4.1 Flash 1017
+    tier_hint: lead
+    locality: cloud
+    data_class: external
+    capabilities:
+      tools: true
+      json: true
+      vision: true
+      reasoning: true
+      source: provider_catalog
+    limits:
+      context: 1000000
+      output: 384000
+      source: provider_catalog
+    cost:
+      known: true
+      currency: USD
+      input_per_mtok: 0.15
+      cached_read_per_mtok: 0.003
+      output_per_mtok: 0.6
+      source: provider_catalog
+      note: "Catálogo Go; el cost model debe leer los multiplicadores por franja UTC."
+    compaction: unprofiled
+    fallbacks:
+      - opencode-go/deepseek-v4-pro
+      - opencode-go/hy4-flash
+    status: available
+
+  - id: opencode-go/hy4-flash
+    provider: opencode-go
+    provider_model_id: hy4-flash
+    display_name: Hy4 Flash
+    tier_hint: review
+    locality: cloud
+    data_class: external
+    capabilities:
+      tools: true
+      json: true
+      vision: true
+      reasoning: true
+      source: provider_catalog
+    limits:
+      context: 1048576
+      output: 65536
+      source: provider_catalog
+    cost:
+      known: true
+      currency: USD
+      input_per_mtok: 0.07
+      cached_read_per_mtok: 0.003
+      output_per_mtok: 0.281
+      source: provider_catalog
+    compaction: unprofiled
+    fallbacks:
+      - opencode-go/deepseek-v4.1-flash
+      - opencode-go/deepseek-v4-pro
+    status: available
+
+  - id: opencode-go/deepseek-v4-pro
+    provider: opencode-go
+    provider_model_id: deepseek-v4-pro
+    display_name: DeepSeek V4 Pro
+    tier_hint: lead
+    locality: cloud
+    data_class: external
+    capabilities:
+      tools: true
+      json: true
+      vision: false
+      reasoning: true
+      source: provider_catalog
+    limits:
+      context: 1000000
+      output: 384000
+      source: provider_catalog
+    cost:
+      known: true
+      currency: USD
+      input_per_mtok: 0.66
+      cached_read_per_mtok: 0.022
+      output_per_mtok: 1.98
+      source: provider_catalog
+    compaction: unprofiled
+    fallbacks:
+      - opencode-go/deepseek-v4.1-flash
+    status: available
+
+  - id: strata/strata-qwen4-1m
+    provider: strata
+    provider_model_id: strata-qwen4-1m
+    display_name: Qwen4-35B-A3B 1M (Strata)
+    tier_hint: exec
+    locality: local
+    data_class: internal
+    profile: "1m"
+    capabilities:
+      tools: true
+      json: true
+      vision: true
+      source: override
+    limits:
+      context: 1048576
+      output: 65536
+      source: override
+    cost:
+      known: true
+      currency: USD
+      input_per_mtok: 0
+      output_per_mtok: 0
+      source: local
+      note: "Inferencia local; no hay precio por token."
+    compaction: "1m"
+    fallbacks:
+      - strata/strata-qwen4-256k-p4
+    status: available
+
+  - id: strata/strata-qwen4-256k-p4
+    provider: strata
+    provider_model_id: strata-qwen4-256k-p4
+    display_name: Qwen4-35B-A3B 256K P4 (Strata)
+    tier_hint: exec
+    locality: local
+    data_class: internal
+    profile: "p4-256k"
+    capabilities:
+      tools: true
+      json: true
+      vision: true
+      source: override
+    limits:
+      context: 262144
+      output: 65536
+      source: override
+    cost:
+      known: true
+      currency: USD
+      input_per_mtok: 0
+      output_per_mtok: 0
+      source: local
+      note: "Inferencia local; no hay precio por token."
+    compaction: "p4-256k"
+    fallbacks:
+      - strata/strata-qwen4-1m
+    status: available
+
+  # Muse Glimmer 1.5 (llama.cpp local GPU-only): hechos observados 2026-12-19 en
+  # GET http://127.0.0.1:9930/v1/models (muse-glimmer-1.5 sleeping): owned_by
+  # llamacpp, source preset, input text/image/video, context_length 1048576
+  # (train), meta.n_ctx 262144 (configurado), meta.n_params 27854794240,
+  # ftype Q4_K - Small; tool use verificado en probe 0046.
+  # D-07: limits.output, json y reasoning quedan unknown (no inventados).
+  - id: llama/muse-glimmer-1.5
+    provider: llama
+    provider_model_id: muse-glimmer-1.5
+    display_name: Muse Glimmer 1.5
+    tier_hint: exec
+    locality: local
+    data_class: internal
+    capabilities:
+      tools: true
+      vision: true
+      source: override
+    limits:
+      context: 262144
+      source: override
+    cost:
+      known: true
+      currency: USD
+      input_per_mtok: 0
+      output_per_mtok: 0
+      source: local
+      note: "Inferencia local GPU-only; no hay precio por token."
+    compaction: unprofiled
+    fallbacks: []
+    status: available
+
+assumptions:
+  - id: MD-1
+    item: "límites y capabilities de opencode-go"
+    status: RESOLVED
+    note: "D-07: catálogo público /inference/go/v1/models; snapshot pineado en core/catalog/go.catalog.json. Sin defaults inventados."
+  - id: MD-2
+    item: "costo de opencode-go"
+    status: RESOLVED
+    note: "El catálogo trae precios por 1M tokens (input/cache-read/output) y multiplicadores por franja UTC."
+  - id: MD-3
+    item: "orden de fallbacks"
+    status: ASSUMPTION
+    note: "Se listan fallbacks del mismo provider/locality; la selección final es del runtime."
+  - id: MD-4
+    item: "modelos directos de DeepSeek"
+    status: TODO
+    note: "Provider opcional sin modelos registrados hasta verificar IDs y límites."
+  - id: MD-5
+    item: "hechos de llama/muse-glimmer-1.5"
+    status: RESOLVED
+    note: "Observado 2026-12-19 en /v1/models (owned_by llamacpp, source preset, status sleeping, meta.n_ctx 262144, meta.n_ctx_train 1048576, n_params 27854794240, ftype Q4_K - Small, input text/image/video, output text) y tool use en probe 0046. D-07: limits.output, json y reasoning siguen unknown (no inventados)."

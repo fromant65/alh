@@ -1,0 +1,158 @@
+# core/policies/profiles.yaml
+# Perfiles de inferencia local y ProfileController.
+version: 1
+status: draft
+default: "1m"
+controller: ProfileController
+sources:
+  - docs/NEXT-SESSION.md
+  - docs/fsm-spec.md
+
+profiles:
+  "1m":
+    model_ref: strata/strata-qwen4-1m
+    context: 1048576
+    parallel: 1
+    slots: 1
+    mtp: true
+    selectable: true
+    exclusive: true
+    kv_pinned_ram_gib: 10.31      # RAM pinned (KV streaming int8); no VRAM
+    cold_prefill_s: 470
+    constraints:
+      - "parallel debe ser 1"
+      - "no coexiste con 4 slots en los mismos weights"
+  "p4-256k":
+    model_ref: strata/strata-qwen4-256k-p4
+    context: 262144
+    parallel: 4
+    slots: 4
+    mtp: true
+    selectable: true
+    kv_pinned_ram_gib_per_slot: 2.58   # RAM pinned; 4 x 2.58 = 10.32, misma pileta que 1M
+    slot_session_vram_gib: 0.77        # VRAM por slot; 4 x 0.77 = 3.08 total
+    note: "Verificado en engine logs: 3.08 GiB es el total de VRAM de las 4 slot sessions (0.77 c/u); 2.58 GiB es RAM pinned por slot (KV int8, 32768 resident cells/layer en VRAM)."
+  "seq-256k":
+    kind: external_manual
+    selectable: false
+    managed_by: operator
+    reference_context: 262144
+    reason: "No es un perfil del harness (NEXT §2.3)."
+
+memory_model:
+  # El harness NO suma números de docs ni hardcodea qwen4. Lee el estado real
+  # del provider y clasifica. Los componentes son categorías; los valores son
+  # datos del provider/modelo.
+  observed_from:
+    - /props      # n_ctx, total_slots, model_alias
+    - /metrics    # engine.expert_cache_mib, engine.arena_mib, engine.images,
+                  # hardware.gpu_mem_used/gpu_mem_total, hardware.ram_used/ram_total
+  components:
+    vram:
+      - expert_cache        # auto-sized; no fijo (16.14 GiB medido en 1M/1 slot)
+      - mtp_draft
+      - dense_weights
+      - buffers_reserve
+    pinned_ram:
+      - kv_streamed         # int8: 2.58 GiB por slot 256k; 10.31 GiB para 1M
+      - expert_arena_or_copy  # elástico; 0 si cae a mmap
+    shared_ram:
+      - conversation_cache  # desde RAM libre; puede ir a SSD
+      - weights_mmap        # Shmem
+    cpu:
+      - vision              # mmproj 861 MiB, gpu:false, threads 6
+  optional:
+    - expert_arena_full     # 16.25 GiB: mejor hit rate, NO requisito de carga
+  classify:
+    fits: carga completa, sin warnings de RAM
+    degrades: mmap o cache reducida (riesgo de latencia, no de carga)
+    wont_load: el KV de los slots + reserve no entran en RAM
+  on_wont_load: fail_closed
+  on_degrades: policy_decision
+  note: "qwen4 en esta máquina es un caso medido; otro modelo declara su propio /props+metrics o falla cerrado."
+
+selectors:
+  current:
+    kind: selector
+    behavior: keep_loaded_profile_if_meets_task_minimums
+    source: /props
+    status: ASSUMPTION
+    note: "El schema usa profile=current; el FSM solo define el fallback de switch fallido."
+
+selection:
+  owner: orchestrator
+  output: ProfileDecision
+  when:
+    - TRIAGE
+    - PLAN
+  controller: ProfileController
+
+restart:
+  at: task_boundary
+  require_no_active_workers: true
+  estimate_s:
+    - 25
+    - 30
+  no_mid_turn_switch: true
+
+preflight:
+  endpoints:
+    - /props
+    - /metrics
+  validate:
+    - n_ctx
+    - slots
+  update: adapter.limit.context
+  record_effective_profile: true
+
+fallback:
+  on_switch_failure: keep_current_loaded
+  loaded_profile_note: "El perfil cargado puede ser 256k parallel 1 (estado actual), aunque no sea un perfil seleccionable del harness."
+  accept_if:
+    - context_meets_task_minimum
+    - slots_meet_task_minimum
+    - tools_meet_task_minimum
+  accept_action: continue_with_profile_degraded
+  reject_action:
+    - PAUSED
+    - ESCALATE
+  seq_256k_within_harness: false
+
+rejection:
+  - rule: "1m && parallel > 1"
+    action: reject
+    note: "1M batch >1 es problemático (3 × 10.31 GiB pinned KV)."
+
+constraints:
+  - id: no_mid_turn
+    rule: "no cambiar de perfil por turno"
+  - id: task_boundary
+    rule: "cambiar solo en task boundary"
+  - id: no_active_workers
+    rule: "no cambiar con workers activos"
+  - id: one_m_parallel_one
+    rule: "1M exige parallel=1"
+  - id: seq_external
+    rule: "seq-256k es fallback manual/externo del operador"
+
+task_minimums:
+  status: TODO
+  fields:
+    - context
+    - slots
+    - tools
+  note: "task-brief v1.1 ya incluye `requires` (min_context_tokens, slots, tool_calling) (D-06); el guard/controller del driver (profile_matches_task contra /props+/metrics) sigue pendiente."
+
+assumptions:
+  - id: PR-1
+    item: "mínimos de tarea (context/slots/tools)"
+    status: TODO
+    note: "task-brief v1.1 ya incluye `requires` (D-06); el guard/controller del driver (profile_matches_task contra /props+/metrics) sigue pendiente."
+  - id: PR-2
+    item: "VRAM por slot P4"
+    status: RESOLVED
+    note: "3.08 GiB es el total VRAM de las 4 slot sessions (0.77 c/u); 2.58 GiB es RAM pinned por slot. Verificado en engine logs de Strata, no en los docs."
+  - id: PR-3
+    item: "evento profile_degraded"
+    status: RESOLVED
+    note: "D-14: no es evento ni estado. Es annotation del ledger + telemetría (requested_profile, effective_profile, degraded_reason)."

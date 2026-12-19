@@ -302,7 +302,7 @@ Las tareas read-only (`researcher`/`architect`) del plan no pasan por `REPRODUCE
 | `stall` | 2 | Ciclo sin progreso | Se resetea solo con progreso medible |
 | `transitions` | 40 | Cada transición | Nunca |
 
-`repair` y `verify` son **ceilings**, no pasos a agotar: un ciclo es un batch de blockers (R1–R2) y el recheck es blocker-scoped (R3). Un finding nuevo no abre otro ciclo ni extiende el actual; se registra como advisory o nueva task. Los máximos numéricos no cambian.
+`repair` y `verify` son **ceilings**, no pasos a agotar: un ciclo es un batch de blockers (R1–R2) y el recheck es blocker-scoped (R3). Un finding nuevo no abre otro ciclo ni extiende el actual; se registra como advisory o nueva task. Los máximos numéricos no cambian. D-24: el tope de `verify` (3) es **por tarea**; el contador se reinicia al iniciar cada tarea y excederlo en una tarea falla cerrado antes de entrar a `VERIFY`. Los demás contadores siguen siendo run-global (sin reset por replan/clarify).
 
 Precedencia de terminación: `safety > risk > no_progress > same_signature > counters > success`. Cuando un guard de contador se agota → `ESCALATE`/`FAILED`; nunca `DONE`.
 

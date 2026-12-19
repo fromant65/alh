@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import * as path from "node:path";
+import { parse as parseYaml } from "yaml";
 import {
   readConfigDocument,
   setModel,
@@ -38,6 +40,8 @@ type Screen =
   | "roles"
   | "role-edit"
   | "model-picker"
+  | "compaction-picker"
+  | "fallbacks-checklist"
   | "models"
   | "model-edit"
   | "providers"
@@ -125,11 +129,6 @@ interface ProviderStaged {
   enabled: boolean;
 }
 
-interface TextEditorState {
-  field: "compaction" | "fallbacks";
-  value: string;
-}
-
 const VALID_TIERS: readonly RoleTier[] = ["lead", "review", "exec"];
 const HOME_MENU = ["roles", "models", "providers", "validate"] as const;
 
@@ -177,12 +176,6 @@ function normalizeKey(key: string): string {
   return key;
 }
 
-function charOf(key: string): string | null {
-  if (!key.startsWith("char:")) return null;
-  const value = key.slice(5);
-  return value.length > 0 ? value : null;
-}
-
 function isUp(key: string): boolean {
   return key === "UP" || key === "char:k";
 }
@@ -191,10 +184,45 @@ function isDown(key: string): boolean {
   return key === "DOWN" || key === "char:j";
 }
 
-function dropLastChar(value: string): string {
-  const chars = Array.from(value);
-  chars.pop();
-  return chars.join("");
+function profileCompactionOptions(coreDir: string): string[] {
+  const profilesPath = path.join(coreDir, "policies", "profiles.yaml");
+  let raw: string;
+  try {
+    raw = readFileSync(profilesPath, "utf8");
+  } catch {
+    return [];
+  }
+  let doc: unknown;
+  try {
+    doc = parseYaml(raw);
+  } catch {
+    return [];
+  }
+  if (!isPlainObject(doc) || !isPlainObject(doc["profiles"])) return [];
+  const options: string[] = ["unprofiled"];
+  for (const [key, value] of Object.entries(doc["profiles"])) {
+    if (!isPlainObject(value)) continue;
+    if (value["kind"] === "external_manual") continue;
+    if (value["selectable"] === false) continue;
+    options.push(key);
+  }
+  return options;
+}
+
+export function compactionOptions(
+  coreDir: string,
+  models: readonly { compaction: string }[],
+  current?: string,
+): string[] {
+  const options: string[] = [];
+  const add = (value: string): void => {
+    if (value.length === 0 || options.includes(value)) return;
+    options.push(value);
+  };
+  for (const option of profileCompactionOptions(coreDir)) add(option);
+  for (const model of models) add(model.compaction);
+  if (current !== undefined) add(current);
+  return options;
 }
 
 function readLoadedData(coreDir: string): LoadedData {
@@ -358,7 +386,11 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
   let selectedModelId: string | null = null;
   let modelStaged: ModelStaged | null = null;
   let modelEditRow = 0;
-  let textEditor: TextEditorState | null = null;
+  let compactionPickerOptions: string[] = [];
+  let compactionPickerIndex = 0;
+  let fallbackChecklistIds: string[] = [];
+  let fallbackChecklistSelected: string[] = [];
+  let fallbackChecklistIndex = 0;
 
   let selectedProviderId: string | null = null;
   let providerStaged: ProviderStaged | null = null;
@@ -395,6 +427,14 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
   function findProvider(id: string | null): ProviderEntry | undefined {
     if (id === null) return undefined;
     return data.providers.find((entry) => entry.id === id);
+  }
+
+  function resetModelSelectorState(): void {
+    compactionPickerOptions = [];
+    compactionPickerIndex = 0;
+    fallbackChecklistIds = [];
+    fallbackChecklistSelected = [];
+    fallbackChecklistIndex = 0;
   }
 
   function initialize(): void {
@@ -472,8 +512,27 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       fallbacks: [...model.fallbacks],
     };
     modelEditRow = 0;
-    textEditor = null;
+    resetModelSelectorState();
     screen = "model-edit";
+    clearStatus();
+  }
+
+  function openFallbacksChecklist(): void {
+    if (modelStaged === null || selectedModelId === null) return;
+    const known = new Set(data.models.map((entry) => entry.id));
+    fallbackChecklistIds = data.models
+      .map((entry) => entry.id)
+      .filter((id) => id !== selectedModelId);
+    const selected: string[] = [];
+    for (const id of modelStaged.fallbacks) {
+      if (id === selectedModelId) continue;
+      if (!known.has(id)) continue;
+      if (selected.includes(id)) continue;
+      selected.push(id);
+    }
+    fallbackChecklistSelected = selected;
+    fallbackChecklistIndex = 0;
+    screen = "fallbacks-checklist";
     clearStatus();
   }
 
@@ -589,7 +648,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       pendingPreview = null;
       previewScroll = 0;
       previewMaxScroll = 0;
-      textEditor = null;
+      resetModelSelectorState();
 
       if (pending.listScreen === "roles") {
         const nextIndex = data.roles.findIndex(
@@ -913,43 +972,106 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     }
   }
 
-  function handleModelEditKey(key: string): void {
-    if (textEditor !== null) {
-      if (key === "ESCAPE") {
-        textEditor = null;
-        clearStatus();
-        return;
-      }
-      if (key === "ENTER") {
-        if (modelStaged !== null) {
-          if (textEditor.field === "compaction") {
-            modelStaged.compaction = textEditor.value;
-          } else {
-            modelStaged.fallbacks = textEditor.value
-              .split(",")
-              .map((item) => item.trim());
-          }
-        }
-        textEditor = null;
-        clearStatus();
-        return;
-      }
-      if (key === "BACKSPACE") {
-        textEditor.value = dropLastChar(textEditor.value);
-        return;
-      }
-      const char = charOf(key);
-      if (char !== null) {
-        textEditor.value += char;
-      }
+  function handleCompactionPickerKey(key: string): void {
+    if (isUp(key)) {
+      compactionPickerIndex = clamp(
+        compactionPickerIndex - 1,
+        0,
+        Math.max(0, compactionPickerOptions.length - 1),
+      );
+      clearStatus();
       return;
     }
+    if (isDown(key)) {
+      compactionPickerIndex = clamp(
+        compactionPickerIndex + 1,
+        0,
+        Math.max(0, compactionPickerOptions.length - 1),
+      );
+      clearStatus();
+      return;
+    }
+    if (key === "ESCAPE") {
+      screen = "model-edit";
+      clearStatus();
+      return;
+    }
+    if (key === "char:q") {
+      exited = true;
+      return;
+    }
+    if (key === "ENTER") {
+      const chosen = compactionPickerOptions[compactionPickerIndex];
+      if (chosen !== undefined && modelStaged !== null) {
+        modelStaged.compaction = chosen;
+        screen = "model-edit";
+        clearStatus();
+      }
+    }
+  }
 
+  function toggleFallbackChecklistCurrent(): void {
+    const id = fallbackChecklistIds[fallbackChecklistIndex];
+    if (id === undefined) return;
+    const existing = fallbackChecklistSelected.indexOf(id);
+    if (existing >= 0) {
+      fallbackChecklistSelected.splice(existing, 1);
+    } else {
+      fallbackChecklistSelected.push(id);
+    }
+    clearStatus();
+  }
+
+  function handleFallbacksChecklistKey(key: string): void {
+    if (isUp(key)) {
+      fallbackChecklistIndex = clamp(
+        fallbackChecklistIndex - 1,
+        0,
+        Math.max(0, fallbackChecklistIds.length - 1),
+      );
+      clearStatus();
+      return;
+    }
+    if (isDown(key)) {
+      fallbackChecklistIndex = clamp(
+        fallbackChecklistIndex + 1,
+        0,
+        Math.max(0, fallbackChecklistIds.length - 1),
+      );
+      clearStatus();
+      return;
+    }
+    if (key === "char: " || key === "SPACE") {
+      toggleFallbackChecklistCurrent();
+      return;
+    }
+    if (key === "ESCAPE") {
+      fallbackChecklistIds = [];
+      fallbackChecklistSelected = [];
+      fallbackChecklistIndex = 0;
+      screen = "model-edit";
+      clearStatus();
+      return;
+    }
+    if (key === "char:q") {
+      exited = true;
+      return;
+    }
+    if (key === "ENTER") {
+      if (modelStaged !== null) {
+        modelStaged.fallbacks = [...fallbackChecklistSelected];
+      }
+      screen = "model-edit";
+      clearStatus();
+    }
+  }
+
+  function handleModelEditKey(key: string): void {
     if (key === "ESCAPE") {
       selectedModelId = null;
       modelStaged = null;
       modelEditRow = 0;
-      textEditor = null;
+      resetModelSelectorState();
       screen = "models";
       clearStatus();
       return;
@@ -970,16 +1092,16 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     }
     if (key !== "ENTER" || modelStaged === null) return;
     if (modelEditRow === 0) {
-      textEditor = { field: "compaction", value: modelStaged.compaction };
+      const current = modelStaged.compaction;
+      compactionPickerOptions = compactionOptions(coreDir, data.models, current);
+      const currentIndex = compactionPickerOptions.indexOf(current);
+      compactionPickerIndex = currentIndex >= 0 ? currentIndex : 0;
+      screen = "compaction-picker";
       clearStatus();
       return;
     }
     if (modelEditRow === 1) {
-      textEditor = {
-        field: "fallbacks",
-        value: modelStaged.fallbacks.join(","),
-      };
-      clearStatus();
+      openFallbacksChecklist();
       return;
     }
     beginModelPreview();
@@ -1145,6 +1267,14 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       handleModelPickerKey(key);
       return;
     }
+    if (screen === "compaction-picker") {
+      handleCompactionPickerKey(key);
+      return;
+    }
+    if (screen === "fallbacks-checklist") {
+      handleFallbacksChecklistKey(key);
+      return;
+    }
     if (screen === "models") {
       handleModelsKey(key);
       return;
@@ -1236,23 +1366,47 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     );
   }
 
+  function renderCompactionPicker(
+    columns: number,
+    available: number,
+  ): RenderLine[] {
+    if (compactionPickerOptions.length === 0) {
+      return [{ text: "  (no compaction options)" }];
+    }
+    const current = modelStaged?.compaction;
+    const entries = compactionPickerOptions.map((option) =>
+      option === current ? `${option} (current)` : option,
+    );
+    return visibleListLines(
+      buildListGroups(entries, compactionPickerIndex, columns),
+      available,
+    );
+  }
+
+  function renderFallbacksChecklist(
+    columns: number,
+    available: number,
+  ): RenderLine[] {
+    if (fallbackChecklistIds.length === 0) return [{ text: "  (no models)" }];
+    const entries = fallbackChecklistIds.map((id) => {
+      const position = fallbackChecklistSelected.indexOf(id);
+      return position >= 0 ? `[${position + 1}] ${id}` : `[ ] ${id}`;
+    });
+    return visibleListLines(
+      buildListGroups(entries, fallbackChecklistIndex, columns),
+      available,
+    );
+  }
+
   function renderModelEdit(): RenderLine[] {
     if (modelStaged === null) return [{ text: "  (no model selected)" }];
-    if (textEditor !== null) {
-      const label =
-        textEditor.field === "compaction" ? "Compaction" : "Fallbacks";
-      return [
-        { text: `${label}: ${textEditor.value}_` },
-        { text: "" },
-        { text: "Type text; BACKSPACE delete; ENTER accept; ESC cancel." },
-      ];
-    }
+    const fallbacks =
+      modelStaged.fallbacks.length > 0
+        ? modelStaged.fallbacks.join(",")
+        : "(none)";
     return [
       rowLine(modelEditRow === 0, `Compaction: ${modelStaged.compaction}`),
-      rowLine(
-        modelEditRow === 1,
-        `Fallbacks: ${modelStaged.fallbacks.join(",")}`,
-      ),
+      rowLine(modelEditRow === 1, `Fallbacks: ${fallbacks}`),
       rowLine(modelEditRow === 2, "Preview & apply"),
     ];
   }
@@ -1324,6 +1478,15 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       header = "alh config > Roles > Select model";
       footer = "UP/DOWN/j/k move  ENTER select  ESC back  q quit  Ctrl-C exit";
       body = renderModelPicker(columns, available);
+    } else if (screen === "compaction-picker") {
+      header = `alh config > Models > Edit ${selectedModelId ?? ""} > Compaction`;
+      footer = "UP/DOWN/j/k move  ENTER select  ESC cancel  q quit  Ctrl-C exit";
+      body = renderCompactionPicker(columns, available);
+    } else if (screen === "fallbacks-checklist") {
+      header = `alh config > Models > Edit ${selectedModelId ?? ""} > Fallbacks`;
+      footer =
+        "UP/DOWN/j/k move  SPACE toggle  ENTER accept  ESC cancel  q quit  Ctrl-C exit";
+      body = renderFallbacksChecklist(columns, available);
     } else if (screen === "models") {
       header = "alh config > Models";
       footer = "UP/DOWN/j/k move  ENTER edit  ESC back  q quit  Ctrl-C exit";
@@ -1331,9 +1494,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     } else if (screen === "model-edit") {
       header = `alh config > Models > Edit ${selectedModelId ?? ""}`;
       footer =
-        textEditor !== null
-          ? "Type text  BACKSPACE delete  ENTER accept  ESC cancel  Ctrl-C exit"
-          : "UP/DOWN move  ENTER edit/apply  ESC cancel  q quit  Ctrl-C exit";
+        "UP/DOWN move  ENTER choose/apply  ESC cancel  q quit  Ctrl-C exit";
       body = renderModelEdit();
     } else if (screen === "providers") {
       header = "alh config > Providers";

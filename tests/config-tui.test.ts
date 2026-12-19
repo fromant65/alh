@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -40,6 +41,12 @@ function makeCoreFixture(): string {
   for (const file of CONFIG_FILES) {
     copyFileSync(path.join(realCore, file), path.join(dir, file));
   }
+  const policiesDir = path.join(dir, "policies");
+  mkdirSync(policiesDir, { recursive: true });
+  copyFileSync(
+    path.join(realCore, "policies", "profiles.yaml"),
+    path.join(policiesDir, "profiles.yaml"),
+  );
   return dir;
 }
 
@@ -83,18 +90,6 @@ function press(
   rows = 30,
 ): string {
   app.handleKey(key);
-  return renderApp(app, columns, rows);
-}
-
-function typeText(
-  app: ReturnType<typeof createConfigTui>,
-  text: string,
-  columns = 100,
-  rows = 30,
-): string {
-  for (const key of parseInputChunk(Buffer.from(text, "utf8"))) {
-    app.handleKey(key);
-  }
   return renderApp(app, columns, rows);
 }
 
@@ -503,52 +498,297 @@ describe("config TUI roles flow", () => {
 });
 
 describe("config TUI models flow", () => {
-  test("edits compaction and fallbacks with text editor, previews, applies with backup, and supports q in text", () => {
+  function openFirstModelEdit(app: ReturnType<typeof createConfigTui>): string {
+    openModels(app);
+    return press(app, "ENTER");
+  }
+
+  function openCompactionPicker(app: ReturnType<typeof createConfigTui>): string {
+    openFirstModelEdit(app);
+    return press(app, "ENTER");
+  }
+
+  function openFallbacksChecklist(app: ReturnType<typeof createConfigTui>): string {
+    openFirstModelEdit(app);
+    press(app, "DOWN");
+    return press(app, "ENTER");
+  }
+
+  function listRows(view: string): string[] {
+    return view
+      .split("\n")
+      .map((line) => line.replace(/^[> ] /, ""))
+      .filter((line) => /^\[(?: |\d+)\] /.test(line));
+  }
+
+  function pickerOptions(view: string): string[] {
+    return view
+      .split("\n")
+      .map((line) => line.replace(/^[> ] /, ""))
+      .filter(
+        (line) =>
+          line === "unprofiled (current)" ||
+          line === "1m" ||
+          line === "p4-256k" ||
+          line.endsWith(" (current)"),
+      );
+  }
+
+  test("model edit has selectable rows, no free-text editor, and Compaction picker derives options", () => {
+    const dir = makeCoreFixture();
+    const app = createConfigTui({ coreDir: dir });
+
+    let view = openFirstModelEdit(app);
+    expect(selectedLine(view)).toContain("Compaction: unprofiled");
+    expect(view).toContain("Fallbacks: opencode-go/deepseek-v4-pro,opencode-go/hy4-flash");
+    expect(view).toContain("Preview & apply");
+    expect(view).toContain(
+      "UP/DOWN move  ENTER choose/apply  ESC cancel  q quit  Ctrl-C exit",
+    );
+    expect(view).not.toContain("Type text");
+    expect(view).not.toContain("BACKSPACE");
+
+    view = press(app, "ENTER");
+    expect(view.split("\n")[0]).toBe(
+      "alh config > Models > Edit opencode-go/deepseek-v4.1-flash > Compaction",
+    );
+    expect(selectedLine(view)).toContain("unprofiled (current)");
+    expect(pickerOptions(view)).toEqual([
+      "unprofiled (current)",
+      "1m",
+      "p4-256k",
+    ]);
+    expect(view).not.toContain("seq-256k");
+    expect(view).not.toContain("Type text");
+    expect(view).not.toContain("BACKSPACE");
+    expect(view).toContain("UP/DOWN/j/k move");
+    expect(view).toContain("ENTER select");
+    expect(view).toContain("ESC cancel");
+    expect(view).toContain("q quit");
+
+    const pickerView = view;
+    view = press(app, "char:z");
+    expect(view).toBe(pickerView);
+  });
+
+  test("Compaction picker navigates with arrows/j/k, selects with Enter, and Esc cancels", () => {
+    const dir = makeCoreFixture();
+    const beforeBytes = readBytes(dir, "models.yaml");
+    const app = createConfigTui({ coreDir: dir });
+    openFirstModelEdit(app);
+    let view = press(app, "ENTER");
+    expect(selectedLine(view)).toContain("unprofiled (current)");
+
+    view = press(app, "DOWN");
+    expect(selectedLine(view)).toContain("1m");
+    view = press(app, "char:j");
+    expect(selectedLine(view)).toContain("p4-256k");
+    view = press(app, "char:k");
+    expect(selectedLine(view)).toContain("1m");
+    view = press(app, "UP");
+    expect(selectedLine(view)).toContain("unprofiled (current)");
+    view = press(app, "char:j");
+    view = press(app, "DOWN");
+    expect(selectedLine(view)).toContain("p4-256k");
+    view = press(app, "ENTER");
+    expect(view).toContain("Compaction: p4-256k");
+    expect(selectedLine(view)).toContain("Compaction: p4-256k");
+    expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
+    expect(backupNames(dir, "models.yaml")).toEqual([]);
+
+    view = press(app, "ENTER");
+    expect(selectedLine(view)).toContain("p4-256k (current)");
+    view = press(app, "UP");
+    expect(selectedLine(view)).toContain("1m");
+    view = press(app, "ESCAPE");
+    expect(view).toContain("Compaction: p4-256k");
+    expect(view).not.toContain("Compaction: 1m");
+
+    const cancelApp = createConfigTui({ coreDir: dir });
+    openFirstModelEdit(cancelApp);
+    press(cancelApp, "ENTER");
+    press(cancelApp, "DOWN");
+    view = press(cancelApp, "ESCAPE");
+    expect(view).toContain("Compaction: unprofiled");
+    expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
+    expect(backupNames(dir, "models.yaml")).toEqual([]);
+  });
+
+  test("Compaction picker includes a custom current value and marks it current", () => {
+    const dir = makeCoreFixture();
+    rewriteYaml(dir, "models.yaml", (doc) => {
+      doc.models[0].compaction = "custom-compaction";
+    });
+    const app = createConfigTui({ coreDir: dir });
+    let view = openFirstModelEdit(app);
+    expect(view).toContain("Compaction: custom-compaction");
+    view = press(app, "ENTER");
+    expect(selectedLine(view)).toContain("custom-compaction (current)");
+    expect(view).toContain("unprofiled");
+    expect(view).toContain("1m");
+    expect(view).toContain("p4-256k");
+    expect(view).not.toContain("seq-256k");
+  });
+
+  test("Compaction options fall back to model compactions without policies/profiles.yaml", () => {
+    const dir = makeCoreFixture();
+    rmSync(path.join(dir, "policies"), { recursive: true, force: true });
+    const app = createConfigTui({ coreDir: dir });
+    openFirstModelEdit(app);
+    const view = press(app, "ENTER");
+    expect(selectedLine(view)).toContain("unprofiled (current)");
+    expect(pickerOptions(view)).toEqual([
+      "unprofiled (current)",
+      "1m",
+      "p4-256k",
+    ]);
+    expect(view).not.toContain("seq-256k");
+  });
+
+  test("char:q quits from Compaction picker", () => {
+    const dir = makeCoreFixture();
+    const app = createConfigTui({ coreDir: dir });
+    openCompactionPicker(app);
+    app.handleKey("char:q");
+    expect(app.shouldExit()).toBe(true);
+  });
+
+  test("Fallbacks checklist lists all non-self models with ordered markers", () => {
+    const dir = makeCoreFixture();
+    const app = createConfigTui({ coreDir: dir });
+    const view = openFallbacksChecklist(app);
+
+    expect(view.split("\n")[0]).toBe(
+      "alh config > Models > Edit opencode-go/deepseek-v4.1-flash > Fallbacks",
+    );
+    expect(view).toContain("SPACE toggle");
+    expect(view).toContain("ENTER accept");
+    expect(view).toContain("ESC cancel");
+    expect(view).toContain("q quit");
+    expect(view).not.toContain("Type text");
+    expect(view).not.toContain("BACKSPACE");
+
+    const rows = listRows(view);
+    expect(rows).toEqual([
+      "[2] opencode-go/hy4-flash",
+      "[1] opencode-go/deepseek-v4-pro",
+      "[ ] strata/strata-qwen4-1m",
+      "[ ] strata/strata-qwen4-256k-p4",
+      "[ ] llama/muse-glimmer-1.5",
+    ]);
+    expect(rows.some((row) => row.includes("opencode-go/deepseek-v4.1-flash"))).toBe(
+      false,
+    );
+    expect(selectedLine(view)).toContain("[2] opencode-go/hy4-flash");
+  });
+
+  test("Fallbacks checklist Space toggles/renumbers/appends, Esc discards, and Enter accepts order", () => {
+    const dir = makeCoreFixture();
+    const beforeBytes = readBytes(dir, "models.yaml");
+    const app = createConfigTui({ coreDir: dir });
+    let view = openFallbacksChecklist(app);
+
+    view = press(app, "DOWN");
+    expect(selectedLine(view)).toContain("[1] opencode-go/deepseek-v4-pro");
+    view = press(app, "char: ");
+    expect(listRows(view)).toEqual([
+      "[1] opencode-go/hy4-flash",
+      "[ ] opencode-go/deepseek-v4-pro",
+      "[ ] strata/strata-qwen4-1m",
+      "[ ] strata/strata-qwen4-256k-p4",
+      "[ ] llama/muse-glimmer-1.5",
+    ]);
+
+    view = press(app, "SPACE");
+    expect(listRows(view)).toEqual([
+      "[1] opencode-go/hy4-flash",
+      "[2] opencode-go/deepseek-v4-pro",
+      "[ ] strata/strata-qwen4-1m",
+      "[ ] strata/strata-qwen4-256k-p4",
+      "[ ] llama/muse-glimmer-1.5",
+    ]);
+
+    view = press(app, "UP");
+    expect(selectedLine(view)).toContain("[1] opencode-go/hy4-flash");
+    view = press(app, "char: ");
+    view = pressRepeated(app, "DOWN", 4);
+    expect(selectedLine(view)).toContain("[ ] llama/muse-glimmer-1.5");
+    view = press(app, "char: ");
+    expect(listRows(view)).toEqual([
+      "[ ] opencode-go/hy4-flash",
+      "[1] opencode-go/deepseek-v4-pro",
+      "[ ] strata/strata-qwen4-1m",
+      "[ ] strata/strata-qwen4-256k-p4",
+      "[2] llama/muse-glimmer-1.5",
+    ]);
+
+    view = press(app, "ESCAPE");
+    expect(
+      view,
+    ).toContain(
+      "Fallbacks: opencode-go/deepseek-v4-pro,opencode-go/hy4-flash",
+    );
+    expect(view).not.toContain("llama/muse-glimmer-1.5");
+    expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
+    expect(backupNames(dir, "models.yaml")).toEqual([]);
+
+    view = press(app, "ENTER");
+    expect(selectedLine(view)).toContain("[2] opencode-go/hy4-flash");
+    view = press(app, "char: ");
+    view = pressRepeated(app, "DOWN", 4);
+    view = press(app, "char: ");
+    expect(listRows(view)).toEqual([
+      "[ ] opencode-go/hy4-flash",
+      "[1] opencode-go/deepseek-v4-pro",
+      "[ ] strata/strata-qwen4-1m",
+      "[ ] strata/strata-qwen4-256k-p4",
+      "[2] llama/muse-glimmer-1.5",
+    ]);
+    view = press(app, "ENTER");
+    expect(view).toContain(
+      "Fallbacks: opencode-go/deepseek-v4-pro,llama/muse-glimmer-1.5",
+    );
+    expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
+    expect(backupNames(dir, "models.yaml")).toEqual([]);
+  });
+
+  test("selector edits preview diff, cancel without writing, apply with backup/reload, and unchanged reports No changes", () => {
     const dir = makeCoreFixture();
     const modelsPath = path.join(dir, "models.yaml");
     const beforeBytes = readBytes(dir, "models.yaml");
     const beforeText = readText(dir, "models.yaml");
     const app = createConfigTui({ coreDir: dir });
 
-    let view = openModels(app);
-    expect(view).toContain("opencode-go/deepseek-v4.1-flash");
-    expect(view).toContain("provider=opencode-go");
-    expect(view).toContain("locality=cloud");
-    expect(view).toContain("compaction=unprofiled");
-    expect(view).toContain("fallbacks=2");
-    expect(view).toContain("opencode-go/deepseek-v4-pro");
-    expect(view).toContain("opencode-go/hy4-flash");
-
-    view = press(app, "ENTER");
+    let view = openFirstModelEdit(app);
     expect(view).toContain("Compaction: unprofiled");
-    expect(view).toContain("Fallbacks: opencode-go/deepseek-v4-pro,opencode-go/hy4-flash");
-    expect(view).toContain("Preview & apply");
-
     view = press(app, "ENTER");
-    expect(view).toContain("Compaction: unprofiled");
-    pressRepeated(app, "BACKSPACE", "unprofiled".length);
-    view = typeText(app, "custom-compaction");
-    view = typeText(app, "q");
-    expect(app.shouldExit()).toBe(false);
-    expect(view).toContain("custom-compactionq");
-    view = press(app, "BACKSPACE");
-    expect(view).toContain("custom-compaction");
-    expect(view).not.toContain("custom-compactionq");
+    view = press(app, "DOWN");
+    view = press(app, "char:j");
+    expect(selectedLine(view)).toContain("p4-256k");
     view = press(app, "ENTER");
-    expect(view).toContain("Compaction: custom-compaction");
+    expect(view).toContain("Compaction: p4-256k");
 
     view = press(app, "DOWN");
     expect(selectedLine(view)).toContain("Fallbacks:");
     view = press(app, "ENTER");
-    expect(view).toContain(
-      "Fallbacks: opencode-go/deepseek-v4-pro,opencode-go/hy4-flash",
-    );
-    pressRepeated(app, "BACKSPACE", "opencode-go/deepseek-v4-pro,opencode-go/hy4-flash".length);
-    typeText(app, "opencode-go/hy4-flash, opencode-go/deepseek-v4-pro");
+    view = press(app, "char: ");
+    view = pressRepeated(app, "DOWN", 4);
+    view = press(app, "char: ");
+    view = pressRepeated(app, "UP", 4);
+    view = press(app, "char: ");
+    expect(listRows(view)).toEqual([
+      "[3] opencode-go/hy4-flash",
+      "[1] opencode-go/deepseek-v4-pro",
+      "[ ] strata/strata-qwen4-1m",
+      "[ ] strata/strata-qwen4-256k-p4",
+      "[2] llama/muse-glimmer-1.5",
+    ]);
     view = press(app, "ENTER");
     expect(view).toContain(
-      "Fallbacks: opencode-go/hy4-flash,opencode-go/deepseek-v4-pro",
+      "Fallbacks: opencode-go/deepseek-v4-pro,llama/muse-glimmer-1.5,opencode-go/hy4-flash",
     );
+    expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
+    expect(backupNames(dir, "models.yaml")).toEqual([]);
 
     view = press(app, "DOWN");
     expect(selectedLine(view)).toContain("Preview & apply");
@@ -556,19 +796,41 @@ describe("config TUI models flow", () => {
     expect(view).toContain("--- a/models.yaml");
     expect(view).toContain("+++ b/models.yaml");
     expect(view).toMatch(/^-    compaction: unprofiled$/m);
-    expect(view).toMatch(/^\+    compaction: custom-compaction$/m);
-    expect(view).toMatch(/^[-+]      - opencode-go\/(deepseek-v4-pro|hy4-flash)$/m);
+    expect(view).toMatch(/^\+    compaction: p4-256k$/m);
+    expect(view).toContain(
+      "       - opencode-go/deepseek-v4-pro\n+      - llama/muse-glimmer-1.5\n       - opencode-go/hy4-flash",
+    );
     expect(view).not.toContain("provider_model_id");
     expect(view).not.toContain("# core/models.yaml");
     expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
     expect(backupNames(dir, "models.yaml")).toEqual([]);
 
-    view = press(app, "y");
+    view = press(app, "ESCAPE");
+    expect(view).toContain("Compaction: p4-256k");
+    expect(view).toContain(
+      "Fallbacks: opencode-go/deepseek-v4-pro,llama/muse-glimmer-1.5,opencode-go/hy4-flash",
+    );
+    expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
+    expect(backupNames(dir, "models.yaml")).toEqual([]);
+
+    view = press(app, "ENTER");
+    expect(view).toContain("--- a/models.yaml");
+    view = press(app, "char:n");
+    expect(view).toContain("Compaction: p4-256k");
+    expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
+    expect(backupNames(dir, "models.yaml")).toEqual([]);
+
+    view = press(app, "ENTER");
+    expect(view).toContain("--- a/models.yaml");
+    view = press(app, "char:y");
     expect(view).toContain("Applied models.yaml");
     expect(view).toContain("backup");
     expect(view).toMatch(/models\.yaml\.bak-pre-alh-\d{8}T\d{6}Z/);
-    expect(view).toContain("compaction=custom-compaction");
-    expect(view).toContain("opencode-go/hy4-flash");
+    expect(view).toContain("compaction=p4-256k");
+    expect(view).toContain("llama/muse-glimmer-1.5");
+    expect(view).toContain(
+      "fallbacks=3 [opencode-go/deepseek-v4-pro, llama/muse-glimmer-1.5, opencode-go/hy4-flash]",
+    );
     const backups = backupNames(dir, "models.yaml");
     expect(backups.length).toBe(1);
     expect(readFileSync(path.join(dir, backups[0]!)).equals(beforeBytes)).toBe(true);
@@ -576,68 +838,107 @@ describe("config TUI models flow", () => {
     const model = updated.models.find(
       (entry: any) => entry.id === "opencode-go/deepseek-v4.1-flash",
     );
-    expect(model.compaction).toBe("custom-compaction");
+    expect(model.compaction).toBe("p4-256k");
     expect(model.fallbacks).toEqual([
-      "opencode-go/hy4-flash",
       "opencode-go/deepseek-v4-pro",
+      "llama/muse-glimmer-1.5",
+      "opencode-go/hy4-flash",
     ]);
     expect(readText(dir, "models.yaml")).toContain("# core/models.yaml");
     expect(readText(dir, "models.yaml")).not.toBe(beforeText);
     expect(existsSync(modelsPath)).toBe(true);
+
+    const noChangeDir = makeCoreFixture();
+    const noChangeBefore = readBytes(noChangeDir, "models.yaml");
+    const noChangeApp = createConfigTui({ coreDir: noChangeDir });
+    openFirstModelEdit(noChangeApp);
+    press(noChangeApp, "DOWN");
+    press(noChangeApp, "ENTER");
+    press(noChangeApp, "ESCAPE");
+    press(noChangeApp, "DOWN");
+    view = press(noChangeApp, "ENTER");
+    expect(view).toContain("No changes");
+    expect(view).toContain("Preview & apply");
+    expect(readBytes(noChangeDir, "models.yaml").equals(noChangeBefore)).toBe(true);
+    expect(backupNames(noChangeDir, "models.yaml")).toEqual([]);
   });
 
-  test("text-editor Esc cancels without changing the staged value", () => {
+  test("empty fallbacks fail preview validation on edit without writing or backups", () => {
     const dir = makeCoreFixture();
     const beforeBytes = readBytes(dir, "models.yaml");
     const app = createConfigTui({ coreDir: dir });
 
-    openModels(app);
-    press(app, "ENTER");
-    let view = press(app, "ENTER");
-    expect(view).toContain("Compaction: unprofiled");
-    view = typeText(app, "zzz");
-    expect(view).toContain("unprofiledzzz");
-    view = press(app, "ESCAPE");
-    expect(view).toContain("Compaction: unprofiled");
-    expect(view).not.toContain("unprofiledzzz");
-
-    view = press(app, "ESCAPE");
-    expect(view).toContain("alh config > Models");
-    expect(view).toContain("opencode-go/deepseek-v4.1-flash");
-    expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
-    expect(backupNames(dir, "models.yaml")).toEqual([]);
-  });
-
-  test("empty and self fallbacks fail preview validation on edit without writing", () => {
-    const dir = makeCoreFixture();
-    const beforeBytes = readBytes(dir, "models.yaml");
-    const app = createConfigTui({ coreDir: dir });
-
-    openModels(app);
-    press(app, "ENTER");
-    press(app, "DOWN");
-    let view = press(app, "ENTER");
-    const initial = "opencode-go/deepseek-v4-pro,opencode-go/hy4-flash";
-    pressRepeated(app, "BACKSPACE", initial.length);
-    view = press(app, "ENTER");
-    expect(view).toContain("Fallbacks:");
+    let view = openFirstModelEdit(app);
     view = press(app, "DOWN");
     view = press(app, "ENTER");
-    expect(view).toContain("Preview & apply");
-    expect(view).toMatch(/fallback|empty|error/i);
-    expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
-    expect(backupNames(dir, "models.yaml")).toEqual([]);
+    const rows = listRows(view);
+    expect(rows.some((row) => row.includes("opencode-go/deepseek-v4.1-flash"))).toBe(
+      false,
+    );
+    expect(rows.some((row) => row.includes("llama/muse-glimmer-1.5"))).toBe(true);
 
-    press(app, "UP");
-    press(app, "ENTER");
-    typeText(app, "opencode-go/deepseek-v4.1-flash");
-    press(app, "ENTER");
-    press(app, "DOWN");
+    view = press(app, "char: ");
+    view = press(app, "DOWN");
+    view = press(app, "char: ");
+    for (const row of listRows(view)) {
+      expect(row.startsWith("[ ] ")).toBe(true);
+    }
     view = press(app, "ENTER");
+    expect(view).toContain("Fallbacks: (none)");
+    view = press(app, "DOWN");
+    expect(selectedLine(view)).toContain("Preview & apply");
+    view = press(app, "ENTER");
+    expect(view.split("\n")[0]).toBe(
+      "alh config > Models > Edit opencode-go/deepseek-v4.1-flash",
+    );
     expect(view).toContain("Preview & apply");
-    expect(view).toMatch(/self|models\.self_fallback|validation/i);
+    expect(view).toMatch(/fallback|empty/i);
+    expect(view).toMatch(/error|requires/i);
     expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
     expect(backupNames(dir, "models.yaml")).toEqual([]);
+  });
+
+  test("q/Ctrl-C quit from checklist and small terminals render and scroll safely", () => {
+    const dir = makeCoreFixture();
+    const quitApp = createConfigTui({ coreDir: dir });
+    openFallbacksChecklist(quitApp);
+    quitApp.handleKey("char:q");
+    expect(quitApp.shouldExit()).toBe(true);
+
+    const ctrlApp = createConfigTui({ coreDir: dir });
+    openFallbacksChecklist(ctrlApp);
+    ctrlApp.handleKey("CTRL_C");
+    expect(ctrlApp.shouldExit()).toBe(true);
+
+    const smallApp = createConfigTui({ coreDir: dir });
+    openFallbacksChecklist(smallApp);
+    let small = renderApp(smallApp, 40, 12);
+    let lines = small.split("\n");
+    expect(lines.length).toBeLessThanOrEqual(12);
+    for (const line of lines) {
+      expect(Array.from(line).length).toBeLessThanOrEqual(40);
+    }
+    expect(listRows(small).length).toBe(5);
+    expect(small).toContain("SPACE");
+
+    pressRepeated(smallApp, "DOWN", 4, 40, 12);
+    small = renderApp(smallApp, 40, 6);
+    lines = small.split("\n");
+    expect(lines.length).toBeLessThanOrEqual(6);
+    for (const line of lines) {
+      expect(Array.from(line).length).toBeLessThanOrEqual(40);
+    }
+    expect(selectedLine(small)).toContain("llama/muse-glimmer-1.5");
+
+    const pickerApp = createConfigTui({ coreDir: dir });
+    openCompactionPicker(pickerApp);
+    const picker = renderApp(pickerApp, 40, 12);
+    const pickerLines = picker.split("\n");
+    expect(pickerLines.length).toBeLessThanOrEqual(12);
+    for (const line of pickerLines) {
+      expect(Array.from(line).length).toBeLessThanOrEqual(40);
+    }
+    expect(picker).toContain("unprofiled");
   });
 });
 

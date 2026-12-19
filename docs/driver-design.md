@@ -113,15 +113,17 @@ src/driver/{run,dispatch,gate}.ts
 
 ## First slices
 
-Status (2026-12-14): 0.3, 0.4 (a/b1/b2/c), 0.5a/b/c, 0.6a/b/c, 0.7a/b and
-0.8a/b/c1/c2 are integrated. **Full real run verified** for Direct:
-`real-e2e-5`/`real-e2e-6` used the real Go Orchestrator, the local OpenCode
-worker, the real gate and landing, and reached DONE
-(`dev/probes/0022-driver-e2e.md`). FSM has 95 rows (Direct, Feature, Bugfix);
-`runDirect` stays Direct-only, `runFeature` covers multi-task Feature plans
-with deps through VERIFY + repair, and `runBugfix` adds sealed REPRODUCE
-before BUILD. Feature/Bugfix have not yet been run end-to-end against the real
-models. Still open: TUI spec, OpenCode V2 setup, Docker evaluator, benchmark.
+Status (2026-12-19): 0.3, 0.4 (a/b1/b2/c), 0.5a/b/c, 0.6a/b/c, 0.7a/b,
+0.8a/b/c1/c2 and 0.8d (D-23) are integrated. **Full real run verified** for
+Direct: `real-e2e-5`/`real-e2e-6` used the real Go Orchestrator, the local
+OpenCode worker, the real gate and landing, and reached DONE
+(`dev/probes/0022-driver-e2e.md`). FSM has 99 rows (Direct, Feature, Bugfix,
+ADVISORY); `runDirect` stays Direct-only, `runFeature` covers multi-task
+Feature plans with deps through VERIFY + repair, `runBugfix` adds sealed
+REPRODUCE before BUILD, and `researcher`/`architect` plan tasks run through
+the read-only `ADVISORY` path. Feature/Bugfix have not yet been run end-to-end
+against the real models. Still open: TUI spec, OpenCode V2 setup, Docker
+evaluator, benchmark.
 
 1. ✅ **0.3 Artifact store**: put/get/stat, dedupe, atomic write, sidecar; tests.
 2. ✅ **0.4 FSM table**: 95 rows across Direct, Feature and Reproduce/Bugfix;
@@ -145,7 +147,12 @@ models. Still open: TUI spec, OpenCode V2 setup, Docker evaluator, benchmark.
    (`D-02`/`D-06`/`D-07`/`D-08b`), `baseline_test_ref` wired into builder and
    verifier briefs, `reproduce_dispatched`/`reproduce_sealed` ledger events.
    Assumption TODO-55: sealed failure on base+repro means reproduced;
-   compile/setup failures are not distinguished yet.
+   compile/setup failures are not distinguished yet. ✅ **0.8d (D-23)**:
+   `researcher`/`architect` plan tasks run through `ADVISORY` in a detached
+   harness worktree with a schema-valid read-only brief, no baseline/gate/
+   verify/landing; handoffs become artifacts passed to direct dependents'
+   `artifacts`; `runFeature`/`runBugfix` results expose `advisories`, and
+   all-read-only plans close via `D-03b` -> `DONE`.
 
 ## Open questions for implementation
 

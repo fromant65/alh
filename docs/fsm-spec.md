@@ -18,6 +18,7 @@ Principios: el **driver** es dueño del estado y de la transición; el Orchestra
 | `AWAIT_USER` | leaf | Esperando respuesta del usuario | Driver |
 | `PLAN` | simple | Producir/actualizar task graph, acceptance, roles | Orchestrator + Driver |
 | `DESIGN` | simple | ADR/diseño read-only si se requiere | Architect |
+| `ADVISORY` | simple | Tarea read-only del plan (`researcher`/`architect`): handoff como artifact, sin gate/verify/landing | Researcher/Architect |
 | `DISPATCH` | simple | Elegir próxima tarea ready, lease de worker, componer brief | Driver |
 | `REPRODUCE` | simple | Bugfix: test de reproducción falla en base commit | Builder + harness |
 | `BUILD` | simple | Builder ejecuta (`build|repair|cleanup`) y devuelve handoff | Builder |
@@ -131,8 +132,9 @@ Prioridad de guards cuando compiten: `safety > user_abort > infra > schema_inval
 
 | ID | From | Event | Guard | Action | To |
 |---|---|---|---|---|---|
-| D-01 | `DISPATCH` | `task_ready` | `deps_ok && role_tier_ok && profile_ok` | Lease worker; render brief; idempotency key | `BUILD` |
-| D-02 | `DISPATCH` | `task_ready` | `task_class=bugfix && !reproduced` | Crear repro task | `REPRODUCE` |
+| D-01 | `DISPATCH` | `task_ready` | `deps_ok && role_tier_ok && profile_ok` (excluye roles advisory) | Lease worker; render brief; idempotency key | `BUILD` |
+| D-02 | `DISPATCH` | `task_ready` | `task_class=bugfix && !reproduced` (excluye roles advisory) | Crear repro task | `REPRODUCE` |
+| D-18 | `DISPATCH` | `task_ready` | `task_advisory_ready` (`role=researcher|architect` + ready/deps/role_tier/profile) | Render brief read-only; ejecutar researcher/architect | `ADVISORY` |
 | D-03 | `DISPATCH` | `no_task_ready` | `all_tasks_done` | Integrar/cerrar | `INTEGRATE` / `DONE` |
 | D-04 | `DISPATCH` | `no_task_ready` | `blocked` | Rutear bloqueo | `BLOCKED` |
 | D-05 | `DISPATCH` | `brief_invalid` | `schema_repair_ok` | Re-render con exemplar | `SCHEMA_REPAIR` |
@@ -148,6 +150,11 @@ Prioridad de guards cuando compiten: `safety > user_abort > infra > schema_inval
 | D-15 | `BUILD` | `worker_timeout` / `worker_lost` | `infra_retry_ok` | Backoff; re-dispatch | `INFRA_RETRY` |
 | D-16 | `BUILD` | `user_abort` | — | Abortar | `ABORTED` |
 | D-17 | `BUILD` | `safety_trip` | — | Safety stop | `ABORTED_SAFETY` |
+| A-01 | `ADVISORY` | `worker_handoff` | `handoff_done_valid` | Guardar handoff como artifact; volver a dispatch | `DISPATCH` |
+| A-02 | `ADVISORY` | `handoff_invalid` | `handoff_invalid_count<2` | Re-pedir schema (mismo estado) | `ADVISORY` |
+| A-03 | `ADVISORY` | `handoff_invalid` | `handoff_invalid_count>=2` | Escalar | `ESCALATE` |
+
+Las tareas read-only (`researcher`/`architect`) del plan no pasan por `REPRODUCE`, `BUILD`, `GATE`, `VERIFY` ni `INTEGRATE`/landing: `D-18` las lleva a `ADVISORY`, `A-01` vuelve a `DISPATCH` y el loop cierra por `D-03b` cuando no quedan tareas. Su handoff queda como artifact y se pasa como `artifacts` a las tareas dependientes directas.
 
 ### 3.5 Gate, verify, repair
 
@@ -223,6 +230,7 @@ Prioridad de guards cuando compiten: `safety > user_abort > infra > schema_inval
 ### 4.1 Estructurales
 
 - `decision_schema_valid`, `schema_valid`, `brief_valid`, `handoff_valid`, `adr_valid`.
+- `task_advisory_ready`: `task.role` es `researcher` o `architect` y `ready`, `deps_ok`, `role_tier_ok` y `profile_ok` son true; `task_ready` (D-01) y `task_bugfix_unreproduced` (D-02) excluyen esos roles.
 - `deps_ok`: todas las dependencias de la tarea están `done`.
 - `role_tier_ok`: rol asignado existe y su tier coincide con el registry.
 - `profile_matches_task`: perfil activo (1M/P4; `seq-256k` solo como fallback externo/degradado) cumple el brief.
@@ -310,6 +318,7 @@ Precedencia de terminación: `safety > risk > no_progress > same_signature > cou
 | `CLARIFY` | optional | optional | optional |
 | `PLAN` | required (minimal) | required | required |
 | `DESIGN` | no | optional | optional |
+| `ADVISORY` | no | si el plan incluye `researcher`/`architect` | si el plan incluye `researcher`/`architect` |
 | `DISPATCH` | required | required | required |
 | `REPRODUCE` | no | no | **required** |
 | `BUILD` | required | required | required |
@@ -511,5 +520,6 @@ stateDiagram-v2
 | 6 | `ESCALATE` | Compuesto con `AWAIT_HUMAN`. Payload: `escalation_id`, `run_id`, `task_id`, `reason`, `summary`, `evidence_refs`, `options`, `risk`, `expires_at`, `resume_state`, `constraint_epoch`. TTL default **24 h** configurable por reason (security/destructive 1 h; ambiguity/repeated failure 24 h); timeout → `PAUSED`, nunca auto-approve. Approve/reject con `scope: once|task|run`, reason y `resume_state`; se registra en ledger y se revalida epoch/repo al resumir. Irreversible/security requiere humano; riesgo semántico alto puede ir a auditoría T1 sin humano. |
 | 7 | `PAUSED` | **History state persistido**: `paused_from`, `resume_state`, `constraint_epoch`, `task_id`, `attempt`, `profile`, `mode`, `worker_lease`, `checkpoint_ref`, `pending_user_messages`, `artifact_refs`. `user_resume` vuelve al estado previo; al resumir se validan ledger, hashes, `tree_hash`, perfil y worker; si algo no coincide → `REPLAN`/`CLARIFY`. |
 | 8 | `STALE_WORK` | **Evento/guard, no estado.** En epoch mismatch: marcar stale, cancelar/checkpoint, `epoch++`, ir a `REPLAN` (o `CLARIFY` si el cambio es ambiguo). |
+| 9 | Tareas read-only del plan (D-23) | `researcher`/`architect` usan el estado `ADVISORY` (`D-18`, `A-01..A-03`), worktree detached del harness, sin baseline/REPRODUCE/GATE/VERIFY/landing; el handoff se guarda como artifact y viaja a dependientes directas. |
 
 Nota: `Z-04` se interpreta como `REPLAN`/`CLARIFY`; no existe el estado `STALE_WORK`.

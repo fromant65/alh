@@ -123,6 +123,12 @@ Convención: `[P0]` bloquea el primer código; `[P1]` se decide durante el prime
 - **Findings sintéticos del gate:** un gate fail se convierte en `{severity:"blocker", issue:"gate failed: <command>", evidence_ref:<seal>}` para alimentar R1/RepairDecision, sin inventar un Verifier.
 - **Próximo slice:** 0.8c (driver Feature/Bugfix + Verifier + repair).
 
+### D-23 — Tareas read-only del plan (`researcher`/`architect`) — ✅ RESUELTO
+- Los planes pueden incluir tareas `researcher`/`architect` además de `builder`; `verifier` sigue prohibido en planes (D-22).
+- Camino FSM dedicado `ADVISORY`: `D-18` (`DISPATCH + task_ready` con `task_advisory_ready` -> `ADVISORY`), `A-01` (`worker_handoff` válido -> `DISPATCH`), `A-02`/`A-03` (`handoff_invalid` retry/escalate). No pasan por baseline, `REPRODUCE`, `BUILD`, `GATE`, `VERIFY` ni `INTEGRATE`/landing.
+- El driver crea un worktree detached del harness en el commit base actual, valida el brief/handoff de rol, guarda el handoff como artifact (`report` JSON) y pasa los handoffs de dependencias directas como `artifacts` a las tareas dependientes (read-only y builder inicial/repair). El resultado expone `advisories[]` separado de `tasks[]` (builders landeados); planes solo-read-only cierran por `D-03b` -> `DONE`.
+- **Implementado:** dev-0032 (FSM, 99 filas) y dev-0033 (driver, 463 tests).
+
 ---
 
 ## P1 — decidir durante el primer slice

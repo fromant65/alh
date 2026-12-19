@@ -175,6 +175,7 @@ export function createRunRoleFn(input: WiringInput): RunRoleFn {
         charter,
         model: workerModel,
         steps: workerSteps(request.role, coreDir),
+        tempDir: request.tempDir,
       }),
     });
 

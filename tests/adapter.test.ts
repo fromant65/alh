@@ -7,6 +7,7 @@ import {
   buildConfigFragment,
   type AgentConfig,
   type HarnessRole,
+  type PermissionRule,
 } from "../src/adapter/agents";
 import { buildRunCommand } from "../src/adapter/command";
 import {
@@ -56,6 +57,10 @@ function expectInvalid(fn: () => unknown): HandoffInvalidError {
   return error;
 }
 
+function permissionPattern(dir: string): string {
+  return `${path.resolve(dir).split(path.sep).join("/")}/*`;
+}
+
 describe("buildAgent", () => {
   const roles: HarnessRole[] = ["builder", "verifier", "researcher", "architect"];
   const steps: Record<HarnessRole, number> = {
@@ -64,14 +69,35 @@ describe("buildAgent", () => {
     researcher: 25,
     architect: 25,
   };
-  const expectedPermissions = {
-    builder: { edit: "allow", write: "allow", bash: "allow", task: "deny" },
-    verifier: { edit: "deny", write: "deny", bash: "allow", task: "deny" },
-    researcher: { edit: "deny", write: "deny", bash: "allow", task: "deny" },
-    architect: { edit: "deny", write: "deny", bash: "deny", task: "deny" },
-  } as const;
 
-  test("A1: builds all four roles with role permissions, model, steps and charter prompt", () => {
+  function expectedPermissions(role: HarnessRole, taskTemp: string): PermissionRule[] {
+    const tempPattern = permissionPattern(taskTemp);
+    switch (role) {
+      case "builder":
+        return [
+          { action: "edit", resource: "*", effect: "allow" },
+          { action: "shell", resource: "*", effect: "allow" },
+          { action: "subagent", resource: "*", effect: "deny" },
+        ];
+      case "verifier":
+      case "researcher":
+        return [
+          { action: "edit", resource: "*", effect: "deny" },
+          { action: "shell", resource: "*", effect: "allow" },
+          { action: "subagent", resource: "*", effect: "deny" },
+        ];
+      case "architect":
+        return [
+          { action: "edit", resource: "*", effect: "deny" },
+          { action: "edit", resource: tempPattern, effect: "allow" },
+          { action: "shell", resource: "*", effect: "deny" },
+          { action: "subagent", resource: "*", effect: "deny" },
+        ];
+    }
+  }
+
+  test("A1: builds all four roles with V2 shape, role permissions, model, steps and charter system", () => {
+    const taskTemp = tempDir();
     for (const role of roles) {
       const text = charter(role);
       const config = buildAgent(role, {
@@ -79,6 +105,7 @@ describe("buildAgent", () => {
         charter: text,
         model: "strata/strata-qwen4-1m",
         steps: steps[role],
+        ...(role === "architect" ? { tempDir: taskTemp } : {}),
       });
 
       expect(config).toEqual({
@@ -86,14 +113,54 @@ describe("buildAgent", () => {
         mode: "primary",
         model: "strata/strata-qwen4-1m",
         steps: steps[role],
-        permission: expectedPermissions[role],
-        prompt: text,
+        system: text,
+        permissions: expectedPermissions(role, taskTemp),
       });
-      expect(config.permission.task).toBe("deny");
+      expect("prompt" in config).toBe(false);
+      expect("permission" in config).toBe(false);
+      expect("variant" in config).toBe(false);
     }
   });
 
-  test("A1: includes variant only when provided and honors a custom description", () => {
+  test("A2: architect uses the resolved absolute tempDir pattern with normalized separators", () => {
+    const relativeTemp = path.join("tmp", "harness-relative-tmp");
+    const config = buildAgent("architect", {
+      role: "architect",
+      charter: "charter",
+      model: "strata/strata-qwen4-1m",
+      steps: 25,
+      tempDir: relativeTemp,
+    });
+
+    expect(config.permissions).toEqual([
+      { action: "edit", resource: "*", effect: "deny" },
+      { action: "edit", resource: permissionPattern(relativeTemp), effect: "allow" },
+      { action: "shell", resource: "*", effect: "deny" },
+      { action: "subagent", resource: "*", effect: "deny" },
+    ]);
+    expect(config.permissions[1]?.resource.startsWith("/")).toBe(true);
+    expect(config.permissions[1]?.resource).not.toContain("\\");
+  });
+
+  test("A2: architect rejects a missing or wildcarded tempDir", () => {
+    const base = {
+      role: "architect" as const,
+      charter: "charter",
+      model: "strata/strata-qwen4-1m",
+      steps: 25,
+    };
+
+    expect(() => buildAgent("architect", base)).toThrow(/tempDir/);
+    expect(() => buildAgent("architect", { ...base, tempDir: "" })).toThrow(/tempDir/);
+    expect(() => buildAgent("architect", { ...base, tempDir: "/tmp/foo*" })).toThrow(
+      /tempDir.*wildcard|wildcard.*tempDir/i,
+    );
+    expect(() => buildAgent("architect", { ...base, tempDir: "/tmp/foo?" })).toThrow(
+      /tempDir.*wildcard|wildcard.*tempDir/i,
+    );
+  });
+
+  test("A1: encodes variant as a model suffix only when provided and honors a custom description", () => {
     const withVariant = buildAgent("builder", {
       role: "builder",
       charter: "charter",
@@ -102,7 +169,8 @@ describe("buildAgent", () => {
       steps: 60,
       description: "Custom builder",
     });
-    expect(withVariant.variant).toBe("high");
+    expect(withVariant.model).toBe("opencode-go/deepseek-v4.1-flash#high");
+    expect("variant" in withVariant).toBe(false);
     expect(withVariant.description).toBe("Custom builder");
 
     const withoutVariant = buildAgent("builder", {
@@ -111,14 +179,16 @@ describe("buildAgent", () => {
       model: "opencode-go/deepseek-v4.1-flash",
       steps: 60,
     });
+    expect(withoutVariant.model).toBe("opencode-go/deepseek-v4.1-flash");
     expect("variant" in withoutVariant).toBe(false);
     expect(withoutVariant.description).toBe("Harness builder (local)");
   });
 });
 
 describe("buildConfigFragment", () => {
-  test("A2: wraps the named harness agents in the OpenCode config shape", () => {
+  test("A2: wraps the named harness agents under the V2 agents key", () => {
     const roles: HarnessRole[] = ["builder", "verifier", "researcher", "architect"];
+    const taskTemp = tempDir();
     const agents: Record<string, AgentConfig> = {};
     for (const role of roles) {
       agents[`harness-${role}`] = buildAgent(role, {
@@ -126,6 +196,7 @@ describe("buildConfigFragment", () => {
         charter: charter(role),
         model: "strata/strata-qwen4-1m",
         steps: 10,
+        ...(role === "architect" ? { tempDir: taskTemp } : {}),
       });
     }
 
@@ -133,9 +204,10 @@ describe("buildConfigFragment", () => {
 
     expect(fragment).toEqual({
       $schema: "https://opencode.ai/config.json",
-      agent: agents,
+      agents,
     });
-    expect(Object.keys(fragment.agent)).toEqual([
+    expect("agent" in fragment).toBe(false);
+    expect(Object.keys(fragment.agents)).toEqual([
       "harness-builder",
       "harness-verifier",
       "harness-researcher",

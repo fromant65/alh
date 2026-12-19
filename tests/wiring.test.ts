@@ -322,19 +322,18 @@ describe("createRunRoleFn", () => {
     expect(call.requestedModel).toBe("strata/strata-qwen4-1m");
 
     const fragment = call.agentConfig as {
-      agent: Record<string, Record<string, unknown>>;
+      agents: Record<string, Record<string, unknown>>;
     };
-    const agent = fragment.agent["harness-builder"]!;
+    const agent = fragment.agents["harness-builder"]!;
     const charter = readFileSync(path.join(coreDir, "charters", "builder.md"), "utf8");
     expect(agent["model"]).toBe("strata/strata-qwen4-1m");
     expect(agent["steps"]).toBe(60);
-    expect(agent["prompt"]).toBe(charter);
-    expect(agent["permission"]).toEqual({
-      edit: "allow",
-      write: "allow",
-      bash: "allow",
-      task: "deny",
-    });
+    expect(agent["system"]).toBe(charter);
+    expect(agent["permissions"]).toEqual([
+      { action: "edit", resource: "*", effect: "allow" },
+      { action: "shell", resource: "*", effect: "allow" },
+      { action: "subagent", resource: "*", effect: "deny" },
+    ]);
   });
 
   test("uses the worker model override and the per-role charter and steps", async () => {
@@ -351,19 +350,44 @@ describe("createRunRoleFn", () => {
     const call = fake.calls[0]!;
     expect(call.requestedModel).toBe("strata/strata-qwen4-256k-p4");
     const fragment = call.agentConfig as {
-      agent: Record<string, Record<string, unknown>>;
+      agents: Record<string, Record<string, unknown>>;
     };
-    const agent = fragment.agent["harness-verifier"]!;
+    const agent = fragment.agents["harness-verifier"]!;
     const charter = readFileSync(path.join(coreDir, "charters", "verifier.md"), "utf8");
     expect(agent["model"]).toBe("strata/strata-qwen4-256k-p4");
     expect(agent["steps"]).toBe(30);
-    expect(agent["prompt"]).toBe(charter);
-    expect(agent["permission"]).toEqual({
-      edit: "deny",
-      write: "deny",
-      bash: "allow",
-      task: "deny",
-    });
+    expect(agent["system"]).toBe(charter);
+    expect(agent["permissions"]).toEqual([
+      { action: "edit", resource: "*", effect: "deny" },
+      { action: "shell", resource: "*", effect: "allow" },
+      { action: "subagent", resource: "*", effect: "deny" },
+    ]);
+  });
+
+  test("passes tempDir to the architect config: edit denied except under tempDir, shell denied", async () => {
+    const fake = fakeAdapterRunRole();
+    const runRoleFn = createRunRoleFn(wiringInput({ runRoleImpl: fake.impl }));
+    const taskTemp = tempDir();
+
+    await runRoleFn(roleRequest({ role: "architect", tempDir: taskTemp }));
+
+    const call = fake.calls[0]!;
+    expect(call.tempDir).toBe(taskTemp);
+    const fragment = call.agentConfig as {
+      agents: Record<string, Record<string, unknown>>;
+    };
+    const agent = fragment.agents["harness-architect"]!;
+    const charter = readFileSync(path.join(coreDir, "charters", "architect.md"), "utf8");
+    const resolvedTemp = path.resolve(taskTemp).split(path.sep).join("/");
+    expect(agent["model"]).toBe("strata/strata-qwen4-1m");
+    expect(agent["steps"]).toBe(25);
+    expect(agent["system"]).toBe(charter);
+    expect(agent["permissions"]).toEqual([
+      { action: "edit", resource: "*", effect: "deny" },
+      { action: "edit", resource: `${resolvedTemp}/*`, effect: "allow" },
+      { action: "shell", resource: "*", effect: "deny" },
+      { action: "subagent", resource: "*", effect: "deny" },
+    ]);
   });
 
   test("forwards roleTimeoutMs to runRoleImpl when set and omits it when absent", async () => {

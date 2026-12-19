@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   mkdtempSync,
   readFileSync,
@@ -15,8 +15,23 @@ const fixturesCore = path.join(import.meta.dir, "fixtures", "core");
 const CONFIG_FILES = ["roles.yaml", "models.yaml", "providers.yaml"] as const;
 
 const tempDirs: string[] = [];
+let originalStateHome: string | undefined;
+let stateHome = "";
+
+beforeEach(() => {
+  originalStateHome = process.env.XDG_STATE_HOME;
+  stateHome = mkdtempSync(path.join(tmpdir(), "alh-config-edge-state-"));
+  tempDirs.push(stateHome);
+  process.env.XDG_STATE_HOME = stateHome;
+});
 
 afterEach(() => {
+  if (originalStateHome === undefined) {
+    delete process.env.XDG_STATE_HOME;
+  } else {
+    process.env.XDG_STATE_HOME = originalStateHome;
+  }
+  originalStateHome = undefined;
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }

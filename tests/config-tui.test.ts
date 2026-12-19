@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { PassThrough } from "node:stream";
 import { parse, stringify } from "yaml";
+import { listBackups } from "../src/config/backups";
 import {
   createConfigTui,
   parseInputChunk,
@@ -28,8 +29,23 @@ const cliScript = path.join(root, "src", "cli.ts");
 const CONFIG_FILES = ["roles.yaml", "models.yaml", "providers.yaml"] as const;
 
 const tempDirs: string[] = [];
+let originalStateHome: string | undefined;
+let stateHome = "";
+
+beforeEach(() => {
+  originalStateHome = process.env.XDG_STATE_HOME;
+  stateHome = mkdtempSync(path.join(tmpdir(), "alh-config-tui-state-"));
+  tempDirs.push(stateHome);
+  process.env.XDG_STATE_HOME = stateHome;
+});
 
 afterEach(() => {
+  if (originalStateHome === undefined) {
+    delete process.env.XDG_STATE_HOME;
+  } else {
+    process.env.XDG_STATE_HOME = originalStateHome;
+  }
+  originalStateHome = undefined;
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -73,6 +89,13 @@ function backupNames(dir: string, file: string): string[] {
   return readdirSync(dir)
     .filter((name) => name.startsWith(`${file}.bak-pre-alh-`))
     .sort();
+}
+
+function coreBackups(dir: string, file: string) {
+  return listBackups({
+    backupRoot: path.join(stateHome, "alh", "backups"),
+    targetPaths: [path.join(dir, file)],
+  });
 }
 
 function renderApp(
@@ -358,14 +381,16 @@ describe("config TUI roles flow", () => {
 
     view = press(app, "char:y");
     expect(view).toContain("Applied roles.yaml");
-    expect(view).toContain("backup");
-    expect(view).toMatch(/roles\.yaml\.bak-pre-alh-\d{8}T\d{6}Z/);
+    expect(view).toContain("backup:");
+    expect(view).not.toContain(".bak-pre-alh-");
     expect(view).toContain("builder");
     expect(view).toContain("model_ref=opencode-go/hy4-flash");
 
-    const backups = backupNames(dir, "roles.yaml");
+    expect(backupNames(dir, "roles.yaml")).toEqual([]);
+    const backups = coreBackups(dir, "roles.yaml");
     expect(backups.length).toBe(1);
-    expect(readFileSync(path.join(dir, backups[0]!)).equals(beforeBytes)).toBe(true);
+    expect(backups[0]!.backupPath.startsWith(`${path.join(stateHome, "alh", "backups")}${path.sep}`)).toBe(true);
+    expect(readFileSync(backups[0]!.backupPath).equals(beforeBytes)).toBe(true);
     const afterBytes = readBytes(dir, "roles.yaml");
     const afterText = readText(dir, "roles.yaml");
     const afterLines = afterText.split("\n");
@@ -385,7 +410,8 @@ describe("config TUI roles flow", () => {
     const afterApply = readBytes(dir, "roles.yaml");
     app.handleKey("char:y");
     expect(readBytes(dir, "roles.yaml").equals(afterApply)).toBe(true);
-    expect(backupNames(dir, "roles.yaml").length).toBe(1);
+    expect(backupNames(dir, "roles.yaml")).toEqual([]);
+    expect(coreBackups(dir, "roles.yaml").length).toBe(1);
     expect(readBytes(dir, "roles.yaml").equals(afterBytes)).toBe(true);
     expect(existsSync(rolesPath)).toBe(true);
   });
@@ -824,16 +850,18 @@ describe("config TUI models flow", () => {
     expect(view).toContain("--- a/models.yaml");
     view = press(app, "char:y");
     expect(view).toContain("Applied models.yaml");
-    expect(view).toContain("backup");
-    expect(view).toMatch(/models\.yaml\.bak-pre-alh-\d{8}T\d{6}Z/);
+    expect(view).toContain("backup:");
+    expect(view).not.toContain(".bak-pre-alh-");
     expect(view).toContain("compaction=p4-256k");
     expect(view).toContain("llama/muse-glimmer-1.5");
     expect(view).toContain(
       "fallbacks=3 [opencode-go/deepseek-v4-pro, llama/muse-glimmer-1.5, opencode-go/hy4-flash]",
     );
-    const backups = backupNames(dir, "models.yaml");
+    expect(backupNames(dir, "models.yaml")).toEqual([]);
+    const backups = coreBackups(dir, "models.yaml");
     expect(backups.length).toBe(1);
-    expect(readFileSync(path.join(dir, backups[0]!)).equals(beforeBytes)).toBe(true);
+    expect(backups[0]!.backupPath.startsWith(`${path.join(stateHome, "alh", "backups")}${path.sep}`)).toBe(true);
+    expect(readFileSync(backups[0]!.backupPath).equals(beforeBytes)).toBe(true);
     const updated = parse(readText(dir, "models.yaml")) as any;
     const model = updated.models.find(
       (entry: any) => entry.id === "opencode-go/deepseek-v4.1-flash",
@@ -899,11 +927,12 @@ describe("config TUI models flow", () => {
 
     view = press(app, "char:y");
     expect(view).toContain("Applied models.yaml");
-    expect(view).toContain("backup");
+    expect(view).toContain("backup:");
     expect(view).toContain("fallbacks=0 []");
-    const backups = backupNames(dir, "models.yaml");
+    expect(backupNames(dir, "models.yaml")).toEqual([]);
+    const backups = coreBackups(dir, "models.yaml");
     expect(backups.length).toBe(1);
-    expect(readFileSync(path.join(dir, backups[0]!)).equals(beforeBytes)).toBe(true);
+    expect(readFileSync(backups[0]!.backupPath).equals(beforeBytes)).toBe(true);
     const updated = parse(readText(dir, "models.yaml")) as any;
     const model = updated.models.find(
       (entry: any) => entry.id === "opencode-go/deepseek-v4.1-flash",
@@ -963,7 +992,8 @@ describe("config TUI models flow", () => {
     );
     expect(model.compaction).toBe("unprofiled");
     expect(model.fallbacks).toEqual([]);
-    expect(backupNames(dir, "models.yaml").length).toBe(1);
+    expect(backupNames(dir, "models.yaml")).toEqual([]);
+    expect(coreBackups(dir, "models.yaml").length).toBe(1);
   });
 
   test("compaction-only preview does not add fallbacks when the field is absent", () => {
@@ -998,7 +1028,8 @@ describe("config TUI models flow", () => {
     );
     expect(model.compaction).toBe("unprofiled");
     expect("fallbacks" in model).toBe(false);
-    expect(backupNames(dir, "models.yaml").length).toBe(1);
+    expect(backupNames(dir, "models.yaml")).toEqual([]);
+    expect(coreBackups(dir, "models.yaml").length).toBe(1);
     expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(false);
   });
 
@@ -1027,9 +1058,10 @@ describe("config TUI models flow", () => {
 
     view = press(app, "char:y");
     expect(view).toContain("Applied models.yaml");
-    expect(view).toContain("backup");
+    expect(view).toContain("backup:");
     expect(view).toContain("WARNING [model.cloud_fallback_egress]:");
-    expect(backupNames(dir, "models.yaml").length).toBe(1);
+    expect(backupNames(dir, "models.yaml")).toEqual([]);
+    expect(coreBackups(dir, "models.yaml").length).toBe(1);
     const updated = parse(readText(dir, "models.yaml")) as any;
     const model = updated.models.find(
       (entry: any) => entry.id === "strata/strata-qwen4-1m",
@@ -1126,13 +1158,15 @@ describe("config TUI providers flow", () => {
 
     view = press(app, "y");
     expect(view).toContain("Applied providers.yaml");
-    expect(view).toContain("backup");
+    expect(view).toContain("backup:");
+    expect(view).not.toContain(".bak-pre-alh-");
     expect(view).toMatch(/cloud|external/i);
     expect(view).toMatch(/allowed_with_warning|redaction/i);
     expect(view).toContain("enabled=true");
-    const backups = backupNames(dir, "providers.yaml");
+    expect(backupNames(dir, "providers.yaml")).toEqual([]);
+    const backups = coreBackups(dir, "providers.yaml");
     expect(backups.length).toBe(1);
-    expect(readFileSync(path.join(dir, backups[0]!)).equals(beforeBytes)).toBe(true);
+    expect(readFileSync(backups[0]!.backupPath).equals(beforeBytes)).toBe(true);
     const updated = parse(readText(dir, "providers.yaml")) as any;
     expect(updated.providers.deepseek.enabled).toBe(true);
     expect(readText(dir, "providers.yaml")).toContain("# core/providers.yaml");
@@ -1185,8 +1219,10 @@ describe("config TUI providers flow", () => {
     expect(applied).toContain("Applied providers.yaml");
     expect(applied).toContain("enabled=false");
     expect(parse(readText(disableDir, "providers.yaml")).providers["opencode-go"].enabled).toBe(false);
-    expect(backupNames(disableDir, "providers.yaml").length).toBe(1);
-    expect(readFileSync(path.join(disableDir, backupNames(disableDir, "providers.yaml")[0]!)).equals(disableBefore)).toBe(true);
+    expect(backupNames(disableDir, "providers.yaml")).toEqual([]);
+    const disableBackups = coreBackups(disableDir, "providers.yaml");
+    expect(disableBackups.length).toBe(1);
+    expect(readFileSync(disableBackups[0]!.backupPath).equals(disableBefore)).toBe(true);
     expect(preview).toContain("providers.yaml");
   });
 });

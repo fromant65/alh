@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   copyFileSync,
   existsSync,
@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { parse, stringify } from "yaml";
+import { listBackups } from "../src/config/backups";
 import { setModel } from "../src/config/management";
 import { validateConfigDocuments } from "../src/config/validation";
 
@@ -19,8 +20,23 @@ const fixturesCore = path.join(import.meta.dir, "fixtures", "core");
 const CONFIG_FILES = ["roles.yaml", "models.yaml", "providers.yaml"] as const;
 
 const tempDirs: string[] = [];
+let originalStateHome: string | undefined;
+let stateHome = "";
+
+beforeEach(() => {
+  originalStateHome = process.env.XDG_STATE_HOME;
+  stateHome = mkdtempSync(path.join(tmpdir(), "alh-config-validation-state-"));
+  tempDirs.push(stateHome);
+  process.env.XDG_STATE_HOME = stateHome;
+});
 
 afterEach(() => {
+  if (originalStateHome === undefined) {
+    delete process.env.XDG_STATE_HOME;
+  } else {
+    process.env.XDG_STATE_HOME = originalStateHome;
+  }
+  originalStateHome = undefined;
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -147,6 +163,15 @@ describe("config validation library checks", () => {
     ).toBe(true);
     expect(typeof applied.backupPath).toBe("string");
     expect(existsSync(applied.backupPath!)).toBe(true);
+    expect(applied.backupPath!.startsWith(`${path.join(stateHome, "alh", "backups")}${path.sep}`)).toBe(true);
+    expect(path.dirname(applied.backupPath!)).not.toBe(dir);
+    expect(backupNames(dir, "models.yaml")).toEqual([]);
+    expect(
+      listBackups({
+        backupRoot: path.join(stateHome, "alh", "backups"),
+        targetPaths: [path.join(dir, "models.yaml")],
+      }).length,
+    ).toBe(1);
     const updated = parse(readText(dir, "models.yaml")) as any;
     expect(
       updated.models.find(

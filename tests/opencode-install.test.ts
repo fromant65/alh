@@ -1,16 +1,23 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { listBackups } from "../src/config/backups";
 import {
   buildAlhAgents,
   installAlhOpenCodeConfig,
@@ -44,6 +51,27 @@ const PROMPT_FILES: Record<string, string> = {
 };
 
 const tempDirs: string[] = [];
+let originalStateHome: string | undefined;
+let stateHome = "";
+
+beforeEach(() => {
+  originalStateHome = process.env.XDG_STATE_HOME;
+  stateHome = mkdtempSync(path.join(tmpdir(), "alh-opencode-state-"));
+  tempDirs.push(stateHome);
+  process.env.XDG_STATE_HOME = stateHome;
+});
+
+afterEach(() => {
+  if (originalStateHome === undefined) {
+    delete process.env.XDG_STATE_HOME;
+  } else {
+    process.env.XDG_STATE_HOME = originalStateHome;
+  }
+  originalStateHome = undefined;
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 function tempDir(prefix: string): string {
   const dir = mkdtempSync(path.join(tmpdir(), prefix));
@@ -51,11 +79,16 @@ function tempDir(prefix: string): string {
   return dir;
 }
 
-afterEach(() => {
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
+function stateBackupRoot(): string {
+  return path.join(stateHome, "alh", "backups");
+}
+
+function backupsFor(configPath: string) {
+  return listBackups({
+    backupRoot: stateBackupRoot(),
+    targetPaths: [configPath],
+  });
+}
 
 function rule(
   action: string,
@@ -69,6 +102,7 @@ function runCli(args: readonly string[]) {
   return spawnSync(process.execPath, [cliScript, "config", "install-open-code", ...args], {
     cwd: root,
     encoding: "utf8",
+    env: { ...process.env, XDG_STATE_HOME: stateHome },
   });
 }
 
@@ -76,6 +110,7 @@ function runTopCli(args: readonly string[]) {
   return spawnSync(process.execPath, [cliScript, ...args], {
     cwd: root,
     encoding: "utf8",
+    env: { ...process.env, XDG_STATE_HOME: stateHome },
   });
 }
 
@@ -188,6 +223,7 @@ describe("installAlhOpenCodeConfig", () => {
       agents: { "existing-v2": existingAgent },
     };
     writeFileSync(configPath, `${JSON.stringify(existing, null, 2)}\n`);
+    const originalBytes = readFileSync(configPath);
 
     const result = installAlhOpenCodeConfig({
       configPath,
@@ -198,7 +234,11 @@ describe("installAlhOpenCodeConfig", () => {
     expect(result.changed).toBe(true);
     expect(result.configPath).toBe(configPath);
     expect(result.createdConfig).toBe(false);
-    expect(result.backupPath).toBe(`${configPath}.bak-pre-alh-20261219T170000Z`);
+    expect(typeof result.backupPath).toBe("string");
+    expect(result.backupPath!.startsWith(`${stateBackupRoot()}${path.sep}`)).toBe(true);
+    expect(existsSync(result.backupPath!)).toBe(true);
+    expect(readFileSync(result.backupPath!).equals(originalBytes)).toBe(true);
+    expect(readdirSync(dir).filter((name) => name.includes(".bak-pre-alh-"))).toEqual([]);
     expect(result.agentIds).toEqual([...AGENT_IDS]);
 
     const installed = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
@@ -258,8 +298,10 @@ describe("installAlhOpenCodeConfig", () => {
     expect(result.changed).toBe(true);
     expect(result.createdConfig).toBe(false);
     expect(result.agentIds).toEqual([...AGENT_IDS]);
-    expect(result.backupPath).toBe(`${configPath}.bak-pre-alh-20261219T170000Z`);
+    expect(typeof result.backupPath).toBe("string");
+    expect(result.backupPath!.startsWith(`${stateBackupRoot()}${path.sep}`)).toBe(true);
     expect(readFileSync(result.backupPath!, "utf8")).toBe(originalText);
+    expect(readdirSync(dir).filter((name) => name.includes(".bak-pre-alh-"))).toEqual([]);
 
     const installed = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
     for (const [key, value] of Object.entries(existing)) {
@@ -303,8 +345,10 @@ describe("installAlhOpenCodeConfig", () => {
     });
     expect(first.changed).toBe(true);
     expect(first.createdConfig).toBe(false);
-    expect(first.backupPath).toBe(`${configPath}.bak-pre-alh-20261219T170000Z`);
+    expect(typeof first.backupPath).toBe("string");
+    expect(first.backupPath!.startsWith(`${stateBackupRoot()}${path.sep}`)).toBe(true);
     expect(readFileSync(first.backupPath!, "utf8")).toBe(originalText);
+    expect(readdirSync(dir).filter((name) => name.includes(".bak-pre-alh-"))).toEqual([]);
 
     const afterFirst = readFileSync(configPath);
     const parsed = JSON.parse(afterFirst.toString()) as Record<string, unknown>;
@@ -324,7 +368,7 @@ describe("installAlhOpenCodeConfig", () => {
     expect(second.changed).toBe(false);
     expect(second.backupPath).toBeUndefined();
     expect(second.createdConfig).toBe(false);
-    expect(existsSync(`${configPath}.bak-pre-alh-20261219T170001Z`)).toBe(false);
+    expect(backupsFor(configPath).length).toBe(1);
     expect(readFileSync(configPath).equals(afterFirst)).toBe(true);
   });
 
@@ -342,7 +386,7 @@ describe("installAlhOpenCodeConfig", () => {
     expect(result.createdConfig).toBe(true);
     expect(result.backupPath).toBeUndefined();
     expect(result.agentIds).toEqual([...AGENT_IDS]);
-    expect(existsSync(`${configPath}.bak-pre-alh-20261219T170000Z`)).toBe(false);
+    expect(backupsFor(configPath)).toEqual([]);
     expect(existsSync(configPath)).toBe(true);
 
     const parsed = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
@@ -378,7 +422,7 @@ describe("installAlhOpenCodeConfig", () => {
     expect(second.changed).toBe(false);
     expect(second.backupPath).toBeUndefined();
     expect(second.createdConfig).toBe(false);
-    expect(existsSync(`${configPath}.bak-pre-alh-20261219T170001Z`)).toBe(false);
+    expect(backupsFor(configPath).length).toBe(1);
     expect(readFileSync(configPath).equals(afterFirst)).toBe(true);
   });
 
@@ -394,11 +438,15 @@ describe("installAlhOpenCodeConfig", () => {
       timestamp: "20261219T170000Z",
     });
 
-    const backupPath = `${configPath}.bak-pre-alh-20261219T170000Z`;
     expect(result.changed).toBe(true);
-    expect(result.backupPath).toBe(backupPath);
+    expect(typeof result.backupPath).toBe("string");
+    const backupPath = result.backupPath!;
+    expect(backupPath.startsWith(`${stateBackupRoot()}${path.sep}`)).toBe(true);
+    expect(existsSync(backupPath)).toBe(true);
     expect(readFileSync(backupPath, "utf8")).toBe(originalText);
     expect(readFileSync(configPath, "utf8")).not.toBe(originalText);
+    expect(readdirSync(dir).filter((name) => name.includes(".bak-pre-alh-"))).toEqual([]);
+    expect(backupsFor(configPath).length).toBe(1);
   });
 
   test("skips the backup when backup is false", () => {
@@ -415,6 +463,7 @@ describe("installAlhOpenCodeConfig", () => {
 
     expect(result.changed).toBe(true);
     expect(result.backupPath).toBeUndefined();
+    expect(backupsFor(configPath)).toEqual([]);
     expect(existsSync(`${configPath}.bak-pre-alh-20261219T170000Z`)).toBe(false);
     const parsed = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
     expect(parsed.default_agent).toBe("gentle-orchestrator");
@@ -438,6 +487,7 @@ describe("installAlhOpenCodeConfig", () => {
     expect(result.createdConfig).toBe(false);
     expect(result.backupPath).toBeUndefined();
     expect(readFileSync(configPath, "utf8")).toBe(originalText);
+    expect(backupsFor(configPath)).toEqual([]);
     expect(existsSync(`${configPath}.bak-pre-alh-20261219T170000Z`)).toBe(false);
   });
 
@@ -468,6 +518,7 @@ describe("installAlhOpenCodeConfig", () => {
     expect(result.changed).toBe(true);
     expect(result.backupPath).toBeUndefined();
     expect(readFileSync(configPath, "utf8")).toBe(originalText);
+    expect(backupsFor(configPath)).toEqual([]);
     expect(existsSync(`${configPath}.bak-pre-alh-20261219T170000Z`)).toBe(false);
   });
 
@@ -487,6 +538,7 @@ describe("installAlhOpenCodeConfig", () => {
     expect(result.backupPath).toBeUndefined();
     expect(existsSync(configPath)).toBe(false);
     expect(existsSync(path.dirname(configPath))).toBe(false);
+    expect(backupsFor(configPath)).toEqual([]);
   });
 
   test("throws on invalid JSON without modifying the file", () => {
@@ -540,6 +592,97 @@ describe("installAlhOpenCodeConfig", () => {
     expect(text).toBe(`${JSON.stringify(parsed, null, 2)}\n`);
     expect(readdirSync(dir).filter((name) => name.includes(".tmp"))).toEqual([]);
   });
+
+  test("preserves exact 0600/0640 modes and keeps same-timestamp backups collision-safe", () => {
+    const dir = tempDir("alh-opencode-mode-");
+    const configPath = path.join(dir, "opencode.json");
+    const originalText = '{"default_agent":"gentle-orchestrator"}\n';
+    writeFileSync(configPath, originalText);
+    chmodSync(configPath, 0o600);
+
+    const first = installAlhOpenCodeConfig({
+      configPath,
+      coreDir,
+      timestamp: "20261219T170000Z",
+    });
+    expect(first.changed).toBe(true);
+    expect(typeof first.backupPath).toBe("string");
+    expect(first.backupPath!.startsWith(`${stateBackupRoot()}${path.sep}`)).toBe(true);
+    expect(first.backupPath!).toContain("20261219T170000Z");
+    expect(statSync(configPath).mode & 0o7777).toBe(0o600);
+    expect(statSync(first.backupPath!).mode & 0o7777).toBe(0o600);
+    expect(readFileSync(first.backupPath!, "utf8")).toBe(originalText);
+
+    const current = JSON.parse(readFileSync(configPath, "utf8")) as any;
+    current.agents["harness-builder"] = { mode: "subagent", system: "legacy" };
+    const secondOriginalText = `${JSON.stringify(current, null, 2)}\n`;
+    writeFileSync(configPath, secondOriginalText);
+    chmodSync(configPath, 0o640);
+
+    const second = installAlhOpenCodeConfig({
+      configPath,
+      coreDir,
+      timestamp: "20261219T170000Z",
+    });
+    expect(second.changed).toBe(true);
+    expect(second.backupPath).toBeDefined();
+    expect(second.backupPath).not.toBe(first.backupPath);
+    expect(existsSync(first.backupPath!)).toBe(true);
+    expect(existsSync(second.backupPath!)).toBe(true);
+    expect(readFileSync(first.backupPath!, "utf8")).toBe(originalText);
+    expect(readFileSync(second.backupPath!, "utf8")).toBe(secondOriginalText);
+    expect(statSync(second.backupPath!).mode & 0o7777).toBe(0o640);
+    expect(statSync(configPath).mode & 0o7777).toBe(0o640);
+    expect(backupsFor(configPath).length).toBe(2);
+    expect(readdirSync(dir).filter((name) => name.includes(".bak-pre-alh-"))).toEqual([]);
+    expect(
+      readdirSync(path.dirname(first.backupPath!)).filter((name) => name.includes(".tmp")),
+    ).toEqual([]);
+  });
+
+  test("resolves a symlinked config target without replacing the symlink and preserves its mode", () => {
+    const dir = tempDir("alh-opencode-symlink-");
+    const realDir = path.join(dir, "real");
+    mkdirSync(realDir, { recursive: true });
+    const realPath = path.join(realDir, "opencode.json");
+    const linkPath = path.join(dir, "opencode.json");
+    const originalText = '{"default_agent":"gentle-orchestrator"}\n';
+    writeFileSync(realPath, originalText);
+    chmodSync(realPath, 0o600);
+    symlinkSync(realPath, linkPath);
+
+    const result = installAlhOpenCodeConfig({
+      configPath: linkPath,
+      coreDir,
+      timestamp: "20261219T170000Z",
+    });
+
+    expect(result.changed).toBe(true);
+    expect(result.configPath).toBe(linkPath);
+    expect(lstatSync(linkPath).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(linkPath)).toBe(realPath);
+    const installed = JSON.parse(readFileSync(realPath, "utf8")) as any;
+    expect(installed.default_agent).toBe("gentle-orchestrator");
+    expect(Object.keys(installed.agents as Record<string, unknown>).sort()).toEqual([...AGENT_IDS]);
+    expect(statSync(realPath).mode & 0o7777).toBe(0o600);
+    expect(typeof result.backupPath).toBe("string");
+    expect(result.backupPath!.startsWith(`${stateBackupRoot()}${path.sep}`)).toBe(true);
+    expect(readFileSync(result.backupPath!, "utf8")).toBe(originalText);
+    expect(statSync(result.backupPath!).mode & 0o7777).toBe(0o600);
+    expect(
+      readdirSync(realDir).filter(
+        (name) => name.includes(".tmp") || name.includes(".bak-pre-alh-"),
+      ),
+    ).toEqual([]);
+    expect(
+      readdirSync(dir).filter(
+        (name) => name.includes(".tmp") || name.includes(".bak-pre-alh-"),
+      ),
+    ).toEqual([]);
+    const backups = backupsFor(linkPath);
+    expect(backups.length).toBe(1);
+    expect(backups[0]!.targetPath).toBe(realpathSync(realPath));
+  });
 });
 
 describe("alh config install-open-code CLI", () => {
@@ -561,6 +704,7 @@ describe("alh config install-open-code CLI", () => {
     expect("backupPath" in output).toBe(false);
     expect(readFileSync(configPath, "utf8")).toBe(originalText);
     expect(readdirSync(dir).filter((name) => name.includes(".bak-pre-alh-"))).toEqual([]);
+    expect(backupsFor(configPath)).toEqual([]);
   });
 
   test("real run updates the config and backs up by default", () => {
@@ -577,9 +721,11 @@ describe("alh config install-open-code CLI", () => {
     expect(output.createdConfig).toBe(false);
     expect(typeof output.backupPath).toBe("string");
     const backupPath = output.backupPath as string;
-    expect(backupPath.startsWith(`${configPath}.bak-pre-alh-`)).toBe(true);
-    expect(backupPath).toMatch(/\.bak-pre-alh-\d{8}T\d{6}Z$/);
+    expect(backupPath.startsWith(`${stateBackupRoot()}${path.sep}`)).toBe(true);
+    expect(path.basename(backupPath)).toMatch(/\.bak$/);
     expect(readFileSync(backupPath, "utf8")).toBe(originalText);
+    expect(readdirSync(dir).filter((name) => name.includes(".bak-pre-alh-"))).toEqual([]);
+    expect(backupsFor(configPath).length).toBe(1);
     const installed = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
     expect(installed.default_agent).toBe("gentle-orchestrator");
     expect(Object.keys(installed.agents as Record<string, unknown>).sort()).toEqual([...AGENT_IDS]);
@@ -611,6 +757,7 @@ describe("alh config install-open-code CLI", () => {
     expect(
       readdirSync(path.dirname(configPath)).filter((name) => name.includes(".bak-pre-alh-")),
     ).toEqual([]);
+    expect(backupsFor(configPath)).toEqual([]);
   });
 
   test("rejects unknown options without modifying the config", () => {
@@ -626,6 +773,7 @@ describe("alh config install-open-code CLI", () => {
     expect(result.stderr).toMatch(/unknown option: --bogus/i);
     expect(readFileSync(configPath, "utf8")).toBe(originalText);
     expect(readdirSync(dir).filter((name) => name.includes(".bak-pre-alh-"))).toEqual([]);
+    expect(backupsFor(configPath)).toEqual([]);
   });
 
   test("prints usage for --help, -h, and help", () => {

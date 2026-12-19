@@ -1,13 +1,5 @@
-import { createHash, randomUUID } from "node:crypto";
-import {
-  chmodSync,
-  copyFileSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import {
   isMap,
@@ -17,6 +9,8 @@ import {
   stringify,
   type YAMLMap,
 } from "yaml";
+import { canonicalTargetPath, writeFileAtomic } from "./atomic";
+import { createBackup, type CreateBackupInput } from "./backups";
 import { unifiedDiff } from "./diff";
 import {
   CONFIG_FILE_KEYS,
@@ -52,6 +46,7 @@ export interface MutationOptions {
   dryRun?: boolean;
   backup?: boolean;
   timestamp?: string;
+  backupRoot?: string;
 }
 
 export interface ReadConfigDocumentResult {
@@ -85,9 +80,11 @@ interface TargetContext {
   doc: YamlDoc;
   originalBytes: Buffer;
   originalText: string;
+  originalMode: number;
   dryRun: boolean;
   backup: boolean;
   timestamp: string | undefined;
+  backupRoot: string | undefined;
 }
 
 interface TextEdit {
@@ -432,6 +429,7 @@ function loadTargetDocument(
   }
   const originalText = originalBytes.toString("utf8");
   const doc = parseYamlDocument(filePath, originalText);
+  const originalMode = statSync(filePath).mode & 0o7777;
   return {
     targetKey,
     filePath,
@@ -439,9 +437,11 @@ function loadTargetDocument(
     doc,
     originalBytes,
     originalText,
+    originalMode,
     dryRun: options.dryRun === true,
     backup: options.backup !== false,
     timestamp: options.timestamp,
+    backupRoot: options.backupRoot,
   };
 }
 
@@ -548,26 +548,6 @@ function validationWarnings(
     .map((finding) => ({ code: finding.code, message: finding.message }));
 }
 
-function writeAtomically(filePath: string, bytes: Buffer, mode: number): void {
-  const directory = path.dirname(filePath);
-  const tempPath = path.join(
-    directory,
-    `.${path.basename(filePath)}.${process.pid}.${randomUUID()}.tmp`,
-  );
-  try {
-    writeFileSync(tempPath, bytes);
-    chmodSync(tempPath, mode);
-    renameSync(tempPath, filePath);
-  } catch (error) {
-    try {
-      unlinkSync(tempPath);
-    } catch {
-      // Temp file may not have been created; preserve the original error.
-    }
-    throw error;
-  }
-}
-
 function ensureSingleTrailingNewline(text: string, newline: string): string {
   return `${text.replace(/(?:\r\n|\r|\n)+$/, "")}${newline}`;
 }
@@ -637,13 +617,18 @@ function finishMutation(
 
   let backupPath: string | undefined;
   if (context.backup) {
-    const timestamp = context.timestamp ?? backupTimestamp();
-    backupPath = `${context.filePath}.bak-pre-alh-${timestamp}`;
-    copyFileSync(context.filePath, backupPath);
+    const backupInput: CreateBackupInput = {
+      targetPath: context.filePath,
+      bytes: context.originalBytes,
+      mode: context.originalMode,
+    };
+    if (context.timestamp !== undefined) backupInput.timestamp = context.timestamp;
+    if (context.backupRoot !== undefined) backupInput.backupRoot = context.backupRoot;
+    backupPath = createBackup(backupInput).backupPath;
   }
 
-  const mode = statSync(context.filePath).mode & 0o7777;
-  writeAtomically(context.filePath, candidateBytes, mode);
+  const writeTarget = canonicalTargetPath(context.filePath);
+  writeFileAtomic(writeTarget, candidateBytes, { mode: context.originalMode });
   const writtenBytes = readFileSync(context.filePath);
   if (sha256(writtenBytes) !== afterSha256) {
     throw new Error(
@@ -847,6 +832,14 @@ export function setModel(input: SetModelInput): MutationResult {
 
   return finishMutation(context, edits.length > 0, edits);
 }
+
+export {
+  restoreBackup,
+  type RestoreBackupInput,
+  type RestoredFrom,
+  type RestoreResult,
+  type RestoreWarning,
+} from "./restore";
 
 export function setProviderEnabled(input: SetProviderEnabledInput): MutationResult {
   const context = loadTargetDocument(input, "providers");

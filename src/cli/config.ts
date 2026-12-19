@@ -1,6 +1,8 @@
 import { homedir } from "node:os";
 import * as path from "node:path";
 import { parseConfigArgs, requireSinglePositional } from "../config/args";
+import { canonicalTargetPath } from "../config/atomic";
+import { listBackups, resolveBackupRoot } from "../config/backups";
 import {
   readConfigDocument,
   setModel,
@@ -11,8 +13,10 @@ import {
   type SetRoleInput,
 } from "../config/management";
 import { installAlhOpenCodeConfig } from "../config/opencode-install";
+import { restoreBackup, type RestoreBackupInput } from "../config/restore";
 import { runConfigTui } from "../config/tui/runner";
 import {
+  CONFIG_FILE_KEYS,
   CONFIG_FILE_NAMES,
   validateCoreDir,
 } from "../config/validation";
@@ -101,6 +105,61 @@ function parseCoreOnlyArgs(args: readonly string[]): string {
     throw new Error(`unexpected argument: ${parsed.positionals[0]}`);
   }
   return resolveCoreDir(parsed.values["--core"]);
+}
+
+function runBackupsListCommand(args: readonly string[]): number {
+  const parsed = parseConfigArgs(args, ["--core"], ["--all"]);
+  if (parsed.positionals.length > 0) {
+    throw new Error(`unexpected argument: ${parsed.positionals[0]}`);
+  }
+  const backupRoot = resolveBackupRoot();
+  const coreDir = resolveCoreDir(parsed.values["--core"]);
+  const targetPaths = parsed.switches.has("--all")
+    ? undefined
+    : CONFIG_FILE_KEYS.map((key) =>
+        canonicalTargetPath(path.join(coreDir, CONFIG_FILE_NAMES[key])),
+      );
+  const backups = listBackups(
+    targetPaths === undefined
+      ? { backupRoot }
+      : { backupRoot, targetPaths },
+  );
+  writeJson({ backupRoot, backups });
+  return 0;
+}
+
+function runBackupsRestoreCommand(args: readonly string[]): number {
+  const parsed = parseConfigArgs(
+    args,
+    ["--core", "--config"],
+    ["--dry-run", "--no-backup"],
+  );
+  const id = requireSinglePositional(parsed.positionals, "backup id");
+  const coreRaw = parsed.values["--core"];
+  const configRaw = parsed.values["--config"];
+  if (coreRaw !== undefined && configRaw !== undefined) {
+    throw new Error("--core and --config cannot be combined for restore");
+  }
+  const input: RestoreBackupInput = {
+    id,
+    dryRun: parsed.switches.has("--dry-run"),
+    backup: !parsed.switches.has("--no-backup"),
+  };
+  if (configRaw !== undefined) {
+    input.configPath = path.resolve(expandHome(configRaw));
+  } else {
+    input.coreDir = resolveCoreDir(coreRaw);
+  }
+  writeJson(restoreBackup(input));
+  return 0;
+}
+
+function runConfigBackupsCommand(args: readonly string[]): number {
+  const subcommand = args[0];
+  const rest = args.slice(1);
+  if (subcommand === "list") return runBackupsListCommand(rest);
+  if (subcommand === "restore") return runBackupsRestoreCommand(rest);
+  throw new Error(`unknown config backups command: ${subcommand ?? "(missing)"}`);
 }
 
 function runReadConfigCommand(
@@ -267,6 +326,9 @@ export function runConfigCommand(args: readonly string[]): number {
   }
   if (subcommand === "validate") {
     return runValidateConfigCommand(rest);
+  }
+  if (subcommand === "backups") {
+    return runConfigBackupsCommand(rest);
   }
   if (subcommand === "tui") {
     const coreDir = parseCoreOnlyArgs(rest);

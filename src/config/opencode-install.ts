@@ -1,15 +1,12 @@
-import { randomUUID } from "node:crypto";
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import {
+  canonicalTargetPath,
+  writeFileAtomic,
+  type AtomicWriteOptions,
+} from "./atomic";
+import { createBackup, type CreateBackupInput } from "./backups";
 
 export interface OpenCodePermissionRule {
   action: string;
@@ -154,26 +151,52 @@ export function buildAlhAgents(coreDir: string): AlhAgentSet {
   return { agents };
 }
 
-function backupTimestamp(): string {
-  return new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
-}
+type ExistingConfigState =
+  | {
+      exists: false;
+      config: JsonObject;
+      targetPath: string;
+    }
+  | {
+      exists: true;
+      config: JsonObject;
+      targetPath: string;
+      bytes: Buffer;
+      mode: number;
+    };
 
-function readExistingConfig(configPath: string): { exists: boolean; config: JsonObject } {
-  if (!existsSync(configPath)) {
-    return { exists: false, config: { $schema: DEFAULT_SCHEMA } };
+function readExistingConfig(configPath: string): ExistingConfigState {
+  const targetPath = canonicalTargetPath(configPath);
+  if (!existsSync(targetPath)) {
+    return {
+      exists: false,
+      config: { $schema: DEFAULT_SCHEMA },
+      targetPath,
+    };
   }
 
-  const raw = readFileSync(configPath, "utf8");
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(targetPath);
+  } catch (error) {
+    throw new Error(`cannot read OpenCode config ${configPath}: ${messageOf(error)}`);
+  }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(bytes.toString("utf8"));
   } catch (error) {
     throw new Error(`Invalid JSON in OpenCode config ${configPath}: ${messageOf(error)}`);
   }
   if (!isJsonObject(parsed)) {
     throw new Error(`OpenCode config ${configPath} must be a JSON object`);
   }
-  return { exists: true, config: parsed };
+  return {
+    exists: true,
+    config: parsed,
+    targetPath,
+    bytes,
+    mode: statSync(targetPath).mode & 0o7777,
+  };
 }
 
 function existingAgents(configPath: string, config: JsonObject): JsonObject {
@@ -187,39 +210,21 @@ function existingAgents(configPath: string, config: JsonObject): JsonObject {
   return value;
 }
 
-function writeAtomically(configPath: string, content: string): void {
-  const directory = path.dirname(configPath);
-  mkdirSync(directory, { recursive: true });
-  const tempPath = path.join(
-    directory,
-    `.${path.basename(configPath)}.${process.pid}.${randomUUID()}.tmp`,
-  );
-  try {
-    writeFileSync(tempPath, content, "utf8");
-    renameSync(tempPath, configPath);
-  } catch (error) {
-    try {
-      unlinkSync(tempPath);
-    } catch {
-      // Temp file may not have been created; preserve the original error.
-    }
-    throw error;
-  }
-}
-
 export function installAlhOpenCodeConfig(options: {
   configPath: string;
   coreDir: string;
   backup?: boolean;
   dryRun?: boolean;
   timestamp?: string;
+  backupRoot?: string;
 }): InstallResult {
   const { configPath, coreDir } = options;
-  const { exists, config } = readExistingConfig(configPath);
+  const existing = readExistingConfig(configPath);
+  const { config } = existing;
   const currentAgents = existingAgents(configPath, config);
   const alh = buildAlhAgents(coreDir);
   const agentIds = Object.keys(alh.agents).sort();
-  const createdConfig = !exists;
+  const createdConfig = !existing.exists;
 
   const hasLegacyManagedAgents = LEGACY_MANAGED_AGENT_IDS.some((id) =>
     Object.prototype.hasOwnProperty.call(currentAgents, id),
@@ -229,7 +234,7 @@ export function installAlhOpenCodeConfig(options: {
     Object.entries(alh.agents).every(([id, desired]) =>
       isDeepStrictEqual(currentAgents[id], desired),
     );
-  if (exists && upToDate) {
+  if (existing.exists && upToDate) {
     return { changed: false, configPath, agentIds, createdConfig };
   }
 
@@ -238,10 +243,15 @@ export function installAlhOpenCodeConfig(options: {
   }
 
   let backupPath: string | undefined;
-  if (exists && options.backup !== false) {
-    const timestamp = options.timestamp ?? backupTimestamp();
-    backupPath = `${configPath}.bak-pre-alh-${timestamp}`;
-    copyFileSync(configPath, backupPath);
+  if (existing.exists && options.backup !== false) {
+    const backupInput: CreateBackupInput = {
+      targetPath: existing.targetPath,
+      bytes: existing.bytes,
+      mode: existing.mode,
+    };
+    if (options.timestamp !== undefined) backupInput.timestamp = options.timestamp;
+    if (options.backupRoot !== undefined) backupInput.backupRoot = options.backupRoot;
+    backupPath = createBackup(backupInput).backupPath;
   }
 
   const mergedAgents: JsonObject = { ...currentAgents };
@@ -252,7 +262,13 @@ export function installAlhOpenCodeConfig(options: {
     mergedAgents[id] = agent;
   }
   const merged: JsonObject = { ...config, agents: mergedAgents };
-  writeAtomically(configPath, `${JSON.stringify(merged, null, 2)}\n`);
+  const writeOptions: AtomicWriteOptions = { createParent: true };
+  if (existing.exists) writeOptions.mode = existing.mode;
+  writeFileAtomic(
+    existing.targetPath,
+    Buffer.from(`${JSON.stringify(merged, null, 2)}\n`, "utf8"),
+    writeOptions,
+  );
 
   const result: InstallResult = {
     changed: true,

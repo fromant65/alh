@@ -41,6 +41,10 @@ commands:
                           update model compaction or fallbacks with diff preview and backup
   config set-provider-enabled <provider-id> --enabled <true|false> [--dry-run] [--no-backup]
                           enable or disable a provider with diff preview and backup
+  config backups list [--core <dir>] [--all]
+                          list stored config backups as JSON (core targets by default)
+  config backups restore <id> [--core <dir> | --config <path>] [--dry-run] [--no-backup]
+                          restore a stored config backup (JSON config contents are suppressed)
 
 options:
   --cwd <dir>             repository directory (default: cwd)

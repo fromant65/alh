@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { parse, stringify } from "yaml";
+import { listBackups } from "../src/config/backups";
 
 const root = path.resolve(import.meta.dir, "..");
 const fixturesCore = path.join(import.meta.dir, "fixtures", "core");
@@ -22,8 +23,23 @@ const cliScript = path.join(root, "src", "cli.ts");
 const CONFIG_FILES = ["roles.yaml", "models.yaml", "providers.yaml"] as const;
 
 const tempDirs: string[] = [];
+let originalStateHome: string | undefined;
+let stateHome = "";
+
+beforeEach(() => {
+  originalStateHome = process.env.XDG_STATE_HOME;
+  stateHome = mkdtempSync(path.join(tmpdir(), "alh-config-cli-state-"));
+  tempDirs.push(stateHome);
+  process.env.XDG_STATE_HOME = stateHome;
+});
 
 afterEach(() => {
+  if (originalStateHome === undefined) {
+    delete process.env.XDG_STATE_HOME;
+  } else {
+    process.env.XDG_STATE_HOME = originalStateHome;
+  }
+  originalStateHome = undefined;
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -73,10 +89,22 @@ function backupNames(dir: string, file: string): string[] {
     .sort();
 }
 
+function stateBackupRoot(): string {
+  return path.join(stateHome, "alh", "backups");
+}
+
+function coreBackups(dir: string, file: string) {
+  return listBackups({
+    backupRoot: stateBackupRoot(),
+    targetPaths: [path.join(dir, file)],
+  });
+}
+
 function runCli(args: readonly string[]) {
   return spawnSync(process.execPath, [cliScript, ...args], {
     cwd: root,
     encoding: "utf8",
+    env: { ...process.env, XDG_STATE_HOME: stateHome },
   });
 }
 
@@ -621,12 +649,13 @@ describe("config set-role", () => {
     expect(output.diff).toContain("--- a/roles.yaml\n+++ b/roles.yaml\n");
 
     expect(typeof output.backupPath).toBe("string");
-    expect(path.dirname(output.backupPath)).toBe(dir);
-    expect(path.basename(output.backupPath)).toMatch(
-      /^roles\.yaml\.bak-pre-alh-\d{8}T\d{6}Z$/,
-    );
+    expect(output.backupPath.startsWith(`${stateBackupRoot()}${path.sep}`)).toBe(true);
+    expect(path.dirname(output.backupPath).startsWith(stateBackupRoot())).toBe(true);
+    expect(path.basename(output.backupPath)).toMatch(/\.bak$/);
     expect(existsSync(output.backupPath)).toBe(true);
     expect(readFileSync(output.backupPath).equals(beforeBytes)).toBe(true);
+    expect(backupNames(dir, "roles.yaml")).toEqual([]);
+    expect(coreBackups(dir, "roles.yaml").length).toBe(1);
 
     const afterBytes = readBytes(dir, "roles.yaml");
     const afterText = readText(dir, "roles.yaml");
@@ -671,7 +700,8 @@ describe("config set-role", () => {
     expect(first.status).toBe(0);
     const firstOutput = JSON.parse(first.stdout) as any;
     expect(firstOutput.changed).toBe(true);
-    expect(backupNames(dir, "roles.yaml").length).toBe(1);
+    expect(backupNames(dir, "roles.yaml")).toEqual([]);
+    expect(coreBackups(dir, "roles.yaml").length).toBe(1);
     const afterFirst = readBytes(dir, "roles.yaml");
 
     const second = runConfig([
@@ -693,7 +723,8 @@ describe("config set-role", () => {
     expect(output.afterSha256).toBe(output.beforeSha256);
     expect("backupPath" in output).toBe(false);
     expect(readBytes(dir, "roles.yaml").equals(afterFirst)).toBe(true);
-    expect(backupNames(dir, "roles.yaml").length).toBe(1);
+    expect(backupNames(dir, "roles.yaml")).toEqual([]);
+    expect(coreBackups(dir, "roles.yaml").length).toBe(1);
   });
 
   test("supports tier and active updates with mixed flag order and --flag=value", () => {
@@ -733,9 +764,10 @@ describe("config set-role", () => {
     expect(real.stderr).toBe("");
     const realOutput = JSON.parse(real.stdout) as any;
     expect(realOutput.changed).toBe(true);
-    const backup = backupNames(dir, "roles.yaml");
+    expect(backupNames(dir, "roles.yaml")).toEqual([]);
+    const backup = coreBackups(dir, "roles.yaml");
     expect(backup.length).toBe(1);
-    expect(readFileSync(path.join(dir, backup[0]!)).equals(beforeBytes)).toBe(true);
+    expect(readFileSync(backup[0]!.backupPath).equals(beforeBytes)).toBe(true);
 
     const updated = parse(readText(dir, "roles.yaml")) as any;
     const architect = updated.roles.find((role: any) => role.id === "architect");
@@ -772,8 +804,9 @@ describe("config set-role", () => {
     ]);
     expect(first.status).toBe(0);
     const afterFirst = readBytes(dir, "roles.yaml");
-    const backupsAfterFirst = backupNames(dir, "roles.yaml");
+    const backupsAfterFirst = coreBackups(dir, "roles.yaml");
     expect(backupsAfterFirst.length).toBe(1);
+    expect(backupNames(dir, "roles.yaml")).toEqual([]);
 
     const rejected = runConfig([
       "set-role",
@@ -785,7 +818,8 @@ describe("config set-role", () => {
     ]);
     expectCliError(rejected, /active|count|roles\.active_count/i);
     expect(readBytes(dir, "roles.yaml").equals(afterFirst)).toBe(true);
-    expect(backupNames(dir, "roles.yaml")).toEqual(backupsAfterFirst);
+    expect(backupNames(dir, "roles.yaml")).toEqual([]);
+    expect(coreBackups(dir, "roles.yaml")).toEqual(backupsAfterFirst);
   });
 
   test("rejects missing role, missing flags, invalid values, and extra arguments", () => {
@@ -894,11 +928,12 @@ describe("config set-model", () => {
     expect(output.diff).toMatch(/^[ -]      - opencode-go\/hy4-flash$/m);
 
     expect(typeof output.backupPath).toBe("string");
-    expect(path.dirname(output.backupPath)).toBe(dir);
-    expect(path.basename(output.backupPath)).toMatch(
-      /^models\.yaml\.bak-pre-alh-\d{8}T\d{6}Z$/,
-    );
+    expect(output.backupPath.startsWith(`${stateBackupRoot()}${path.sep}`)).toBe(true);
+    expect(path.dirname(output.backupPath).startsWith(stateBackupRoot())).toBe(true);
+    expect(path.basename(output.backupPath)).toMatch(/\.bak$/);
     expect(readFileSync(output.backupPath).equals(beforeBytes)).toBe(true);
+    expect(backupNames(dir, "models.yaml")).toEqual([]);
+    expect(coreBackups(dir, "models.yaml").length).toBe(1);
 
     const afterBytes = readBytes(dir, "models.yaml");
     const afterText = readText(dir, "models.yaml");
@@ -1092,7 +1127,9 @@ describe("config set-model", () => {
     expect(clearOutput.diff).toMatch(/^-    fallbacks:$/m);
     expect(clearOutput.diff).toMatch(/^\+    fallbacks: \[\]$/m);
     expect(typeof clearOutput.backupPath).toBe("string");
+    expect(clearOutput.backupPath.startsWith(`${stateBackupRoot()}${path.sep}`)).toBe(true);
     expect(readFileSync(clearOutput.backupPath).equals(clearBeforeBytes)).toBe(true);
+    expect(backupNames(clearDir, "models.yaml")).toEqual([]);
     const clearUpdated = parse(readText(clearDir, "models.yaml")) as any;
     const cleared = clearUpdated.models.find(
       (entry: any) => entry.id === "opencode-go/deepseek-v4.1-flash",
@@ -1122,7 +1159,9 @@ describe("config set-model", () => {
     const emptyArgOutput = JSON.parse(emptyArgResult.stdout) as any;
     expect(emptyArgOutput.changed).toBe(true);
     expect(typeof emptyArgOutput.backupPath).toBe("string");
+    expect(emptyArgOutput.backupPath.startsWith(`${stateBackupRoot()}${path.sep}`)).toBe(true);
     expect(readFileSync(emptyArgOutput.backupPath).equals(emptyArgBefore)).toBe(true);
+    expect(backupNames(emptyArgDir, "models.yaml")).toEqual([]);
     const emptyArgUpdated = parse(readText(emptyArgDir, "models.yaml")) as any;
     const emptyArgModel = emptyArgUpdated.models.find(
       (entry: any) => entry.id === "opencode-go/hy4-flash",
@@ -1254,6 +1293,8 @@ describe("config set-model", () => {
       ),
     ).toBe(true);
     expect(typeof applyOutput.backupPath).toBe("string");
+    expect(applyOutput.backupPath.startsWith(`${stateBackupRoot()}${path.sep}`)).toBe(true);
+    expect(backupNames(applyDir, "models.yaml")).toEqual([]);
     const updated = parse(readText(applyDir, "models.yaml")) as any;
     expect(
       updated.models.find(
@@ -1400,11 +1441,12 @@ describe("config set-provider-enabled", () => {
     expect(result.stdout).not.toContain("DEEPSEEK_API_KEY");
 
     expect(typeof output.backupPath).toBe("string");
-    expect(path.dirname(output.backupPath)).toBe(dir);
-    expect(path.basename(output.backupPath)).toMatch(
-      /^providers\.yaml\.bak-pre-alh-\d{8}T\d{6}Z$/,
-    );
+    expect(output.backupPath.startsWith(`${stateBackupRoot()}${path.sep}`)).toBe(true);
+    expect(path.dirname(output.backupPath).startsWith(stateBackupRoot())).toBe(true);
+    expect(path.basename(output.backupPath)).toMatch(/\.bak$/);
     expect(readFileSync(output.backupPath).equals(beforeBytes)).toBe(true);
+    expect(backupNames(dir, "providers.yaml")).toEqual([]);
+    expect(coreBackups(dir, "providers.yaml").length).toBe(1);
 
     const afterBytes = readBytes(dir, "providers.yaml");
     const afterText = readText(dir, "providers.yaml");
@@ -1467,9 +1509,10 @@ describe("config set-provider-enabled", () => {
     expect(output.diff).toMatch(/^\+    enabled: false$/m);
     const updated = parse(readText(dir, "providers.yaml")) as any;
     expect(updated.providers["opencode-go"].enabled).toBe(false);
-    const backups = backupNames(dir, "providers.yaml");
+    expect(backupNames(dir, "providers.yaml")).toEqual([]);
+    const backups = coreBackups(dir, "providers.yaml");
     expect(backups.length).toBe(1);
-    expect(readFileSync(path.join(dir, backups[0]!)).equals(beforeBytes)).toBe(true);
+    expect(readFileSync(backups[0]!.backupPath).equals(beforeBytes)).toBe(true);
 
     const localDir = makeCoreFixture();
     rewriteYaml(localDir, "providers.yaml", (doc) => {
@@ -1523,7 +1566,8 @@ describe("config set-provider-enabled", () => {
       dir,
     ]);
     expect(enable.status).toBe(0);
-    expect(backupNames(dir, "providers.yaml").length).toBe(1);
+    expect(backupNames(dir, "providers.yaml")).toEqual([]);
+    expect(coreBackups(dir, "providers.yaml").length).toBe(1);
     const afterEnable = readBytes(dir, "providers.yaml");
 
     const sameAgain = runConfig([
@@ -1543,7 +1587,8 @@ describe("config set-provider-enabled", () => {
     expect(sameOutput.afterSha256).toBe(sameOutput.beforeSha256);
     expect("backupPath" in sameOutput).toBe(false);
     expect(readBytes(dir, "providers.yaml").equals(afterEnable)).toBe(true);
-    expect(backupNames(dir, "providers.yaml").length).toBe(1);
+    expect(backupNames(dir, "providers.yaml")).toEqual([]);
+    expect(coreBackups(dir, "providers.yaml").length).toBe(1);
   });
 
   test("rejects invalid booleans, missing flags, unknown providers, and extra arguments", () => {

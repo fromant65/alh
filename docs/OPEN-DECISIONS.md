@@ -113,8 +113,8 @@ Convención: `[P0]` bloquea el primer código; `[P1]` se decide durante el prime
 ### D-20 — Adapter OpenCode — ✅ RESUELTO
 - CLI-first (`opencode run --standalone --format json`) detrás de `runRole()`; handoff en `temp_dir/handoff.json`; un agente OpenCode por rol con `steps`/modelo/variant/permisos; nunca `--auto`; `--standalone` por rol (sin dependencia del service compartido; el server privado carga `OPENCODE_CONFIG_CONTENT`); modelo efectivo y usage verificados contra `session_v2` de `opencode.db` (fail closed); model IDs reales (`strata/strata-qwen4-1m`, `strata/strata-qwen4-256k-p4`).
 
-### D-21 — Brief producer — ✅ RESUELTO
-- Driver renderiza el brief; `spec_ref` lo persiste el driver al inicio; acceptance/constraints verbatim con check de substring; `known_base_failures` desde baseline gate cacheado por `(base_commit, command_id, env_hash)`; orden de render fijo con golden test.
+### D-21 — Brief producer — ✅ RESUELTO (enmendado por D-28)
+- Driver renderiza el brief; `spec_ref` preserva el pedido original textual (artifact persistido al inicio); acceptance criteria del plan pueden ser parafraseados por el Orchestrator (sin check de substring); constraints se pasan verbatim desde la entrada; `known_base_failures` desde baseline gate cacheado por `(base_commit, command_id, env_hash)`; orden de render fijo con golden test.
 - **Detalle completo:** `docs/driver-design.md`.
 
 ### D-22 — Driver 0.8c: Feature/Bugfix loop — ✅ RESUELTO (a implementar)
@@ -151,6 +151,17 @@ Convención: `[P0]` bloquea el primer código; `[P1]` se decide durante el prime
 - `harness-architect` escribe **solo en su `temp_dir`** (donde va `handoff.json`): reglas `edit * deny` → `edit <temp_dir resuelto>/* allow`, `shell * deny`, `subagent * deny`. `temp_dir` ausente o con `*`/`?` falla cerrado. El resto de los roles conserva la intención anterior (builder edit+shell; verifier/researcher solo shell; sin subagents).
 - Verificado con OpenCode v2.3.0 (`opencode debug agents --standalone` y smoke real `real-advisory-1` de researcher + architect con `llama/muse-glimmer-1.5`; `dev/probes/0038-real-feature-bugfix-smoke.md`).
 - **Implementado:** dev-0038 (521 tests). Policy `core/policies/permissions.yaml` `architect-readonly` actualizada a `write: temp_only` (handoff) y `shell: none`.
+
+### D-28 — Enmienda D-21: los acceptance del plan pueden parafrasear — ✅ RESUELTO
+- `spec_ref` sigue siendo el pedido original textual (artifact del request/benchmark spec).
+- El Orchestrator puede redactar los acceptance criteria del plan con sus palabras; el driver **no** exige que aparezcan como substring literal de `spec_ref`. El helper `missingVerbatim` permanece en `src/brief/verbatim.ts` sin cablearse como gate.
+- Motivo: el Go Orchestrator real parafrasea (visto en `real-feature-2`/`real-bugfix-1`) y las constraints pueden venir por flag/entrada sin estar en el texto del request; exigir literalidad requería prompt nuevo + ruta `plan_invalid`/`SCHEMA_REPAIR` sin beneficio para el benchmark.
+- Las constraints del usuario siguen viajando verbatim al brief; `core/schemas/task-brief.v1.1.json` actualiza solo las descripciones de `acceptance_criteria[].text` y `constraints`.
+- **Docs actualizados:** `docs/OPEN-DECISIONS.md` (D-21), `docs/driver-design.md` §6.
+
+### D-29 — Direct repair loop — ✅ RESUELTO
+- `runDirect` ahora implementa la reparación que la spec ya exigía (`G-02`/`G-11`/`G-03`): ante gate fail sube log/seal como artifacts, arma un único batch sintético de blocker (D-22), pide y valida un `RepairDecision` (kind `repair`, `task_id` y `strategy`), transiciona `GATE -> REPAIR -> BUILD` con brief `phase: repair` (`attempt` 2/3, `prior_findings`, artifacts del gate, strategy en contexto) y re-corre el gate. Máximo 2 builds de repair; el tercer fallo escala con `gate_repair_exhausted`. El camino inicial de Direct (brief, `tmp/`, dispatch, landing) queda igual.
+- **Implementado:** dev-0039 (523 tests).
 
 ---
 

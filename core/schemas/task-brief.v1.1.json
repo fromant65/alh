@@ -56,7 +56,7 @@
           "text": {
             "type": "string",
             "minLength": 1,
-            "description": "Verbatim from the spec or user request; never paraphrased."
+            "description": "Acceptance criterion from the plan; may paraphrase the spec/user request (D-28). spec_ref holds the verbatim request."
           },
           "verification_method": {
             "enum": ["test", "command", "inspection", "manual"]
@@ -69,7 +69,7 @@
       "type": "array",
       "items": {
         "type": "string",
-        "description": "Verbatim from the spec or user request; never paraphrased."
+        "description": "Constraint from the user/spec inputs; carried verbatim into the brief."
       }
     },
     "decisions": {

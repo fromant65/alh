@@ -90,9 +90,11 @@ contract for the driver; the specs remain authoritative where they disagree.
 - `spec_ref`: the driver persists the user request or benchmark manifest as an
   artifact at run start and passes the URI in the seed. The Orchestrator
   references it; it does not invent it.
-- Verbatim enforcement: every `acceptance_criteria[].text` and `constraint` must
-  appear verbatim in the spec artifact. A miss is an invalid brief →
-  `SCHEMA_REPAIR`/`REPLAN`, never dispatch.
+- `spec_ref` holds the verbatim user request/spec artifact. The Orchestrator
+  may paraphrase plan `acceptance_criteria[].text`; the driver does not
+  enforce substring matching against the spec (D-28). The `missingVerbatim`
+  helper remains available but is not a dispatch gate. Constraints from the
+  user input are carried verbatim into the brief.
 - Render order: `goal`, `acceptance`, `constraints`, `allowed_paths`, `spec_ref`
   and artifacts, single next action last.
 - `known_base_failures`: the harness runs the prescribed commands on the base
@@ -114,19 +116,21 @@ src/driver/{run,dispatch,gate}.ts
 ## First slices
 
 Status (2026-12-19): 0.3, 0.4 (a/b1/b2/c), 0.5a/b/c, 0.6a/b/c, 0.7a/b,
-0.8a/b/c1/c2/d and 0.8e (D-24/D-25/D-26) are integrated. **Real runs
+0.8a/b/c1/c2/d and 0.8e/f/g/h (D-23..D-29) are integrated. **Real runs
 verified**: Direct with Strata local (`real-e2e-5`/`real-e2e-6`); Feature
-(`real-feature-2`) and Bugfix (`real-bugfix-1`) with the real Go Orchestrator
-and GPU-only worker `llama/muse-glimmer-1.5`
-(`dev/probes/0022-driver-e2e.md`, `dev/probes/0038-real-feature-bugfix-smoke.md`).
-FSM has 99 rows (Direct, Feature, Bugfix, ADVISORY); `runDirect` stays
-Direct-only, `runFeature` covers multi-task Feature plans with deps through
-VERIFY + repair, `runBugfix` adds sealed REPRODUCE before BUILD,
+(`real-feature-2`), Bugfix (`real-bugfix-1`) and Advisory
+(`real-advisory-1`) with the real Go Orchestrator and/or GPU-only worker
+`llama/muse-glimmer-1.5` (`dev/probes/0022-driver-e2e.md`,
+`dev/probes/0038-real-feature-bugfix-smoke.md`). FSM has 99 rows (Direct,
+Feature, Bugfix, ADVISORY); `runDirect` stays Direct-only with gate repair,
+`runFeature` covers multi-task Feature plans with deps through VERIFY +
+repair, `runBugfix` adds sealed REPRODUCE before BUILD,
 `researcher`/`architect` plan tasks run through the read-only `ADVISORY`
 path, and the pre-plan Clarify flow uses a pluggable `ClarifyChannel`
-(interactive terminal or scripted `--answers`). Researcher/architect real
-smoke passed with V2 agent config and architect temp-dir-only write.
-Still open: TUI spec, OpenCode V2 setup, Docker evaluator, benchmark.
+(interactive terminal or scripted `--answers`). Adapter config uses OpenCode
+V2 agents/permissions and architect writes only its temp_dir. Still open:
+TUI spec, OpenCode V2 setup, Docker evaluator, benchmark, later Clarify
+triggers requiring replan (`G-09`/`D-08a`).
 
 1. ✅ **0.3 Artifact store**: put/get/stat, dedupe, atomic write, sidecar; tests.
 2. ✅ **0.4 FSM table**: 95 rows across Direct, Feature and Reproduce/Bugfix;
@@ -166,7 +170,11 @@ Still open: TUI spec, OpenCode V2 setup, Docker evaluator, benchmark.
    Glimmer. ✅ **0.8g (D-27)**: generated agent config uses OpenCode V2
    `agents`/`system`/ordered `permissions`; architect can edit only its
    `temp_dir` (handoff), shell/subagent still denied; researcher + architect
-   real advisory smoke passed.
+   real advisory smoke passed. ✅ **0.8h (D-28/D-29)**: D-21 amended (no
+   verbatim substring gate on plan acceptance; spec_ref keeps the verbatim
+   request); Direct gate failure repair loop R1–R6 (`G-02`/`G-11`/`G-03`,
+   synthetic blocker batch, RepairDecision, repair brief with gate
+   artifacts, max 2 repair builds).
 
 ## Open questions for implementation
 

@@ -1,15 +1,15 @@
 {
-  "name": "local-harness",
+  "name": "alh",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "bin": {
-    "harness": "./src/cli.ts"
+    "alh": "./src/cli.ts"
   },
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit",
-    "build": "bun build --compile ./src/cli.ts --outfile dist/harness"
+    "build": "bun build --compile ./src/cli.ts --outfile dist/alh"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",

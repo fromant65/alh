@@ -22,7 +22,7 @@ let authorCounter = 0;
 let checkedOutCounter = 0;
 
 function tempRoot(): string {
-  const dir = mkdtempSync(path.join(tmpdir(), "harness-landing-publish-"));
+  const dir = mkdtempSync(path.join(tmpdir(), "alh-landing-publish-"));
   tempRoots.push(dir);
   return dir;
 }
@@ -168,7 +168,7 @@ function disposableArtifacts(
     repo,
     "for-each-ref",
     "--format=%(refname:short)",
-    "refs/heads/harness/publish-",
+    "refs/heads/alh/publish-",
   )
     .split("\n")
     .filter((line) => line !== "");
@@ -213,7 +213,7 @@ function setupDiverged(root: string): {
   const landedCommit = commitInLinkedWorktree({
     root,
     repo,
-    branch: "harness/integration",
+    branch: "alh/integration",
     parent: base,
     files: { "landed.txt": "landed\n" },
     message: "landed work",
@@ -270,7 +270,7 @@ describe("publish", () => {
     const landedCommit = commitInLinkedWorktree({
       root,
       repo,
-      branch: "harness/integration",
+      branch: "alh/integration",
       parent: base,
       files: { "landed.txt": "landed\n" },
       message: "landed work",
@@ -453,7 +453,7 @@ describe("publish", () => {
     const landedCommit = commitInLinkedWorktree({
       root,
       repo,
-      branch: "harness/integration",
+      branch: "alh/integration",
       parent: base,
       files: { "base.txt": "landed side\n" },
       message: "landed edits base",
@@ -488,7 +488,7 @@ describe("publish", () => {
     const landedCommit = commitInLinkedWorktree({
       root,
       repo,
-      branch: "harness/integration",
+      branch: "alh/integration",
       parent: base,
       files: { "landed.txt": "landed\n" },
       message: "landed work",
@@ -528,7 +528,7 @@ describe("publish", () => {
     const landedCommit = commitInLinkedWorktree({
       root,
       repo,
-      branch: "harness/integration",
+      branch: "alh/integration",
       parent: base,
       files: { "landed.txt": "landed\n" },
       message: "landed work",
@@ -566,7 +566,7 @@ describe("publish", () => {
     const landedCommit = commitInLinkedWorktree({
       root,
       repo,
-      branch: "harness/integration",
+      branch: "alh/integration",
       parent: base,
       files: { "landed.txt": "landed\n" },
       message: "landed work",
@@ -603,16 +603,16 @@ describe("publish", () => {
         publish(publishInput(root, repo, { landedCommit: base, targetBranch: "" })),
       ),
     ).toBeInstanceOf(PublishError);
-    expect(
-      captureError(() =>
-        publish(
-          publishInput(root, repo, {
-            landedCommit: base,
-            targetBranch: "harness/integration",
-          }),
-        ),
+    const integrationError = captureError(() =>
+      publish(
+        publishInput(root, repo, {
+          landedCommit: base,
+          targetBranch: "alh/integration",
+        }),
       ),
-    ).toBeInstanceOf(PublishError);
+    );
+    expect(integrationError).toBeInstanceOf(PublishError);
+    expect((integrationError as Error).message).toMatch(/refusing.*integration/i);
     expect(
       captureError(() =>
         publish(

@@ -25,7 +25,7 @@ export interface OpenCodeAgentConfig {
   permissions: OpenCodePermissionRule[];
 }
 
-export interface HarnessAgentSet {
+export interface AlhAgentSet {
   agents: Record<string, OpenCodeAgentConfig>;
 }
 
@@ -41,12 +41,20 @@ type JsonObject = Record<string, unknown>;
 
 const DEFAULT_SCHEMA = "https://opencode.ai/config.json";
 
+const LEGACY_MANAGED_AGENT_IDS = [
+  "harness-orchestrator",
+  "harness-builder",
+  "harness-verifier",
+  "harness-researcher",
+  "harness-architect",
+] as const;
+
 const PROMPT_FILES = {
-  "harness-orchestrator": "orchestrator.md",
-  "harness-builder": "builder.md",
-  "harness-verifier": "verifier.md",
-  "harness-researcher": "researcher.md",
-  "harness-architect": "architect.md",
+  "alh-orchestrator": "orchestrator.md",
+  "alh-builder": "builder.md",
+  "alh-verifier": "verifier.md",
+  "alh-researcher": "researcher.md",
+  "alh-architect": "architect.md",
 } as const;
 
 function isJsonObject(value: unknown): value is JsonObject {
@@ -63,40 +71,40 @@ function readPrompt(coreDir: string, fileName: string): string {
   try {
     content = readFileSync(promptPath, "utf8");
   } catch {
-    throw new Error(`Missing harness prompt file: ${promptPath}`);
+    throw new Error(`Missing alh prompt file: ${promptPath}`);
   }
   if (content.trim().length === 0) {
-    throw new Error(`Empty harness prompt file: ${promptPath}`);
+    throw new Error(`Empty alh prompt file: ${promptPath}`);
   }
   return content;
 }
 
-export function buildHarnessAgents(coreDir: string): HarnessAgentSet {
-  const orchestratorPrompt = readPrompt(coreDir, PROMPT_FILES["harness-orchestrator"]);
-  const builderPrompt = readPrompt(coreDir, PROMPT_FILES["harness-builder"]);
-  const verifierPrompt = readPrompt(coreDir, PROMPT_FILES["harness-verifier"]);
-  const researcherPrompt = readPrompt(coreDir, PROMPT_FILES["harness-researcher"]);
-  const architectPrompt = readPrompt(coreDir, PROMPT_FILES["harness-architect"]);
+export function buildAlhAgents(coreDir: string): AlhAgentSet {
+  const orchestratorPrompt = readPrompt(coreDir, PROMPT_FILES["alh-orchestrator"]);
+  const builderPrompt = readPrompt(coreDir, PROMPT_FILES["alh-builder"]);
+  const verifierPrompt = readPrompt(coreDir, PROMPT_FILES["alh-verifier"]);
+  const researcherPrompt = readPrompt(coreDir, PROMPT_FILES["alh-researcher"]);
+  const architectPrompt = readPrompt(coreDir, PROMPT_FILES["alh-architect"]);
 
   const agents: Record<string, OpenCodeAgentConfig> = {
-    "harness-orchestrator": {
+    "alh-orchestrator": {
       description:
-        "Coordinates coding work in OpenCode: clarifies user decisions, plans, delegates to harness subagents, verifies outcomes, and reports results.",
+        "Coordinates coding work in OpenCode: clarifies user decisions, plans, delegates to alh subagents, verifies outcomes, and reports results.",
       mode: "primary",
       system: orchestratorPrompt,
       permissions: [
         { action: "question", resource: "*", effect: "allow" },
         { action: "edit", resource: "*", effect: "deny" },
         { action: "subagent", resource: "*", effect: "deny" },
-        { action: "subagent", resource: "harness-builder", effect: "allow" },
-        { action: "subagent", resource: "harness-verifier", effect: "allow" },
-        { action: "subagent", resource: "harness-researcher", effect: "allow" },
-        { action: "subagent", resource: "harness-architect", effect: "allow" },
+        { action: "subagent", resource: "alh-builder", effect: "allow" },
+        { action: "subagent", resource: "alh-verifier", effect: "allow" },
+        { action: "subagent", resource: "alh-researcher", effect: "allow" },
+        { action: "subagent", resource: "alh-architect", effect: "allow" },
       ],
     },
-    "harness-builder": {
+    "alh-builder": {
       description:
-        "Single writer for a bounded task: implements the change and tests, runs checks, and returns a structured handoff.",
+        "Single writer for a bounded alh task: implements the change and tests, runs checks, and returns a structured handoff.",
       mode: "subagent",
       hidden: true,
       system: builderPrompt,
@@ -105,9 +113,9 @@ export function buildHarnessAgents(coreDir: string): HarnessAgentSet {
         { action: "subagent", resource: "*", effect: "deny" },
       ],
     },
-    "harness-verifier": {
+    "alh-verifier": {
       description:
-        "Independent read-only verifier: checks acceptance criteria, diff, tests, and evidence, and returns a binding verdict.",
+        "Independent read-only alh verifier: checks acceptance criteria, diff, tests, and evidence, and returns a binding verdict.",
       mode: "subagent",
       hidden: true,
       system: verifierPrompt,
@@ -117,9 +125,8 @@ export function buildHarnessAgents(coreDir: string): HarnessAgentSet {
         { action: "subagent", resource: "*", effect: "deny" },
       ],
     },
-    "harness-researcher": {
-      description:
-        "Read-only researcher: answers a bounded question with cited evidence.",
+    "alh-researcher": {
+      description: "Read-only alh researcher: answers a bounded question with cited evidence.",
       mode: "subagent",
       hidden: true,
       system: researcherPrompt,
@@ -129,9 +136,9 @@ export function buildHarnessAgents(coreDir: string): HarnessAgentSet {
         { action: "subagent", resource: "*", effect: "deny" },
       ],
     },
-    "harness-architect": {
+    "alh-architect": {
       description:
-        "Read-only architect: produces decision-ready design options, tradeoffs, and a recommendation.",
+        "Read-only alh architect: produces decision-ready design options, tradeoffs, and a recommendation.",
       mode: "subagent",
       hidden: true,
       system: architectPrompt,
@@ -200,7 +207,7 @@ function writeAtomically(configPath: string, content: string): void {
   }
 }
 
-export function installHarnessOpenCodeConfig(options: {
+export function installAlhOpenCodeConfig(options: {
   configPath: string;
   coreDir: string;
   backup?: boolean;
@@ -210,13 +217,18 @@ export function installHarnessOpenCodeConfig(options: {
   const { configPath, coreDir } = options;
   const { exists, config } = readExistingConfig(configPath);
   const currentAgents = existingAgents(configPath, config);
-  const harness = buildHarnessAgents(coreDir);
-  const agentIds = Object.keys(harness.agents).sort();
+  const alh = buildAlhAgents(coreDir);
+  const agentIds = Object.keys(alh.agents).sort();
   const createdConfig = !exists;
 
-  const upToDate = Object.entries(harness.agents).every(([id, desired]) =>
-    isDeepStrictEqual(currentAgents[id], desired),
+  const hasLegacyManagedAgents = LEGACY_MANAGED_AGENT_IDS.some((id) =>
+    Object.prototype.hasOwnProperty.call(currentAgents, id),
   );
+  const upToDate =
+    !hasLegacyManagedAgents &&
+    Object.entries(alh.agents).every(([id, desired]) =>
+      isDeepStrictEqual(currentAgents[id], desired),
+    );
   if (exists && upToDate) {
     return { changed: false, configPath, agentIds, createdConfig };
   }
@@ -228,12 +240,15 @@ export function installHarnessOpenCodeConfig(options: {
   let backupPath: string | undefined;
   if (exists && options.backup !== false) {
     const timestamp = options.timestamp ?? backupTimestamp();
-    backupPath = `${configPath}.bak-pre-harness-${timestamp}`;
+    backupPath = `${configPath}.bak-pre-alh-${timestamp}`;
     copyFileSync(configPath, backupPath);
   }
 
   const mergedAgents: JsonObject = { ...currentAgents };
-  for (const [id, agent] of Object.entries(harness.agents)) {
+  for (const legacyId of LEGACY_MANAGED_AGENT_IDS) {
+    delete mergedAgents[legacyId];
+  }
+  for (const [id, agent] of Object.entries(alh.agents)) {
     mergedAgents[id] = agent;
   }
   const merged: JsonObject = { ...config, agents: mergedAgents };

@@ -1,16 +1,27 @@
 #!/usr/bin/env bun
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import * as path from "node:path";
+import { installAlhOpenCodeConfig } from "./config/opencode-install";
 import { runLogPath, runsDir, storeRoot } from "./store/paths";
 
-const USAGE = `usage: harness <command> [options]
+const DEFAULT_CONFIG = "~/.config/opencode/opencode.json";
+
+const USAGE = `usage: alh <command> [options]
 
 commands:
   runs                    list runs in the store
   log --run <id>          print the raw event log
+  config install-open-code [options]
+                          install alh agents into the OpenCode config
+                          (default config: ~/.config/opencode/opencode.json)
 
 options:
   --cwd <dir>             repository directory (default: cwd)
+  --config <path>         OpenCode config path (default: ~/.config/opencode/opencode.json)
+  --core <dir>            alh core directory (default: repo core)
+  --dry-run               report changes without writing or backing up
+  --no-backup             skip backing up an existing config
 `;
 
 function readFlag(args: readonly string[], name: string): string | undefined {
@@ -27,12 +38,88 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function expandHome(value: string): string {
+  if (value === "~") return homedir();
+  if (value.startsWith("~/")) return path.join(homedir(), value.slice(2));
+  return value;
+}
+
+function optionValue(
+  args: readonly string[],
+  index: number,
+  flag: string,
+): { value: string; nextIndex: number } {
+  const arg = args[index]!;
+  if (arg.startsWith(`${flag}=`)) {
+    const value = arg.slice(flag.length + 1);
+    if (value.length === 0) throw new Error(`${flag} requires a value`);
+    return { value, nextIndex: index };
+  }
+  const value = args[index + 1];
+  if (value === undefined || value.length === 0 || value.startsWith("--")) {
+    throw new Error(`${flag} requires a value`);
+  }
+  return { value, nextIndex: index + 1 };
+}
+
+interface InstallOpenCodeOptions {
+  configPath: string;
+  coreDir: string;
+  dryRun: boolean;
+  backup: boolean;
+}
+
+function parseInstallOpenCodeArgs(args: readonly string[]): InstallOpenCodeOptions {
+  let configPath = expandHome(DEFAULT_CONFIG);
+  let coreDir = path.resolve(import.meta.dir, "..", "core");
+  let dryRun = false;
+  let backup = true;
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === "--dry-run") {
+      dryRun = true;
+      continue;
+    }
+    if (arg === "--no-backup") {
+      backup = false;
+      continue;
+    }
+    if (arg === "--config" || arg.startsWith("--config=")) {
+      const parsed = optionValue(args, index, "--config");
+      configPath = expandHome(parsed.value);
+      index = parsed.nextIndex;
+      continue;
+    }
+    if (arg === "--core" || arg.startsWith("--core=")) {
+      const parsed = optionValue(args, index, "--core");
+      coreDir = expandHome(parsed.value);
+      index = parsed.nextIndex;
+      continue;
+    }
+    throw new Error(`Unknown option: ${arg}`);
+  }
+
+  return { configPath, coreDir, dryRun, backup };
+}
+
 async function main(): Promise<number> {
   const argv = process.argv.slice(2);
   const command = argv[0];
 
   if (command === "--help" || command === "-h" || command === "help") {
     process.stdout.write(USAGE);
+    return 0;
+  }
+
+  if (command === "config") {
+    const subcommand = argv[1];
+    if (subcommand !== "install-open-code") {
+      throw new Error(`unknown config command: ${subcommand ?? "(missing)"}`);
+    }
+    const options = parseInstallOpenCodeArgs(argv.slice(2));
+    const result = installAlhOpenCodeConfig(options);
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     return 0;
   }
 
@@ -59,8 +146,8 @@ async function main(): Promise<number> {
 }
 
 try {
-  process.exit(await main());
+  process.exitCode = await main();
 } catch (error) {
   process.stderr.write(`error: ${messageOf(error)}\n`);
-  process.exit(1);
+  process.exitCode = 1;
 }

@@ -38,7 +38,7 @@ function runGit(worktree: string, args: readonly string[], env?: Record<string, 
  *  SHA-1 repository and 64 hex in a SHA-256 repository. This is the raw git
  *  tree id, not a SHA-256 digest of the tree contents. */
 export function gitTreeHash(worktree: string): string {
-  const indexDir = mkdtempSync(path.join(tmpdir(), "harness-gate-index-"));
+  const indexDir = mkdtempSync(path.join(tmpdir(), "alh-gate-index-"));
   try {
     const indexFile = path.join(indexDir, "index");
     const env = { GIT_INDEX_FILE: indexFile };
@@ -49,11 +49,11 @@ export function gitTreeHash(worktree: string): string {
   }
 }
 
-/** Pin a tree under refs/harness/gates/<treeHash> so `git gc` cannot prune it
+/** Pin a tree under refs/alh/gates/<treeHash> so `git gc` cannot prune it
  *  while a seal references it. The ref name is the tree id, so pinning the
  *  same tree again is idempotent. */
 export function pinGateTree(worktree: string, treeHash: string): void {
-  runGit(worktree, ["update-ref", `refs/harness/gates/${treeHash}`, treeHash]);
+  runGit(worktree, ["update-ref", `refs/alh/gates/${treeHash}`, treeHash]);
 }
 
 /** sha256 over the sorted `path\0blob` pairs of test files in the given tree. */

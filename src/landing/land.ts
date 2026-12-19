@@ -24,7 +24,7 @@ export class PostGateFailedError extends Error {
 
 export interface LandResult {
   landedCommit: string;
-  integrationRef: string; // "refs/heads/harness/integration"
+  integrationRef: string; // "refs/heads/alh/integration"
   treeHash: string;
   reusedGate: boolean;
   postGate?: {
@@ -36,7 +36,7 @@ export interface LandResult {
   };
 }
 
-const INTEGRATION_BRANCH = "harness/integration";
+const INTEGRATION_BRANCH = "alh/integration";
 const INTEGRATION_REF = `refs/heads/${INTEGRATION_BRANCH}`;
 const GIT_MAX_BUFFER = 256 * 1024 * 1024;
 
@@ -146,7 +146,7 @@ function ensureIntegrationWorktree(input: {
   return worktreePath;
 }
 
-/** Restore the harness-owned integration worktree; never used on user worktrees. */
+/** Restore the alh integration worktree; never used on user worktrees. */
 function rollbackIntegration(worktreePath: string, preMergeTip: string): void {
   runGit(worktreePath, ["reset", "--hard", preMergeTip]);
   runGit(worktreePath, ["clean", "-fd"]);
@@ -196,7 +196,7 @@ export function landTask(input: {
       "-m",
       input.message,
     ]);
-    runGit(integration, ["update-ref", `refs/harness/landing/${input.taskId}`, taskCommit]);
+    runGit(integration, ["update-ref", `refs/alh/landing/${input.taskId}`, taskCommit]);
 
     const tip = runGit(integration, ["rev-parse", "HEAD"]);
     let reusedGate = false;

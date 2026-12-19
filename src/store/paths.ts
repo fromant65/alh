@@ -25,10 +25,10 @@ export function gitCommonDir(cwd: string): string {
   }
 }
 
-/** Harness store: <git-common-dir>/harness (D-02). Invisible to git status and
+/** alh store: <git-common-dir>/alh (D-02). Invisible to git status and
  *  shared by all worktrees; survives git clean/checkout/reset. */
 export function storeRoot(cwd: string): string {
-  return path.join(gitCommonDir(cwd), "harness");
+  return path.join(gitCommonDir(cwd), "alh");
 }
 
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;

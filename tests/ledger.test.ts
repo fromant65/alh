@@ -24,7 +24,7 @@ import { NotAGitRepoError, runLogPath, storeRoot } from "../src/store/paths";
 const tempDirs: string[] = [];
 
 function tempDir(): string {
-  const dir = mkdtempSync(path.join(tmpdir(), "harness-test-"));
+  const dir = mkdtempSync(path.join(tmpdir(), "alh-test-"));
   tempDirs.push(dir);
   return dir;
 }
@@ -84,7 +84,7 @@ function expectReadCorrupt(file: string, line: number): LedgerCorruptError {
 describe("store paths", () => {
   test("store lives under the git common dir", () => {
     const repo = tempRepo();
-    expect(storeRoot(repo)).toBe(path.join(path.resolve(repo, ".git"), "harness"));
+    expect(storeRoot(repo)).toBe(path.join(path.resolve(repo, ".git"), "alh"));
   });
 
   test("rejects a non-git directory", () => {
@@ -92,7 +92,7 @@ describe("store paths", () => {
   });
 
   test("rejects path traversal in run ids", () => {
-    expect(() => runLogPath("/tmp/harness-root", "../escape")).toThrow(/invalid run_id/);
+    expect(() => runLogPath("/tmp/alh-root", "../escape")).toThrow(/invalid run_id/);
   });
 });
 

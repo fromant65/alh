@@ -22,7 +22,7 @@ import {
 const tempRoots: string[] = [];
 
 function tempRoot(): string {
-  const dir = mkdtempSync(path.join(tmpdir(), "harness-landing-land-"));
+  const dir = mkdtempSync(path.join(tmpdir(), "alh-landing-land-"));
   tempRoots.push(dir);
   return dir;
 }
@@ -167,14 +167,14 @@ describe("landTask", () => {
     );
 
     const integration = integrationPath(root);
-    expect(result.integrationRef).toBe("refs/heads/harness/integration");
+    expect(result.integrationRef).toBe("refs/heads/alh/integration");
     expect(result.reusedGate).toBe(true);
     expect(result.postGate).toBeUndefined();
     expect(result.treeHash).toBe(tree);
     expect(result.landedCommit).toBe(git(integration, "rev-parse", "HEAD"));
     expect(git(integration, "rev-parse", "HEAD^{tree}")).toBe(tree);
-    expect(git(repo, "rev-parse", "refs/heads/harness/integration")).toBe(result.landedCommit);
-    expect(git(repo, "rev-parse", "refs/harness/landing/task-1")).toBe(result.landedCommit);
+    expect(git(repo, "rev-parse", "refs/heads/alh/integration")).toBe(result.landedCommit);
+    expect(git(repo, "rev-parse", "refs/alh/landing/task-1")).toBe(result.landedCommit);
     expect(git(integration, "rev-list", "--parents", "-n", "1", "HEAD")).toBe(
       `${result.landedCommit} ${base}`,
     );
@@ -215,12 +215,12 @@ describe("landTask", () => {
     expect(postGate.treeHash).not.toBe(tree2);
     expect(postGate.treeHash).toBe(git(integration, "rev-parse", "HEAD^{tree}"));
     expect(git(integration, "rev-parse", "HEAD")).toBe(result.landedCommit);
-    expect(git(repo, "rev-parse", "refs/heads/harness/integration")).toBe(result.landedCommit);
+    expect(git(repo, "rev-parse", "refs/heads/alh/integration")).toBe(result.landedCommit);
 
     const parents = git(repo, "rev-list", "--parents", "-n", "1", result.landedCommit)
       .split(" ")
       .slice(1);
-    const taskCommit = git(repo, "rev-parse", "refs/harness/landing/task-2");
+    const taskCommit = git(repo, "rev-parse", "refs/alh/landing/task-2");
     expect(parents).toEqual([result1.landedCommit, taskCommit]);
 
     expect(existsSync(postGate.logPath)).toBe(true);
@@ -236,7 +236,7 @@ describe("landTask", () => {
     expect(seal.command_id).toBe("test.post");
     expect(seal.result).toBe("pass");
     expect(seal.tree_hash).toBe(result.treeHash);
-    const gateRef = `refs/harness/gates/${result.treeHash}`;
+    const gateRef = `refs/alh/gates/${result.treeHash}`;
     expect(git(repo, "show-ref", "--verify", gateRef)).toBe(`${result.treeHash} ${gateRef}`);
     expect(readFileSync(path.join(integration, "base.txt"), "utf8")).toBe("from task 1\n");
     expect(readFileSync(path.join(integration, "second.txt"), "utf8")).toBe("two\n");
@@ -263,7 +263,7 @@ describe("landTask", () => {
       ),
     ).toThrow(/post-gate/i);
 
-    expect(git(repo, "rev-parse", "refs/heads/harness/integration")).toBe(result1.landedCommit);
+    expect(git(repo, "rev-parse", "refs/heads/alh/integration")).toBe(result1.landedCommit);
     expect(git(integration, "rev-parse", "HEAD")).toBe(result1.landedCommit);
     expect(git(integration, "rev-parse", "HEAD^{tree}")).toBe(tree1);
     expect(git(integration, "status", "--porcelain")).toBe("");
@@ -306,7 +306,7 @@ describe("landTask", () => {
     expect(failed.message).toContain(failed.logPath);
     expect(failed.message).toMatch(/seal/i);
 
-    expect(git(repo, "rev-parse", "refs/heads/harness/integration")).toBe(result1.landedCommit);
+    expect(git(repo, "rev-parse", "refs/heads/alh/integration")).toBe(result1.landedCommit);
     expect(git(integration, "rev-parse", "HEAD")).toBe(result1.landedCommit);
     expect(git(integration, "rev-parse", "HEAD^{tree}")).toBe(tree1);
     expect(git(integration, "status", "--porcelain")).toBe("");
@@ -346,7 +346,7 @@ describe("landTask", () => {
     expect(failed.outcome).toBe("invalid");
     expect(existsSync(failed.logPath)).toBe(true);
 
-    expect(git(repo, "rev-parse", "refs/heads/harness/integration")).toBe(result1.landedCommit);
+    expect(git(repo, "rev-parse", "refs/heads/alh/integration")).toBe(result1.landedCommit);
     expect(git(integration, "rev-parse", "HEAD")).toBe(result1.landedCommit);
     expect(git(integration, "status", "--porcelain")).toBe("");
     expect(existsSync(path.join(integration, "stray.txt"))).toBe(false);
@@ -381,7 +381,7 @@ describe("landTask", () => {
     }
 
     expect(caught).toBeInstanceOf(LandingConflictError);
-    expect(git(repo, "rev-parse", "refs/heads/harness/integration")).toBe(result1.landedCommit);
+    expect(git(repo, "rev-parse", "refs/heads/alh/integration")).toBe(result1.landedCommit);
     expect(git(integration, "rev-parse", "HEAD")).toBe(result1.landedCommit);
     expect(git(integration, "rev-parse", "HEAD^{tree}")).toBe(tree1);
     expect(git(integration, "status", "--porcelain")).toBe("");
@@ -410,7 +410,7 @@ describe("landTask", () => {
       ),
     ).toThrow(/clean/i);
 
-    expect(git(repo, "rev-parse", "refs/heads/harness/integration")).toBe(result1.landedCommit);
+    expect(git(repo, "rev-parse", "refs/heads/alh/integration")).toBe(result1.landedCommit);
     expect(git(integration, "rev-parse", "HEAD")).toBe(result1.landedCommit);
     expect(mainState(repo)).toEqual(before);
     expect(existsSync(path.join(root, "store", "locks", "proj-1"))).toBe(false);

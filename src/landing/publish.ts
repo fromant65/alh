@@ -34,7 +34,7 @@ export interface PublishResult {
   };
 }
 
-const INTEGRATION_BRANCH = "harness/integration";
+const INTEGRATION_BRANCH = "alh/integration";
 const INTEGRATION_REF = `refs/heads/${INTEGRATION_BRANCH}`;
 const GIT_MAX_BUFFER = 256 * 1024 * 1024;
 
@@ -281,7 +281,7 @@ export function publish(input: {
     }
 
     const suffix = randomBytes(6).toString("hex");
-    const tempBranch = `harness/publish-${suffix}`;
+    const tempBranch = `alh/publish-${suffix}`;
     const worktreePath = path.join(
       input.worktreeRoot,
       input.projectId,

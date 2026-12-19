@@ -19,7 +19,7 @@ import { gitTreeHash, testFilesHash } from "../src/gate/tree";
 const tempDirs: string[] = [];
 
 function tempDir(): string {
-  const dir = mkdtempSync(path.join(tmpdir(), "harness-gate-test-"));
+  const dir = mkdtempSync(path.join(tmpdir(), "alh-gate-test-"));
   tempDirs.push(dir);
   return dir;
 }
@@ -336,7 +336,7 @@ describe("runGate", () => {
     expect(readFileSync(logPath, "utf8")).toContain("gate-ok");
     expect(JSON.parse(readFileSync(sealPath, "utf8")) as unknown).toEqual(result.seal);
 
-    const ref = `refs/harness/gates/${tree}`;
+    const ref = `refs/alh/gates/${tree}`;
     expect(git(repo, "show-ref", "--verify", ref)).toBe(`${tree} ${ref}`);
   });
 
@@ -345,7 +345,7 @@ describe("runGate", () => {
     writeFile(repo, "src/app.ts", "app\n");
     const tree = gitTreeHash(repo);
     const outDir = tempDir();
-    const ref = `refs/harness/gates/${tree}`;
+    const ref = `refs/alh/gates/${tree}`;
 
     for (const name of ["first", "second"]) {
       const result = runGate({
@@ -359,7 +359,7 @@ describe("runGate", () => {
     }
 
     expect(git(repo, "show-ref", "--verify", ref)).toBe(`${tree} ${ref}`);
-    expect(git(repo, "for-each-ref", "--format=%(refname)", "refs/harness/gates")).toBe(ref);
+    expect(git(repo, "for-each-ref", "--format=%(refname)", "refs/alh/gates")).toBe(ref);
   });
 
   test("fails and seals when the command exits non-zero", () => {
@@ -441,7 +441,7 @@ describe("runGate", () => {
 
     const result = runGate({
       worktree: repo,
-      command: ["/definitely/not/a/binary-harness-gate"],
+      command: ["/definitely/not/a/binary-alh-gate"],
       commandId: "test.unit",
       logPath,
       sealPath,
@@ -464,7 +464,7 @@ describe("runGate", () => {
     const outDir = tempDir();
     const logPath = path.join(outDir, "logs", "pin.log");
     const sealPath = path.join(outDir, "seals", "pin.json");
-    const ref = `refs/harness/gates/${tree}`;
+    const ref = `refs/alh/gates/${tree}`;
     const gate = () =>
       runGate({
         worktree: repo,
@@ -481,7 +481,7 @@ describe("runGate", () => {
     expect(result.reason).toMatch(/update-ref/);
     expect(result.seal).toBeNull();
     expect(existsSync(sealPath)).toBe(false);
-    expect(git(repo, "for-each-ref", "--format=%(refname)", "refs/harness/gates")).toBe("");
+    expect(git(repo, "for-each-ref", "--format=%(refname)", "refs/alh/gates")).toBe("");
 
     const retry = gate();
     expect(retry.outcome).toBe("pass");

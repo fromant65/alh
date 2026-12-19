@@ -12,7 +12,7 @@ import sys
 import urllib.request
 
 URL = "https://opencode.ai/inference/go/v1/models"
-USER_AGENT = "local-harness/0.1 (+refresh-catalog)"
+USER_AGENT = "alh/0.1 (+refresh-catalog)"
 TARGET = pathlib.Path(__file__).resolve().parent.parent / "core/catalog/go.catalog.json"
 
 

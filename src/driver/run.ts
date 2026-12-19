@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { ArtifactStore } from "../artifacts/store";
+import { ArtifactStore, type ArtifactStat } from "../artifacts/store";
 import { renderBrief } from "../brief/render";
 import { persistSpec } from "../brief/spec";
 import { step } from "../fsm/step";
@@ -193,6 +193,39 @@ function resolveModel(model: string): { provider: string; model: string } {
     provider: slash > 0 ? model.slice(0, slash) : model,
     model,
   };
+}
+
+interface BriefArtifactEntry {
+  path: string;
+  sha256: string;
+  kind: string;
+  description: string;
+}
+
+function artifactEntry(stat: ArtifactStat, description: string): BriefArtifactEntry {
+  return {
+    path: stat.ref,
+    sha256: stat.sha256,
+    kind: stat.kind,
+    description,
+  };
+}
+
+function validateRepairDecision(decision: unknown, taskId: string): string {
+  if (!isRecord(decision)) {
+    throw new DriverError("repair", "repair decision must be an object");
+  }
+  if (decision["task_id"] !== taskId) {
+    throw new DriverError(
+      "repair",
+      `repair decision task_id must be '${taskId}', got ${JSON.stringify(decision["task_id"])}`,
+    );
+  }
+  const strategy = decision["strategy"];
+  if (typeof strategy !== "string" || strategy.trim().length === 0) {
+    throw new DriverError("repair", "repair decision must include a non-empty strategy");
+  }
+  return strategy;
 }
 
 /**
@@ -471,103 +504,287 @@ export async function runDirect(input: DirectRunInput): Promise<DirectRunResult>
       },
       task.id,
     );
+    let builderAttempt = 1;
     log.append({
       type: "task_dispatched",
       task_id: task.id,
       role: "builder",
-      attempt: 1,
+      attempt: builderAttempt,
     });
 
-    const message =
-      `Read the task brief at ${briefPath} and follow it. ` +
-      `Write your Builder handoff JSON to ${handoffPath}.` +
+    const builderMessage = (
+      taskBriefPath: string,
+      taskHandoffPath: string,
+    ): string =>
+      `Read the task brief at ${taskBriefPath} and follow it. ` +
+      `Write your Builder handoff JSON to ${taskHandoffPath}.` +
       (input.coreDir !== undefined
         ? ` It must validate against ${path.join(input.coreDir, "schemas", "handoff.v1.1.json")} ` +
           `(with ${path.join(input.coreDir, "schemas", "common.v1.json")}); ` +
           `an example is at ${path.join(input.coreDir, "examples", "builder-handoff.valid.json")}.`
         : "") +
       ` Do not commit.`;
-    stage = "run_role";
-    const roleResult = await input.runRole({
-      role: "builder",
-      worktree,
-      tempDir,
-      briefPath,
-      handoffPath,
-      message,
-      model: input.model,
-    });
 
-    stage = "handoff";
-    const handoff = roleResult.handoff;
-    if (!isRecord(handoff)) {
-      throw new DriverError("handoff", "runRole returned an invalid handoff");
-    }
-    const rawStatus = handoff["status"];
-    if (
-      typeof rawStatus !== "string" ||
-      !(HANDOFF_STATUSES as readonly string[]).includes(rawStatus)
-    ) {
-      throw new DriverError(
-        "handoff",
-        `invalid handoff status: ${JSON.stringify(rawStatus)}`,
-      );
-    }
-    const status = rawStatus as HandoffStatus;
-    log.append({
-      type: "handoff_received",
-      task_id: task.id,
-      status,
-    });
-    if (status !== "done") {
-      throw new DriverError(
-        "handoff",
-        `handoff status '${status}' is not supported in this slice`,
-      );
-    }
+    const runBuilder = async (
+      taskBriefPath: string,
+      taskHandoffPath: string,
+      taskTempDir: string,
+    ): Promise<void> => {
+      const message = builderMessage(taskBriefPath, taskHandoffPath);
+      stage = "run_role";
+      const roleResult = await input.runRole({
+        role: "builder",
+        worktree,
+        tempDir: taskTempDir,
+        briefPath: taskBriefPath,
+        handoffPath: taskHandoffPath,
+        message,
+        model: input.model,
+      });
 
-    transition(
-      "worker_handoff",
-      { handoff: { status: "done", schema_valid: true, repair_ok: false } },
-      task.id,
-    );
+      stage = "handoff";
+      const handoff = roleResult.handoff;
+      if (!isRecord(handoff)) {
+        throw new DriverError("handoff", "runRole returned an invalid handoff");
+      }
+      const rawStatus = handoff["status"];
+      if (
+        typeof rawStatus !== "string" ||
+        !(HANDOFF_STATUSES as readonly string[]).includes(rawStatus)
+      ) {
+        throw new DriverError(
+          "handoff",
+          `invalid handoff status: ${JSON.stringify(rawStatus)}`,
+        );
+      }
+      const status = rawStatus as HandoffStatus;
+      log.append({
+        type: "handoff_received",
+        task_id: task.id,
+        status,
+      });
+      if (status !== "done") {
+        throw new DriverError(
+          "handoff",
+          `handoff status '${status}' is not supported in this slice`,
+        );
+      }
 
-    stage = "gate";
-    const gateDir = path.join(runDirPath, "gate");
-    const gateResult = runGate({
-      worktree,
-      command: input.gateCommand,
-      commandId: input.gateCommandId,
-      logPath: path.join(gateDir, "gate.log"),
-      sealPath: path.join(gateDir, "gate.seal.json"),
-    });
-    const seal = gateResult.seal;
-    if (
-      gateResult.outcome === "invalid" ||
-      seal === null ||
-      (seal.result !== "pass" && seal.result !== "fail")
-    ) {
-      throw new DriverError(
-        "gate",
-        gateResult.reason ?? `gate outcome '${gateResult.outcome}' is not sealed as pass/fail`,
-      );
-    }
-    log.append({
-      type: "gate_sealed",
-      task_id: task.id,
-      command_id: seal.command_id,
-      tree_hash: seal.tree_hash,
-      result: seal.result,
-    });
-
-    if (seal.result === "fail") {
-      // Repair is out of scope for 0.8a: exhausted repair budget selects G-03.
-      counters.repair = 2;
       transition(
-        "gate_fail",
+        "worker_handoff",
+        { handoff: { status: "done", schema_valid: true, repair_ok: false } },
+        task.id,
+      );
+    };
+
+    await runBuilder(briefPath, handoffPath, tempDir);
+
+    let gateAttempt = 0;
+    while (true) {
+      stage = "gate";
+      gateAttempt += 1;
+      const gateDir = path.join(runDirPath, "gate");
+      const gateLogPath = path.join(gateDir, "gate.log");
+      const gateSealPath = path.join(gateDir, "gate.seal.json");
+      const gateResult = runGate({
+        worktree,
+        command: input.gateCommand,
+        commandId: input.gateCommandId,
+        logPath: gateLogPath,
+        sealPath: gateSealPath,
+      });
+      const seal = gateResult.seal;
+      if (
+        gateResult.outcome === "invalid" ||
+        seal === null ||
+        (seal.result !== "pass" && seal.result !== "fail")
+      ) {
+        throw new DriverError(
+          "gate",
+          gateResult.reason ?? `gate outcome '${gateResult.outcome}' is not sealed as pass/fail`,
+        );
+      }
+      const gateLogStat = artifacts.putFile(gateLogPath, {
+        kind: "log",
+        media_type: "text/plain",
+        producer: "gate",
+        run_id: input.runId,
+        task_id: task.id,
+      });
+      const gateSealStat = artifacts.putFile(gateSealPath, {
+        kind: "report",
+        media_type: "application/json",
+        producer: "gate",
+        run_id: input.runId,
+        task_id: task.id,
+      });
+      log.append({
+        type: "gate_sealed",
+        task_id: task.id,
+        command_id: seal.command_id,
+        tree_hash: seal.tree_hash,
+        result: seal.result,
+      });
+
+      if (seal.result === "fail") {
+        const blockers: Array<Record<string, unknown>> = [
+          {
+            severity: "blocker",
+            issue: `gate failed: ${input.gateCommand.join(" ")}`,
+            evidence_ref: gateSealStat.ref,
+          },
+        ];
+        if (counters.repair >= 2) {
+          transition(
+            "gate_fail",
+            {
+              gate: {
+                result: "fail",
+                test_integrity: true,
+                tree_match: true,
+                orchestrated: false,
+              },
+            },
+            task.id,
+          );
+          return {
+            runId: input.runId,
+            outcome: "escalated",
+            finalState: state,
+            gateTree: seal.tree_hash,
+          };
+        }
+
+        stage = "repair";
+        const repairResult = await input.decide({
+          kind: "repair",
+          event: {
+            task_id: task.id,
+            attempt: counters.repair + 1,
+            source: "gate",
+            prior_findings: blockers,
+            evidence_refs: [gateSealStat.ref, gateLogStat.ref],
+          },
+          conversation,
+          artifacts,
+          runId: input.runId,
+        });
+        log.append({
+          type: "decision",
+          kind: "repair",
+          decision_ref: repairResult.decisionRef,
+          conversation_seq: repairResult.conversationSeq,
+        });
+        const strategy = validateRepairDecision(repairResult.decision, task.id);
+
+        transition(
+          "gate_fail",
+          {
+            gate: {
+              result: "fail",
+              test_integrity: true,
+              tree_match: true,
+              orchestrated: false,
+            },
+          },
+          task.id,
+        );
+
+        const nextAttempt = builderAttempt + 1;
+        const repairNumber = counters.repair + 1;
+        const repairDir = path.join(
+          runDirPath,
+          "tasks",
+          task.id,
+          `repair-${repairNumber}`,
+        );
+        const repairBriefPath = path.join(repairDir, "brief.json");
+        const repairHandoffPath = path.join(repairDir, "handoff.json");
+        const contextPrefix =
+          `Repair attempt ${nextAttempt} after gate failure. ` +
+          `address only prior_findings and direct regressions; do not expand scope. ` +
+          `Strategy: `;
+        const contextText = `${contextPrefix}${strategy}`.slice(0, 4000);
+
+        stage = "brief";
+        const repairDraft: Record<string, unknown> = {
+          brief_version: "1.1",
+          task_id: task.id,
+          run_id: input.runId,
+          role: "builder",
+          phase: "repair",
+          goal: input.goal,
+          context: contextText,
+          scope: [...allowedPaths],
+          non_goals: [],
+          acceptance_criteria: acceptanceCriteria.map((criterion) => ({
+            ...criterion,
+          })),
+          constraints: [...input.constraints],
+          allowed_paths: [...allowedPaths],
+          spec_ref: specRef,
+          worktree,
+          base_commit: baseCommit,
+          temp_dir: repairDir,
+          commands: input.commands.map((command) => ({ ...command })),
+          requires: { ...input.requires },
+          known_base_failures: [],
+          risk: input.risk,
+          profile: input.profile,
+          constraint_epoch: constraintEpoch,
+          attempt: nextAttempt,
+          model_resolution: {
+            role: "builder",
+            tier: "exec",
+            provider: resolvedModel.provider,
+            model: resolvedModel.model,
+          },
+          permission_profile: {
+            read: "repo",
+            write: "worktree",
+            shell: "allowlist",
+            network: "none",
+            secrets: "deny",
+            external_dirs: [repairDir],
+          },
+          expected_output: "builder_handoff_v1.1",
+          prior_findings: blockers.map((finding) => ({ ...finding })),
+          artifacts: [
+            artifactEntry(
+              gateSealStat,
+              `Sealed gate evidence from attempt ${gateAttempt}`,
+            ),
+            artifactEntry(gateLogStat, `Gate log from attempt ${gateAttempt}`),
+          ],
+        };
+
+        let repairBriefJson: string;
+        try {
+          repairBriefJson = renderBrief(repairDraft).json;
+        } catch (error) {
+          throw new DriverError("brief", messageOf(error));
+        }
+        mkdirSync(repairDir, { recursive: true });
+        writeFileSync(repairBriefPath, repairBriefJson);
+
+        transition("repair_ready", {}, task.id);
+        counters.repair += 1;
+        builderAttempt = nextAttempt;
+        log.append({
+          type: "task_dispatched",
+          task_id: task.id,
+          role: "builder",
+          attempt: builderAttempt,
+        });
+        await runBuilder(repairBriefPath, repairHandoffPath, repairDir);
+        continue;
+      }
+
+      transition(
+        "gate_pass",
         {
           gate: {
-            result: "fail",
+            result: "pass",
             test_integrity: true,
             tree_match: true,
             orchestrated: false,
@@ -575,59 +792,40 @@ export async function runDirect(input: DirectRunInput): Promise<DirectRunResult>
         },
         task.id,
       );
+
+      stage = "integrate";
+      const landed = landTask({
+        projectRoot,
+        storeRoot,
+        worktreeRoot,
+        projectId: pid,
+        baseCommit,
+        verifiedTree: seal.tree_hash,
+        taskId: task.id,
+        message: `land ${input.runId} ${task.id}`,
+        postGate: {
+          command: input.gateCommand,
+          commandId: input.gateCommandId,
+        },
+      });
+
+      stage = "finish";
+      transition(
+        "integrate_ok",
+        { integrate: { landing_ok: true, post_gate_pass: true, repair_ok: false } },
+        task.id,
+      );
+      log.append({ type: "run_finished", outcome: "done" });
+
       return {
         runId: input.runId,
-        outcome: "escalated",
+        outcome: "done",
         finalState: state,
+        landedCommit: landed.landedCommit,
+        integrationRef: landed.integrationRef,
         gateTree: seal.tree_hash,
       };
     }
-
-    transition(
-      "gate_pass",
-      {
-        gate: {
-          result: "pass",
-          test_integrity: true,
-          tree_match: true,
-          orchestrated: false,
-        },
-      },
-      task.id,
-    );
-
-    stage = "integrate";
-    const landed = landTask({
-      projectRoot,
-      storeRoot,
-      worktreeRoot,
-      projectId: pid,
-      baseCommit,
-      verifiedTree: seal.tree_hash,
-      taskId: task.id,
-      message: `land ${input.runId} ${task.id}`,
-      postGate: {
-        command: input.gateCommand,
-        commandId: input.gateCommandId,
-      },
-    });
-
-    stage = "finish";
-    transition(
-      "integrate_ok",
-      { integrate: { landing_ok: true, post_gate_pass: true, repair_ok: false } },
-      task.id,
-    );
-    log.append({ type: "run_finished", outcome: "done" });
-
-    return {
-      runId: input.runId,
-      outcome: "done",
-      finalState: state,
-      landedCommit: landed.landedCommit,
-      integrationRef: landed.integrationRef,
-      gateTree: seal.tree_hash,
-    };
   } catch (error) {
     if (error instanceof DriverError) throw error;
     throw new DriverError(stage, messageOf(error));

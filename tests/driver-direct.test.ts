@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { validateHandoff } from "../src/adapter/handoff";
 import { ArtifactStore } from "../src/artifacts/store";
+import { validateBrief } from "../src/brief/validate";
 import {
   briefTaskId,
   DriverError,
@@ -86,6 +87,15 @@ function sha256Hex(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
+function artifactRefForFile(file: string): string {
+  const hex = createHash("sha256").update(readFileSync(file)).digest("hex");
+  return `artifact://sha256/${hex}`;
+}
+
+function readJson(file: string): Record<string, unknown> {
+  return JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+}
+
 afterEach(() => {
   for (const root of tempRoots.splice(0)) {
     const repo = path.join(root, "repo");
@@ -136,17 +146,33 @@ const PLAN_TASK = {
   paths: ["built.txt"],
 };
 
-function fakeDecide(planTasks: unknown[] = [PLAN_TASK]): {
+function fakeDecide(
+  planTasks: unknown[] = [PLAN_TASK],
+  options: {
+    strategy?: string;
+    repairDecision?: (event: Record<string, unknown>) => unknown;
+  } = {},
+): {
   decide: DecideFn;
   calls: DecideRequest[];
 } {
   const calls: DecideRequest[] = [];
   const decide: DecideFn = async (request) => {
     calls.push(request);
-    const decision =
-      request.kind === "triage"
-        ? TRIAGE_DECISION
-        : { tasks: planTasks, profile: "1m", constraint_epoch: 0 };
+    let decision: unknown;
+    if (request.kind === "triage") {
+      decision = TRIAGE_DECISION;
+    } else if (request.kind === "repair") {
+      const event = request.event as Record<string, unknown>;
+      decision = options.repairDecision?.(event) ?? {
+        task_id: event["task_id"],
+        prior_findings: event["prior_findings"],
+        strategy: options.strategy ?? "targeted repair",
+        attempt: event["attempt"],
+      };
+    } else {
+      decision = { tasks: planTasks, profile: "1m", constraint_epoch: 0 };
+    }
 
     request.conversation.append({
       role: "user",
@@ -264,6 +290,15 @@ function stateEnteredEvents(events: readonly LedgerEvent[]) {
   return events.filter(
     (event): event is Extract<LedgerEvent, { type: "state_entered" }> =>
       event.type === "state_entered",
+  );
+}
+
+function eventsOfType<T extends LedgerEvent["type"]>(
+  events: readonly LedgerEvent[],
+  type: T,
+): Array<Extract<LedgerEvent, { type: T }>> {
+  return events.filter(
+    (event): event is Extract<LedgerEvent, { type: T }> => event.type === type,
   );
 }
 
@@ -578,14 +613,26 @@ describe("runDirect", () => {
     expect(mainState(repo)).toEqual(before);
   });
 
-  test("A2: gate failure escalates with evidence and does not land", async () => {
+  test("A2/A3: gate repair exhausts after two repair builds and escalates on the third failure", async () => {
     const root = tempRoot();
     const { repo } = initRepo(root);
+    const gateCommand = ["sh", "-c", "exit 1"];
     const decideFake = fakeDecide();
-    const roleFake = fakeRunRole({ markFile: "built.txt" });
-    const input = directInput(root, repo, decideFake.decide, roleFake.runRole, {
+    const roleCalls: RoleRunRequest[] = [];
+    const runRole: RunRoleFn = async (request) => {
+      roleCalls.push(request);
+      const brief = readJson(request.briefPath);
+      writeFileSync(
+        path.join(request.worktree, "built.txt"),
+        `built attempt ${String(brief["attempt"])}\n`,
+      );
+      const handoff = builderHandoff(request);
+      writeFileSync(request.handoffPath, JSON.stringify(handoff, null, 2));
+      return { handoff };
+    };
+    const input = directInput(root, repo, decideFake.decide, runRole, {
       runId: "run-direct-fail",
-      gateCommand: ["sh", "-c", "exit 1"],
+      gateCommand,
     });
     const before = mainState(repo);
 
@@ -598,30 +645,23 @@ describe("runDirect", () => {
     expect(result.integrationRef).toBeUndefined();
     const gateTree = result.gateTree;
     if (gateTree === undefined) throw new Error("expected the failed gate tree");
+    expect(gateTree).toMatch(/^[a-f0-9]{40}$/);
 
     const runDirPath = path.join(storeRoot(repo), "runs", input.runId);
+    const taskDir = path.join(runDirPath, "tasks", "T-1");
     const events = readEvents(path.join(runDirPath, "events.jsonl"));
     expect(events.some((event) => event.type === "run_finished")).toBe(false);
-    const sealed = events.filter(
-      (event): event is Extract<LedgerEvent, { type: "gate_sealed" }> =>
-        event.type === "gate_sealed",
-    );
-    expect(sealed).toHaveLength(1);
-    expect(sealed[0]).toMatchObject({
-      task_id: "T-1",
-      command_id: input.gateCommandId,
-      result: "fail",
-    });
-    const entered = stateEnteredEvents(events);
-    expect(entered.at(-1)).toMatchObject({
-      type: "state_entered",
-      state: "ESCALATE",
-      from: "GATE",
-      event: "gate_fail",
-      guard: "gate_repair_exhausted",
-      actor: "driver",
-      task_id: "T-1",
-    });
+
+    const gateSealed = eventsOfType(events, "gate_sealed");
+    expect(gateSealed).toHaveLength(3);
+    expect(gateSealed.map((event) => event.result)).toEqual(["fail", "fail", "fail"]);
+    expect(
+      gateSealed.every(
+        (event) =>
+          event.task_id === "T-1" && event.command_id === input.gateCommandId,
+      ),
+    ).toBe(true);
+    expect(gateTree).toBe(gateSealed[2]!.tree_hash);
 
     const state = replay(input.runId, events);
     expect(state.state).toBe("ESCALATE");
@@ -640,21 +680,614 @@ describe("runDirect", () => {
       result: "fail",
     });
 
-    const sealPath = path.join(runDirPath, "gate", "gate.seal.json");
-    expect(existsSync(sealPath)).toBe(true);
-    const seal = JSON.parse(readFileSync(sealPath, "utf8")) as {
+    const entered = stateEnteredEvents(events);
+    expect(entered.map((event) => event.state)).toEqual([
+      "INTAKE",
+      "TRIAGE",
+      "PROFILE",
+      "PLAN",
+      "DISPATCH",
+      "BUILD",
+      "GATE",
+      "REPAIR",
+      "BUILD",
+      "GATE",
+      "REPAIR",
+      "BUILD",
+      "GATE",
+      "ESCALATE",
+    ]);
+    expect(
+      entered.filter(
+        (event) =>
+          event.from === "GATE" &&
+          event.state === "REPAIR" &&
+          event.event === "gate_fail" &&
+          event.guard === "gate_repair_ok" &&
+          event.actor === "driver" &&
+          event.task_id === "T-1",
+      ),
+    ).toHaveLength(2);
+    expect(
+      entered.filter(
+        (event) =>
+          event.from === "REPAIR" &&
+          event.state === "BUILD" &&
+          event.event === "repair_ready" &&
+          event.guard === "repair_counter_lt_2" &&
+          event.actor === "driver" &&
+          event.task_id === "T-1",
+      ),
+    ).toHaveLength(2);
+    expect(
+      entered.filter(
+        (event) =>
+          event.from === "GATE" &&
+          event.state === "ESCALATE" &&
+          event.event === "gate_fail" &&
+          event.guard === "gate_repair_exhausted" &&
+          event.actor === "driver" &&
+          event.task_id === "T-1",
+      ),
+    ).toHaveLength(1);
+
+    const dispatches = eventsOfType(events, "task_dispatched");
+    expect(
+      dispatches.map((event) => ({
+        task_id: event.task_id,
+        role: event.role,
+        attempt: event.attempt,
+      })),
+    ).toEqual([
+      { task_id: "T-1", role: "builder", attempt: 1 },
+      { task_id: "T-1", role: "builder", attempt: 2 },
+      { task_id: "T-1", role: "builder", attempt: 3 },
+    ]);
+    expect(roleCalls.map((call) => call.role)).toEqual([
+      "builder",
+      "builder",
+      "builder",
+    ]);
+    expect(roleCalls.map((call) => call.tempDir)).toEqual([
+      path.join(taskDir, "tmp"),
+      path.join(taskDir, "repair-1"),
+      path.join(taskDir, "repair-2"),
+    ]);
+
+    const repairCalls = decideFake.calls.filter((call) => call.kind === "repair");
+    expect(repairCalls).toHaveLength(2);
+    const decisionEvents = eventsOfType(events, "decision");
+    expect(decisionEvents.map((event) => event.kind)).toEqual([
+      "triage",
+      "plan",
+      "repair",
+      "repair",
+    ]);
+
+    const artifacts = ArtifactStore.open(storeRoot(repo));
+    const repairSealRefs: string[] = [];
+    const callFindings: unknown[] = [];
+    for (const [index, call] of repairCalls.entries()) {
+      const repairEvent = call.event as {
+        task_id: string;
+        attempt: number;
+        source: string;
+        prior_findings: Array<Record<string, unknown>>;
+        evidence_refs: string[];
+      };
+      expect(repairEvent.evidence_refs).toHaveLength(2);
+      const sealRef = repairEvent.evidence_refs[0]!;
+      const logRef = repairEvent.evidence_refs[1]!;
+      repairSealRefs.push(sealRef);
+      callFindings.push(repairEvent.prior_findings);
+      expect(repairEvent).toEqual({
+        task_id: "T-1",
+        attempt: index + 1,
+        source: "gate",
+        prior_findings: [
+          {
+            severity: "blocker",
+            issue: `gate failed: ${gateCommand.join(" ")}`,
+            evidence_ref: sealRef,
+          },
+        ],
+        evidence_refs: [sealRef, logRef],
+      });
+      expect(artifacts.has(sealRef)).toBe(true);
+      expect(artifacts.has(logRef)).toBe(true);
+      expect(artifacts.stat(sealRef)).toMatchObject({
+        kind: "report",
+        media_type: "application/json",
+        producer: "gate",
+        run_id: input.runId,
+        task_id: "T-1",
+      });
+      expect(artifacts.stat(logRef)).toMatchObject({
+        kind: "log",
+        media_type: "text/plain",
+        producer: "gate",
+        run_id: input.runId,
+        task_id: "T-1",
+      });
+      const sealArtifact = JSON.parse(
+        new TextDecoder().decode(artifacts.get(sealRef)),
+      ) as { result: string; tree_hash: string };
+      expect(sealArtifact.result).toBe("fail");
+      expect(sealArtifact.tree_hash).toBe(gateSealed[index]!.tree_hash);
+    }
+    expect(new Set(repairSealRefs).size).toBe(2);
+
+    const finalSealPath = path.join(runDirPath, "gate", "gate.seal.json");
+    const finalLogPath = path.join(runDirPath, "gate", "gate.log");
+    const finalSealRef = artifactRefForFile(finalSealPath);
+    const finalLogRef = artifactRefForFile(finalLogPath);
+    expect(artifacts.has(finalSealRef)).toBe(true);
+    expect(artifacts.has(finalLogRef)).toBe(true);
+    const finalSeal = readJson(finalSealPath) as {
       result: string;
       tree_hash: string;
     };
-    expect(seal.result).toBe("fail");
-    expect(seal.tree_hash).toBe(sealed[0]!.tree_hash);
-    expect(gateTree).toBe(seal.tree_hash);
+    expect(finalSeal.result).toBe("fail");
+    expect(finalSeal.tree_hash).toBe(gateTree);
+    expect(artifacts.stat(finalSealRef)).toMatchObject({
+      kind: "report",
+      media_type: "application/json",
+      producer: "gate",
+      run_id: input.runId,
+      task_id: "T-1",
+    });
+    expect(artifacts.stat(finalLogRef)).toMatchObject({
+      kind: "log",
+      media_type: "text/plain",
+      producer: "gate",
+      run_id: input.runId,
+      task_id: "T-1",
+    });
+    expect(new Set([...repairSealRefs, finalSealRef]).size).toBe(3);
 
-    expect(gitStatus(repo, "rev-parse", "--verify", "--quiet", "refs/heads/harness/integration")).not.toBe(
-      0,
-    );
+    const repairBrief1 = readJson(path.join(taskDir, "repair-1", "brief.json"));
+    const repairBrief2 = readJson(path.join(taskDir, "repair-2", "brief.json"));
+    expect(validateBrief(repairBrief1)).toEqual([]);
+    expect(validateBrief(repairBrief2)).toEqual([]);
+    expect(repairBrief1).toMatchObject({
+      task_id: "T-1",
+      phase: "repair",
+      attempt: 2,
+      temp_dir: path.join(taskDir, "repair-1"),
+      prior_findings: callFindings[0],
+    });
+    expect(repairBrief2).toMatchObject({
+      task_id: "T-1",
+      phase: "repair",
+      attempt: 3,
+      temp_dir: path.join(taskDir, "repair-2"),
+      prior_findings: callFindings[1],
+    });
+
+    expect(
+      gitStatus(repo, "rev-parse", "--verify", "--quiet", "refs/heads/harness/integration"),
+    ).not.toBe(0);
     expect(existsSync(path.join(input.worktreeRoot, projectId(repo), "integration"))).toBe(false);
     expect(mainState(repo)).toEqual(before);
+  });
+
+  test("A1/A2: gate failure repairs once with a schema-valid repair brief and lands on pass", async () => {
+    const root = tempRoot();
+    const { repo, base } = initRepo(root);
+    const gateCommand = ["sh", "-c", "cat built.txt && grep -q fixed built.txt"];
+    const decideFake = fakeDecide([PLAN_TASK], {
+      strategy: "Write fixed content to built.txt",
+    });
+    const roleCalls: RoleRunRequest[] = [];
+    const runRole: RunRoleFn = async (request) => {
+      roleCalls.push(request);
+      const brief = readJson(request.briefPath);
+      const content = brief["phase"] === "repair" ? "fixed\n" : "broken\n";
+      writeFileSync(path.join(request.worktree, "built.txt"), content);
+      const handoff = builderHandoff(request);
+      writeFileSync(request.handoffPath, JSON.stringify(handoff, null, 2));
+      return { handoff };
+    };
+    const input = directInput(root, repo, decideFake.decide, runRole, {
+      runId: "run-direct-gate-repair",
+      gateCommand,
+      gateCommandId: "gate.dev",
+    });
+    const before = mainState(repo);
+
+    const result = await runDirect(input);
+
+    expect(result.runId).toBe(input.runId);
+    expect(result.outcome).toBe("done");
+    expect(result.finalState).toBe("DONE");
+    expect(result.integrationRef).toBe("refs/heads/harness/integration");
+    const gateTree = result.gateTree;
+    const landedCommit = result.landedCommit;
+    if (gateTree === undefined || landedCommit === undefined) {
+      throw new Error("expected a landed commit and a gate tree");
+    }
+    expect(landedCommit).toMatch(/^[a-f0-9]{40}$/);
+    expect(gateTree).toMatch(/^[a-f0-9]{40}$/);
+
+    const runDirPath = path.join(storeRoot(repo), "runs", input.runId);
+    const taskDir = path.join(runDirPath, "tasks", "T-1");
+    const repairDir = path.join(taskDir, "repair-1");
+    const repairBriefPath = path.join(repairDir, "brief.json");
+    const expectedWorktree = path.join(
+      input.worktreeRoot,
+      projectId(repo),
+      "tasks",
+      input.runId,
+    );
+
+    const repairCalls = decideFake.calls.filter((call) => call.kind === "repair");
+    expect(repairCalls).toHaveLength(1);
+    const repairEvent = repairCalls[0]!.event as {
+      task_id: string;
+      attempt: number;
+      source: string;
+      prior_findings: Array<Record<string, unknown>>;
+      evidence_refs: string[];
+    };
+    expect(repairEvent.evidence_refs).toHaveLength(2);
+    const [sealRef, logRef] = repairEvent.evidence_refs as [string, string];
+    expect(sealRef).toMatch(/^artifact:\/\/sha256\/[a-f0-9]{64}$/);
+    expect(logRef).toMatch(/^artifact:\/\/sha256\/[a-f0-9]{64}$/);
+    expect(repairEvent).toEqual({
+      task_id: "T-1",
+      attempt: 1,
+      source: "gate",
+      prior_findings: [
+        {
+          severity: "blocker",
+          issue: `gate failed: ${gateCommand.join(" ")}`,
+          evidence_ref: sealRef,
+        },
+      ],
+      evidence_refs: [sealRef, logRef],
+    });
+
+    const events = readEvents(path.join(runDirPath, "events.jsonl"));
+    const decisionEvents = eventsOfType(events, "decision");
+    expect(decisionEvents.map((event) => event.kind)).toEqual([
+      "triage",
+      "plan",
+      "repair",
+    ]);
+    const artifacts = ArtifactStore.open(storeRoot(repo));
+    const repairDecisionEvent = decisionEvents[2]!;
+    expect(repairDecisionEvent.kind).toBe("repair");
+    expect(artifacts.has(repairDecisionEvent.decision_ref)).toBe(true);
+    const repairDecisionArtifact = JSON.parse(
+      new TextDecoder().decode(artifacts.get(repairDecisionEvent.decision_ref)),
+    ) as Record<string, unknown>;
+    expect(repairDecisionArtifact).toMatchObject({
+      task_id: "T-1",
+      prior_findings: repairEvent.prior_findings,
+      strategy: "Write fixed content to built.txt",
+      attempt: 1,
+    });
+
+    const entered = stateEnteredEvents(events);
+    expect(entered.map((event) => event.state)).toEqual([
+      "INTAKE",
+      "TRIAGE",
+      "PROFILE",
+      "PLAN",
+      "DISPATCH",
+      "BUILD",
+      "GATE",
+      "REPAIR",
+      "BUILD",
+      "GATE",
+      "INTEGRATE",
+      "DONE",
+    ]);
+    expect(
+      entered.find((event) => event.from === "GATE" && event.state === "REPAIR"),
+    ).toMatchObject({
+      event: "gate_fail",
+      guard: "gate_repair_ok",
+      actor: "driver",
+      task_id: "T-1",
+    });
+    expect(
+      entered.find((event) => event.from === "REPAIR" && event.state === "BUILD"),
+    ).toMatchObject({
+      event: "repair_ready",
+      guard: "repair_counter_lt_2",
+      actor: "driver",
+      task_id: "T-1",
+    });
+    const buildToGate = entered.filter(
+      (event) => event.from === "BUILD" && event.state === "GATE",
+    );
+    expect(buildToGate).toHaveLength(2);
+    expect(
+      buildToGate.every(
+        (event) =>
+          event.event === "worker_handoff" &&
+          event.guard === "handoff_done_valid" &&
+          event.actor === "driver" &&
+          event.task_id === "T-1",
+      ),
+    ).toBe(true);
+    expect(
+      entered.find((event) => event.from === "GATE" && event.state === "INTEGRATE"),
+    ).toMatchObject({
+      event: "gate_pass",
+      guard: "gate_pass_direct",
+      actor: "driver",
+      task_id: "T-1",
+    });
+    expect(
+      entered.find((event) => event.from === "INTEGRATE" && event.state === "DONE"),
+    ).toMatchObject({
+      event: "integrate_ok",
+      guard: "integrate_ok_direct",
+      actor: "driver",
+      task_id: "T-1",
+    });
+
+    const state = replay(input.runId, events);
+    expect(state.state).toBe("DONE");
+    expect(state.outcome).toBe("done");
+    expect(events.at(-1)).toMatchObject({ type: "run_finished", outcome: "done" });
+
+    expect(existsSync(repairBriefPath)).toBe(true);
+    const repairBrief = readJson(repairBriefPath);
+    expect(validateBrief(repairBrief)).toEqual([]);
+    expect(repairBrief).toMatchObject({
+      brief_version: "1.1",
+      task_id: "T-1",
+      run_id: input.runId,
+      role: "builder",
+      phase: "repair",
+      goal: input.goal,
+      scope: ["built.txt"],
+      non_goals: [],
+      constraints: [...input.constraints],
+      allowed_paths: ["built.txt"],
+      spec_ref: `artifact://sha256/${sha256Hex(input.requestText)}`,
+      worktree: expectedWorktree,
+      base_commit: base,
+      temp_dir: repairDir,
+      commands: [...input.commands],
+      requires: input.requires,
+      known_base_failures: [],
+      risk: "low",
+      profile: "1m",
+      constraint_epoch: 0,
+      attempt: 2,
+      model_resolution: {
+        role: "builder",
+        tier: "exec",
+        provider: "strata",
+        model: input.model,
+      },
+      permission_profile: {
+        read: "repo",
+        write: "worktree",
+        shell: "allowlist",
+        network: "none",
+        secrets: "deny",
+        external_dirs: [repairDir],
+      },
+      expected_output: "builder_handoff_v1.1",
+      prior_findings: repairEvent.prior_findings,
+    });
+    expect(repairBrief["acceptance_criteria"]).toEqual([
+      {
+        id: "T-1-AC1",
+        text: "built.txt exists with built content",
+        verification_method: "test",
+      },
+      { id: "T-1-AC2", text: "the gate passes", verification_method: "test" },
+    ]);
+    const repairContext = repairBrief["context"] as string;
+    expect(repairContext).toContain("Write fixed content to built.txt");
+    expect(repairContext).toContain(
+      "address only prior_findings and direct regressions; do not expand scope",
+    );
+    expect(repairContext).toContain("gate failure");
+    expect(repairContext.length).toBeLessThanOrEqual(4000);
+
+    const repairArtifacts = repairBrief["artifacts"] as Array<{
+      path: string;
+      sha256: string;
+      kind: string;
+      description?: string;
+    }>;
+    expect(repairArtifacts.map((entry) => entry.path)).toEqual([sealRef, logRef]);
+    const sealStat = artifacts.stat(sealRef);
+    const logStat = artifacts.stat(logRef);
+    expect(repairArtifacts[0]).toMatchObject({
+      path: sealRef,
+      sha256: sealStat.sha256,
+      kind: "report",
+    });
+    expect(repairArtifacts[1]).toMatchObject({
+      path: logRef,
+      sha256: logStat.sha256,
+      kind: "log",
+    });
+    expect(sealStat).toMatchObject({
+      kind: "report",
+      media_type: "application/json",
+      producer: "gate",
+      run_id: input.runId,
+      task_id: "T-1",
+    });
+    expect(logStat).toMatchObject({
+      kind: "log",
+      media_type: "text/plain",
+      producer: "gate",
+      run_id: input.runId,
+      task_id: "T-1",
+    });
+
+    const gateSealed = eventsOfType(events, "gate_sealed");
+    expect(gateSealed.map((event) => event.result)).toEqual(["fail", "pass"]);
+    const firstSeal = JSON.parse(
+      new TextDecoder().decode(artifacts.get(sealRef)),
+    ) as { result: string; tree_hash: string; command_id: string };
+    expect(firstSeal).toMatchObject({
+      result: "fail",
+      command_id: input.gateCommandId,
+      tree_hash: gateSealed[0]!.tree_hash,
+    });
+    expect(new TextDecoder().decode(artifacts.get(logRef))).toBe("broken\n");
+
+    const finalSealPath = path.join(runDirPath, "gate", "gate.seal.json");
+    const finalLogPath = path.join(runDirPath, "gate", "gate.log");
+    const secondSealRef = artifactRefForFile(finalSealPath);
+    const secondLogRef = artifactRefForFile(finalLogPath);
+    expect(secondSealRef).not.toBe(sealRef);
+    expect(secondLogRef).not.toBe(logRef);
+    expect(artifacts.has(secondSealRef)).toBe(true);
+    expect(artifacts.has(secondLogRef)).toBe(true);
+    expect(artifacts.stat(secondSealRef)).toMatchObject({
+      kind: "report",
+      media_type: "application/json",
+      producer: "gate",
+      run_id: input.runId,
+      task_id: "T-1",
+    });
+    expect(artifacts.stat(secondLogRef)).toMatchObject({
+      kind: "log",
+      media_type: "text/plain",
+      producer: "gate",
+      run_id: input.runId,
+      task_id: "T-1",
+    });
+    const secondSeal = JSON.parse(
+      new TextDecoder().decode(artifacts.get(secondSealRef)),
+    ) as { result: string; tree_hash: string; command_id: string };
+    expect(secondSeal.result).toBe("pass");
+    expect(secondSeal.tree_hash).toBe(gateSealed[1]!.tree_hash);
+    expect(secondSeal.tree_hash).toBe(gateTree);
+    expect(new TextDecoder().decode(artifacts.get(secondLogRef))).toBe("fixed\n");
+
+    expect(roleCalls).toHaveLength(2);
+    expect(roleCalls[0]).toMatchObject({
+      role: "builder",
+      worktree: expectedWorktree,
+      tempDir: path.join(taskDir, "tmp"),
+      briefPath: path.join(taskDir, "tmp", "brief.json"),
+      handoffPath: path.join(taskDir, "tmp", "handoff.json"),
+      model: input.model,
+    });
+    expect(roleCalls[1]).toMatchObject({
+      role: "builder",
+      worktree: expectedWorktree,
+      tempDir: repairDir,
+      briefPath: repairBriefPath,
+      handoffPath: path.join(repairDir, "handoff.json"),
+      model: input.model,
+    });
+    expect(roleCalls[1]?.message).toContain(repairBriefPath);
+    const repairHandoff = readJson(path.join(repairDir, "handoff.json"));
+    expect(() => validateHandoff(repairHandoff)).not.toThrow();
+    expect(repairHandoff["attempt"]).toBe(2);
+
+    const dispatched = eventsOfType(events, "task_dispatched");
+    expect(
+      dispatched.map((event) => ({
+        task_id: event.task_id,
+        role: event.role,
+        attempt: event.attempt,
+      })),
+    ).toEqual([
+      { task_id: "T-1", role: "builder", attempt: 1 },
+      { task_id: "T-1", role: "builder", attempt: 2 },
+    ]);
+
+    expect(git(repo, "rev-parse", "refs/heads/harness/integration")).toBe(landedCommit);
+    expect(git(repo, "rev-parse", "refs/heads/harness/integration^{tree}")).toBe(gateTree);
+    const integration = path.join(input.worktreeRoot, projectId(repo), "integration");
+    expect(readFileSync(path.join(integration, "built.txt"), "utf8")).toBe("fixed\n");
+    expect(mainState(repo)).toEqual(before);
+  });
+
+  test("A2/A3: invalid repair decisions throw DriverError before any repair build or landing", async () => {
+    const cases = [
+      {
+        name: "wrong-task-id",
+        expected: /task_id/,
+        repairDecision: (event: Record<string, unknown>) => ({
+          task_id: "T-wrong",
+          prior_findings: event["prior_findings"],
+          strategy: "targeted repair",
+          attempt: event["attempt"],
+        }),
+      },
+      {
+        name: "empty-strategy",
+        expected: /strategy/,
+        repairDecision: (event: Record<string, unknown>) => ({
+          task_id: event["task_id"],
+          prior_findings: event["prior_findings"],
+          strategy: "",
+          attempt: event["attempt"],
+        }),
+      },
+    ];
+
+    for (const entry of cases) {
+      const root = tempRoot();
+      const { repo } = initRepo(root);
+      const decideFake = fakeDecide([PLAN_TASK], {
+        repairDecision: entry.repairDecision,
+      });
+      const roleCalls: RoleRunRequest[] = [];
+      const runRole: RunRoleFn = async (request) => {
+        roleCalls.push(request);
+        writeFileSync(path.join(request.worktree, "built.txt"), "broken\n");
+        const handoff = builderHandoff(request);
+        writeFileSync(request.handoffPath, JSON.stringify(handoff, null, 2));
+        return { handoff };
+      };
+      const input = directInput(root, repo, decideFake.decide, runRole, {
+        runId: `run-direct-invalid-repair-${entry.name}`,
+        gateCommand: ["sh", "-c", "exit 1"],
+      });
+      const before = mainState(repo);
+
+      let thrown: unknown;
+      try {
+        await runDirect(input);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(DriverError);
+      expect((thrown as Error).message).toMatch(/repair/);
+      expect((thrown as Error).message).toMatch(entry.expected);
+
+      expect(roleCalls).toHaveLength(1);
+      expect(decideFake.calls.filter((call) => call.kind === "repair")).toHaveLength(1);
+
+      const runDirPath = path.join(storeRoot(repo), "runs", input.runId);
+      const events = readEvents(path.join(runDirPath, "events.jsonl"));
+      const state = replay(input.runId, events);
+      expect(state.state).toBe("GATE");
+      expect(state.outcome).toBeNull();
+      expect(events.some((event) => event.type === "run_finished")).toBe(false);
+      expect(eventsOfType(events, "task_dispatched")).toHaveLength(1);
+      expect(eventsOfType(events, "gate_sealed")).toHaveLength(1);
+      expect(stateEnteredEvents(events).some((event) => event.state === "REPAIR")).toBe(
+        false,
+      );
+      expect(
+        eventsOfType(events, "decision").filter((event) => event.kind === "repair"),
+      ).toHaveLength(1);
+      expect(
+        gitStatus(repo, "rev-parse", "--verify", "--quiet", "refs/heads/harness/integration"),
+      ).not.toBe(0);
+      expect(
+        existsSync(path.join(input.worktreeRoot, projectId(repo), "integration")),
+      ).toBe(false);
+      expect(mainState(repo)).toEqual(before);
+    }
   });
 
   test("rejects a plan whose first task is not a dependency-free builder with DriverError", async () => {

@@ -67,6 +67,19 @@ external driver, FSM, replay, or transition table.
   refs are `refs/alh/landing/<task>`; worktrees use `ALH_WORKTREE_ROOT` or
   `$XDG_STATE_HOME/alh/worktrees` (default `~/.local/state/alh/worktrees`).
 
+## Config CLI (shipped subset)
+
+`alh config` now includes the first external-configuration slice (dev-0047):
+`roles|models|providers` read-only JSON, `validate`, and limited mutations
+`set-role`, `set-model`, `set-provider-enabled` for
+`core/{roles,models,providers}.yaml` (surgical YAML edits preserving untouched
+bytes/comments, candidate validation, unified diff, sha256 hashes, default
+timestamped backup, `--dry-run`, `--no-backup`, atomic write preserving mode).
+Covered by `tests/config-cli.test.ts`; doctor, `models.lock`/override
+provenance, catalog refresh, multi-file apply, and the TUI remain pending per
+`docs/tui-spec.md`. Config commands never execute sessions or touch run state;
+editing `roles.yaml` does not change installed native `alh-*` agent models.
+
 ## Roles
 
 - **Orchestrator** (`alh-orchestrator`): clarifies genuine user decisions

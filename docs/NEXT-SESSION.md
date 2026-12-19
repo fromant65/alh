@@ -25,9 +25,17 @@ Dos ramas separadas y el benchmark aparte:
    UI de ejecución.
 2. **Configuración/management (`alh config ...` / futuro TUI)** — instalador
    de agentes en OpenCode (`src/config/opencode-install.ts`, comando
-   `alh config install-open-code`) y, según `docs/tui-spec.md` (draft, con su
-   registro de TODO intacto), futuros providers/models/roles/compaction/
-   doctor/diff/apply/TUI. Nunca ejecuta sesiones ni toca run state.
+   `alh config install-open-code`) más el primer slice de CLI de configuración
+   externa (dev-0047, `b40f4b3`): lectura/validación/edición limitada de
+   `core/{roles,models,providers}.yaml` (`config roles|models|providers`,
+   `validate`, `set-role`, `set-model`, `set-provider-enabled`). Según
+   `docs/tui-spec.md` (draft, con su registro de TODO intacto) quedan
+   pendientes `models.lock`, doctor/health, override provenance, refresh de
+   catálogo, diff/apply multi-archivo, credenciales, edición de
+   compaction/perfiles y la TUI. Nunca ejecuta sesiones ni toca run state;
+   editar `core/roles.yaml` no cambia el modelo de los agentes nativos
+   instalados `alh-*` (omiten `model`/`steps`/`variant` y heredan el modelo de
+   la sesión).
 3. **Benchmark/evaluador** — separado de ambas ramas:
    `benchmark/evaluator/` (Evaluator A draft; todavía sin build/run real con
    Docker; T08/T09/T10/T11/T30 siguen draft), `docs/benchmark-protocol.md`,
@@ -69,6 +77,54 @@ adapter, brief/handoff JSON externos.
   existentes, elimina las entradas legacy gestionadas `harness-*` si están,
   nunca cambia `default_agent`, hace backup de los bytes originales a
   `opencode.json.bak-pre-alh-<timestamp>` por default y escribe atómicamente.
+- Primer slice de CLI de configuración (`src/config/{management,validation,diff,args}.ts`,
+  `src/cli/config.ts`; todos aceptan `--core <dir>`/`--core=<dir>`, default
+  `core`, con expansión de `~` inicial):
+  - Lectura read-only: `alh config roles|models|providers [--core <dir>]` →
+    JSON `{coreDir, path, document}` con el YAML parseado tal cual (sin
+    normalización).
+  - Validación: `alh config validate [--core <dir>]` → JSON
+    `{ok, coreDir, files:{roles,models,providers}, findings}`; findings
+    `{severity:"error"|"warning", code, file, message, path?}`; exit 0 cuando
+    la validación completa aunque `ok:false`. Chequea legibilidad/YAML
+    parseado/root mapping/`version:1`; shape de roles, id único, tier
+    `lead|review|exec`, `active` booleano, `model_ref` no vacío existente en
+    models, y conteo de activos dentro de `active_min..active_max` cuando son
+    numéricos; shape de models, id único, provider existente, `fallbacks`
+    como array de ids existentes únicos y no-self, `compaction` string no
+    vacío; providers como map/objetos y `enabled` booleano. No exige
+    facts/limits/capabilities/cost/override provenance, no chequea
+    charters/schemas/policies/permissions, no hace probes de red ni toca
+    `models.lock`.
+  - Edición limitada: `alh config set-role <role-id> [--model <model_ref>]
+    [--tier lead|review|exec] [--active true|false] [--dry-run] [--no-backup]`
+    actualiza solo `model_ref`, `tier` y/o `active` declarados, conserva
+    `model_ref_source` y el resto de campos/comentarios, exige al menos una
+    mutación y valida que el modelo candidato exista; `alh config set-model
+    <model-id> [--compaction <value>] [--fallbacks <id,id,...>] [--dry-run]
+    [--no-backup]` actualiza `compaction` no vacío y/o reemplaza `fallbacks`
+    ordenados (ids existentes, sin self ni duplicados) sin tocar
+    facts/limits/cost/override provenance (TODO-15/16 abiertos);
+    `alh config set-provider-enabled <provider-id> --enabled true|false
+    [--dry-run] [--no-backup]` actualiza solo `enabled`; habilitar un provider
+    cloud devuelve warning no bloqueante `provider.cloud_egress` (egress
+    cloud/fuera del host, policy `allowed_with_warning`, sin redacción
+    automática) y nunca guarda/imprime credenciales.
+  - Mecánica de mutaciones: dry-run y aplicado devuelven JSON
+    `{changed, file, dryRun, diff, beforeSha256, afterSha256, backupPath?,
+    warnings?}` (campos opcionales ausentes si no aplican); diff unificado con
+    LCS determinista (`--- a/<basename>` / `+++ b/<basename>`, 3 líneas de
+    contexto); edición quirúrgica por rangos de nodo sobre el texto original
+    preserva bytes/espaciado/comentarios/orden no tocados; candidato
+    re-parseado y cross-validado antes de escribir; candidato inválido →
+    error a stderr exit 1 sin write/backup; escritura atómica temp+rename
+    preservando modo original y verificada por sha256; backup por default a
+    `<file>.bak-pre-alh-<timestamp UTC compacto>` (p. ej.
+    `20261219T175401Z`), `--no-backup` lo omite; nunca escribe fuera de
+    `--core`; valores pedidos iguales a los actuales → `changed:false`,
+    `diff:""`, hashes idénticos, sin write/backup. Los comandos config no
+    ejecutan sesiones ni tocan ledger/gate/artifacts/landing; editar
+    `core/roles.yaml` no cambia el modelo de los agentes nativos `alh-*`.
 
 ### 2.2 CLI de ejecución y ledger v2
 
@@ -80,9 +136,13 @@ adapter, brief/handoff JSON externos.
   - `land`, `publish --to <branch> --commit <landedCommit>`
   - `runs`, `log`, `status`
   - `config install-open-code`
+  - `config roles|models|providers`, `config validate`, `config set-role`,
+    `config set-model`, `config set-provider-enabled`
 - Los comandos nativos imprimen JSON en stdout y salen 0 cuando el comando se
   completa (el resultado de dominio va dentro del JSON); errores de uso o de
-  runtime van a stderr con exit 1; comando desconocido exit 2.
+  runtime van a stderr con exit 1; comando desconocido exit 2. En
+  `config validate`, exit 0 si la validación termina aunque `ok:false`; las
+  mutaciones inválidas fallan por stderr/exit 1 antes de escribir o backupear.
 - `gate run`, `land` y `publish` requieren run activo (`run_started` primero,
   sin `run_finished`).
 - `gate run` sella, guarda el log (artifact kind `log`) y el seal (kind
@@ -129,15 +189,14 @@ adapter, brief/handoff JSON externos.
 
 ---
 
-## 4. Estado completado (hasta dev-0045)
+## 4. Estado completado (hasta dev-0047)
 
-- Slice actual completado: migración nativa D-30/D-31 en tres commits:
+- Migración nativa D-30/D-31 completada en tres commits:
   - `843d707` `refactor: retire legacy driver and adopt native ledger v2` (dev-0043)
   - `9fe42c8` `refactor(alh): rename to alh and move OpenCode installer into config CLI` (dev-0044)
   - `30c4f4c` `feat(cli): add native execution tools for gate, ledger, artifacts, and landing` (dev-0045)
-- Gate del último slice: **145 tests pasan** (`bun test`), typecheck limpio,
-  `python3 core/schemas/validate.py` pasa (fallback builtin-subset porque el
-  módulo Python `jsonschema` no está instalado).
+- Último slice completado: **dev-0047 (`b40f4b3`)** `feat(config): add roles, models, and providers management CLI` — primer slice de CLI de configuración externa (`src/config/{management,validation,diff,args}.ts`, `src/cli/config.ts`, `tests/config-cli.test.ts`). Gate verificado con `alh gate run` + `alh gate verify` (`valid: true`), tree `68dfd9eb45ef172b3a2d53fbf11bd425a5b922ca`; ledger `dev-0047` finished `done`.
+- Gate del último slice: **198 tests pasan** (`bun test`, 10 archivos), `bun run typecheck` limpio, `python3 core/schemas/validate.py` pasa (fallback builtin-subset porque el módulo Python `jsonschema` no está instalado). Dry-runs reales sobre `core/*.yaml` (sin writes/backups) muestran solo el hunk pedido; `config validate` sobre el core real da `ok:true`, findings `[]`; `core/*.yaml` sigue intacto.
 - Config global aplicada y verificada (ver §2.3).
 - **Smoke nativo real pasado** (2026-12-19; ver
   `dev/probes/0046-native-alh-smoke.md`): `opencode run --standalone --agent
@@ -179,12 +238,17 @@ adapter, brief/handoff JSON externos.
 ## 6. Pendientes (próxima sesión)
 
 1. **CLI/TUI de configuración/management** según `docs/tui-spec.md`:
-   providers/models/roles/compaction/doctor/diff/apply; registro de TODO
-   abierto (target/ownership, schema de doctor, mecánica diff/apply,
-   coordinación con sesiones activas, proyección de compactación, refresh de
-   catálogo, credenciales, límites de edición). El instalador actual
-   (`alh config install-open-code`) es la primera capacidad de config;
-   refresco de catálogo y doctor siguen sin resolver.
+   primer slice de CLI shipped en dev-0047 (`roles`/`models`/`providers`,
+   `validate`, `set-role`, `set-model`, `set-provider-enabled`); siguen
+   pendientes `models.lock` (`TODO-16`), doctor/health/preflight
+   (`TODO-TUI-02`/`TODO-TUI-07`, PV-1), override provenance, refresh de
+   catálogo, schemas completos (`TODO-15`), diff/apply multi-archivo con
+   transacciones/locks/CAS/crash recovery (`TODO-TUI-04`), coordinación con
+   sesiones activas (`TODO-TUI-05`), credenciales (`TODO-TUI-08`), límites de
+   edición de charters/skills/permissions (`TODO-TUI-09`), edición de
+   políticas de compaction/perfiles, target/ownership (`TODO-TUI-03`) y la
+   TUI en sí. Registro de TODO abierto; no inventar decisiones ni resolverlo
+   en docs.
 2. **Evaluator A real**: build/calibración con Docker real (TODO
    T08/T09/T10/T11/T30 siguen draft).
 3. **Decisiones de producto del pilot de benchmark**: D-09 sigue abierta.
@@ -209,7 +273,11 @@ adapter, brief/handoff JSON externos.
   históricos pre-D-30 con banner de estado.
 - `core/opencode/*.md` — prompts nativos de agentes.
 - `src/config/opencode-install.ts` — instalador V2 idempotente.
-- `src/cli.ts`, `src/cli/*.ts` — CLI de ejecución + comando `config`.
+- `src/config/{management,validation,diff,args}.ts` — CLI de config:
+  lectura/validación de roles/models/providers, edición quirúrgica YAML,
+  diff unificado LCS, backup/escritura atómica.
+- `src/cli.ts`, `src/cli/*.ts` — CLI de ejecución + comando `config`
+  (`src/cli/config.ts`, `src/cli/usage.ts`).
 - `src/ledger/`, `src/gate/`, `src/artifacts/`, `src/landing/`, `src/store/` —
   ledger v2, gate/sellado, artifacts, landing/publish, store.
 - `core/schemas/*`, `core/charters/*` (referencia legacy), `core/*.yaml`,
@@ -218,7 +286,7 @@ adapter, brief/handoff JSON externos.
   `docs/benchmark-protocol.md`.
 - `dev/README.md` — flujo de dogfooding nativo; `dev/tasks/`;
   `dev/probes/0046-native-alh-smoke.md`.
-- `tests/` — 145 tests.
+- `tests/` — 198 tests (incluye `tests/config-cli.test.ts`).
 
 ---
 
@@ -234,4 +302,7 @@ adapter, brief/handoff JSON externos.
   independiente; oráculo de clarify; evaluador Docker aún sin ejercitar.
 - Auto-compact: cache hit nativo 2.8%; D-10 y milestone 1.5 abiertos.
 - La rama de configuración/TUI tiene TODO abiertos; no inventar decisiones
-  ni resolverlos en docs.
+  ni resolverlos en docs. La CLI de config shipped es solo el primer slice:
+  no valida charters/schemas/policies/permissions, no toca `models.lock`,
+  override provenance ni health, y editar `roles.yaml` no cambia el modelo de
+  los agentes nativos `alh-*`.

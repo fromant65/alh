@@ -22,11 +22,32 @@ Two separate branches plus the benchmark:
     integration branch `alh/integration`, landing refs
     `refs/alh/landing/<task>`, worktree root `ALH_WORKTREE_ROOT` override or
     `$XDG_STATE_HOME/alh/worktrees` (default `~/.local/state/alh/worktrees`).
-- **Configuration/management branch (`alh config ...`):** starts with the
-  shared installer (`alh config install-open-code`); future
-  providers/models/roles/compaction/doctor/diff/apply/TUI work is specified
-  in `docs/tui-spec.md` with its TODO registry intact. It never executes
-  sessions or mutates run state.
+- **Configuration/management branch (`alh config ...`):** ships the shared
+  installer (`alh config install-open-code`) plus the first external-config
+  CLI slice for `core/{roles,models,providers}.yaml`:
+  - read-only JSON: `alh config roles|models|providers [--core <dir>]`;
+  - validate: `alh config validate [--core <dir>]` returns
+    `{ok, coreDir, files, findings}`, exit 0 when validation completes even if
+    `ok:false` (covers YAML/shape/ids/references and active-role bounds; not
+    charters/schemas/policies/permissions, health probes, or `models.lock`);
+  - limited edits: `set-role` (`model_ref`, `tier`, `active`), `set-model`
+    (`compaction`, ordered `fallbacks`), `set-provider-enabled` (`enabled`;
+    enabling a cloud provider returns a non-blocking `provider.cloud_egress`
+    warning);
+  - mutations edit only declared fields through surgical YAML edits that
+    preserve untouched bytes/comments/ordering, re-validate the candidate
+    before writing, print a unified line diff with sha256 before/after hashes,
+    support `--dry-run` (no write/backup), back up original bytes to
+    `<file>.bak-pre-alh-<timestamp>` by default (`--no-backup` skips), and
+    write atomically preserving file mode. Unchanged values are a no-op.
+    Config commands never execute sessions or touch run state; editing
+    `roles.yaml` does not change installed native `alh-*` agents' model
+    (they omit `model`/`steps`/`variant` and inherit the session model).
+  - still pending (open `TODO`/`ASSUMPTION` in `docs/tui-spec.md`): full
+    config schemas/validator, `models.lock`/override provenance, doctor and
+    provider health/preflight, catalog refresh, multi-file diff/apply with
+    transactions/locks, credentials UX, compaction/profile policy editing,
+    and the TUI itself.
 - **Benchmark/evaluator (separate):** `benchmark/evaluator/README.md`
   (Evaluator A draft; no real Docker build/run yet) and
   `docs/benchmark-protocol.md`.
@@ -44,7 +65,18 @@ bun run typecheck
 python3 core/schemas/validate.py
 bun src/cli.ts --help
 bun src/cli.ts config install-open-code --dry-run
+bun src/cli.ts config validate
+bun src/cli.ts config roles
+bun src/cli.ts config set-provider-enabled <provider-id> --enabled true --dry-run
 ```
+
+Config CLI commands accept `--core <dir>`/`--core=<dir>` (default repo `core`,
+leading `~` expanded). Read-only commands print the parsed YAML document or
+validation result without normalization. Mutations return JSON
+`{changed, file, dryRun, diff, beforeSha256, afterSha256, backupPath?, warnings?}`
+with a unified diff; usage/runtime errors go to stderr with exit 1 and do not
+write or back up. The suite has 198 tests across 10 files, including
+`tests/config-cli.test.ts`.
 
 `python3 core/schemas/validate.py` passes with its builtin-subset fallback
 when the Python `jsonschema` module is not installed.

@@ -23,8 +23,23 @@ Two separate branches plus the benchmark:
     `refs/alh/landing/<task>`, worktree root `ALH_WORKTREE_ROOT` override or
     `$XDG_STATE_HOME/alh/worktrees` (default `~/.local/state/alh/worktrees`).
 - **Configuration/management branch (`alh config ...`):** ships the shared
-  installer (`alh config install-open-code`) plus the first external-config
-  CLI slice for `core/{roles,models,providers}.yaml`:
+  installer (`alh config install-open-code`), the external-config CLI, and
+  the interactive config TUI for `core/{roles,models,providers}.yaml`. The TUI
+  and CLI coexist: `alh config tui` is interactive, while the CLI commands
+  remain for scripts and agents.
+  - interactive TUI: `alh config tui [--core <dir>]` requires a TTY. It uses
+    raw mode + alternate screen with a pure ANSI renderer (no new deps, no
+    network/local models); keys ↑/↓ or `j`/`k` move, Enter selects, Esc goes
+    back, `y`/`n` confirm/cancel Preview, and `q`/Ctrl-C quits (`q` is text
+    inside inline editors). Screens: Home (core dir, validation summary, menu
+    Roles/Models/Providers/Validate), Roles list + edit (model picker, tier
+    cycle `lead`/`review`/`exec`, active toggle), Models list + edit
+    (`compaction`/`fallbacks` inline editors), Providers list + edit
+    (`enabled` toggle, cloud egress warning), shared Preview (unified diff,
+    scrolling, warnings), Validate (findings). Edits are staged; nothing is
+    written until Preview + explicit `y` confirmation, then it reloads and
+    shows status with the backup path. Terminal state/cursor/raw mode is
+    restored on all paths; non-TTY errors with exit 1 and no escape output;
   - read-only JSON: `alh config roles|models|providers [--core <dir>]`;
   - validate: `alh config validate [--core <dir>]` returns
     `{ok, coreDir, files, findings}`, exit 0 when validation completes even if
@@ -33,7 +48,8 @@ Two separate branches plus the benchmark:
   - limited edits: `set-role` (`model_ref`, `tier`, `active`), `set-model`
     (`compaction`, ordered `fallbacks`), `set-provider-enabled` (`enabled`;
     enabling a cloud provider returns a non-blocking `provider.cloud_egress`
-    warning);
+    warning). The TUI uses the same management/validation/diff layer for the
+    same declared fields;
   - mutations edit only declared fields through surgical YAML edits that
     preserve untouched bytes/comments/ordering, re-validate the candidate
     before writing, print a unified line diff with sha256 before/after hashes,
@@ -43,11 +59,19 @@ Two separate branches plus the benchmark:
     Config commands never execute sessions or touch run state; editing
     `roles.yaml` does not change installed native `alh-*` agents' model
     (they omit `model`/`steps`/`variant` and inherit the session model).
+  - model registry includes `llama/muse-glimmer-1.5` (provider `llama`):
+    local GPU-only `exec` model configured from observed `/v1/models` facts
+    (tools/vision true, context 262144 configured, local zero cost);
+    unknown `limits.output`/`json`/`reasoning` remain absent per D-07, and
+    provider health/preflight is open `PV-3`. It is selectable via the CLI or
+    the TUI model picker; no role default was changed and no local model was
+    loaded during configuration.
   - still pending (open `TODO`/`ASSUMPTION` in `docs/tui-spec.md`): full
     config schemas/validator, `models.lock`/override provenance, doctor and
     provider health/preflight, catalog refresh, multi-file diff/apply with
-    transactions/locks, credentials UX, compaction/profile policy editing,
-    and the TUI itself.
+    transactions/locks/CAS, active-session coordination, credentials UX,
+    compaction/profile policy editing, charter/skill/permission edit
+    boundaries, and a separate `alh-tui` app.
 - **Benchmark/evaluator (separate):** `benchmark/evaluator/README.md`
   (Evaluator A draft; no real Docker build/run yet) and
   `docs/benchmark-protocol.md`.
@@ -67,6 +91,7 @@ bun src/cli.ts --help
 bun src/cli.ts config install-open-code --dry-run
 bun src/cli.ts config validate
 bun src/cli.ts config roles
+bun src/cli.ts config tui   # requires an interactive terminal (TTY)
 bun src/cli.ts config set-provider-enabled <provider-id> --enabled true --dry-run
 ```
 
@@ -75,8 +100,8 @@ leading `~` expanded). Read-only commands print the parsed YAML document or
 validation result without normalization. Mutations return JSON
 `{changed, file, dryRun, diff, beforeSha256, afterSha256, backupPath?, warnings?}`
 with a unified diff; usage/runtime errors go to stderr with exit 1 and do not
-write or back up. The suite has 198 tests across 10 files, including
-`tests/config-cli.test.ts`.
+write or back up. The suite has 222 tests across 11 files, including
+`tests/config-cli.test.ts` and `tests/config-tui.test.ts`.
 
 `python3 core/schemas/validate.py` passes with its builtin-subset fallback
 when the Python `jsonschema` module is not installed.
@@ -108,8 +133,8 @@ artifacts. There is no FSM, replay, driver, or counters.
 ## Docs
 
 - `docs/NEXT-SESSION.md` — current handoff.
-- `docs/OPEN-DECISIONS.md` — decision log (D-30/D-31 current architecture).
-- `docs/tui-spec.md` — management/configuration TUI spec (draft).
+- `docs/OPEN-DECISIONS.md` — decision log (D-30/D-31/D-32 current architecture).
+- `docs/tui-spec.md` — management/configuration TUI spec (draft; config TUI MVP shipped).
 - `benchmark/evaluator/README.md` — Evaluator A draft.
 - `dev/README.md` — dogfooding workflow.
 - `dev/probes/0046-native-alh-smoke.md` — native smoke evidence.

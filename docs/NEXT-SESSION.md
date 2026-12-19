@@ -3,8 +3,8 @@
 Fecha: 2026-12-19
 
 Leer primero este documento. Después: `docs/OPEN-DECISIONS.md` (en especial
-D-30/D-31), `README.md`, `core/README.md` y `dev/README.md`. Para la rama de
-configuración/management: `docs/tui-spec.md`. `docs/driver-design.md`,
+D-30/D-31/D-32), `README.md`, `core/README.md` y `dev/README.md`. Para la rama
+de configuración/management: `docs/tui-spec.md`. `docs/driver-design.md`,
 `docs/fsm-spec.md` y `docs/runtime-spec.md` son referencias históricas
 pre-D-30 (el driver/FSM/Go/adapter/brief están retirados) y no describen el
 camino actual. Evidencia del smoke nativo:
@@ -23,19 +23,21 @@ Dos ramas separadas y el benchmark aparte:
    (`ledger`, `gate`, `artifact`, `land`, `publish`, `runs`, `log`,
    `status`) que produce y verifica evidencia. OpenCode aporta la sesión y la
    UI de ejecución.
-2. **Configuración/management (`alh config ...` / futuro TUI)** — instalador
+2. **Configuración/management (`alh config ...` / TUI)** — instalador
    de agentes en OpenCode (`src/config/opencode-install.ts`, comando
-   `alh config install-open-code`) más el primer slice de CLI de configuración
-   externa (dev-0047, `b40f4b3`): lectura/validación/edición limitada de
-   `core/{roles,models,providers}.yaml` (`config roles|models|providers`,
-   `validate`, `set-role`, `set-model`, `set-provider-enabled`). Según
-   `docs/tui-spec.md` (draft, con su registro de TODO intacto) quedan
-   pendientes `models.lock`, doctor/health, override provenance, refresh de
-   catálogo, diff/apply multi-archivo, credenciales, edición de
-   compaction/perfiles y la TUI. Nunca ejecuta sesiones ni toca run state;
-   editar `core/roles.yaml` no cambia el modelo de los agentes nativos
-   instalados `alh-*` (omiten `model`/`steps`/`variant` y heredan el modelo de
-   la sesión).
+   `alh config install-open-code`) más la CLI de configuración externa
+   (dev-0047, `b40f4b3`: `config roles|models|providers`, `validate`,
+   `set-role`, `set-model`, `set-provider-enabled`) y la TUI interactiva
+   `alh config tui [--core <dir>]` (dev-0049, `dd22b93`), que convive con la
+   CLI. El registro actual incluye provider `llama` + modelo
+   `llama/muse-glimmer-1.5` (dev-0050, `60b58c8`). Según `docs/tui-spec.md`
+   (draft, con su registro de TODO intacto) quedan pendientes doctor/health,
+   `models.lock`, override provenance, refresh de catálogo, apply
+   multi-archivo/locks/CAS, credenciales, edición de compaction/perfiles,
+   límites de charters/skills/permissions y una app separada `alh-tui`. Nunca
+   ejecuta sesiones ni toca run state; editar `core/roles.yaml` no cambia el
+   modelo de los agentes nativos instalados `alh-*` (omiten
+   `model`/`steps`/`variant` y heredan el modelo de la sesión).
 3. **Benchmark/evaluador** — separado de ambas ramas:
    `benchmark/evaluator/` (Evaluator A draft; todavía sin build/run real con
    Docker; T08/T09/T10/T11/T30 siguen draft), `docs/benchmark-protocol.md`,
@@ -125,6 +127,35 @@ adapter, brief/handoff JSON externos.
     `diff:""`, hashes idénticos, sin write/backup. Los comandos config no
     ejecutan sesiones ni tocan ledger/gate/artifacts/landing; editar
     `core/roles.yaml` no cambia el modelo de los agentes nativos `alh-*`.
+  - TUI de configuración (dev-0049, `dd22b93`): `alh config tui [--core <dir>]`
+    convive con la CLI (no la reemplaza; los comandos CLI siguen para
+    scripts/agentes). Requiere TTY (`stdin.isTTY && stdout.isTTY`); sin TTY
+    falla con `config tui requires an interactive terminal (TTY)` exit 1 sin
+    salida de escape. UI full-screen en terminal con raw mode + alternate
+    screen y renderer ANSI puro, sin dependencias nuevas ni modelos
+    locales/red. Pantallas: Home (core dir, resumen de validación, menú
+    Roles/Models/Providers/Validate), Roles list + Role edit (picker de
+    modelos existentes, ciclo de tier `lead`/`review`/`exec`, toggle active),
+    Models list + Model edit (editores inline de compaction y fallbacks),
+    Providers list + Provider edit (toggle `enabled`; warning de egress cloud
+    al habilitar un provider cloud), Preview compartido (diff unificado,
+    scroll, warnings) y Validate (findings). Ediciones staged: solo se
+    escriben tras Preview + confirmación explícita `y`; `n`/Esc cancela; tras
+    aplicar recarga + estado con backup path; `q`/Ctrl-C sale (`q` en un
+    editor de texto es carácter); Esc vuelve; resize re-render; estado de
+    terminal/cursor/raw mode restaurado en `finally` en todos los caminos
+    (incluidos errores/Ctrl-C). Reutiliza `src/config/{management,validation,
+    diff}.ts` (misma validación de candidato, edición quirúrgica YAML con
+    preservación de bytes/comentarios/orden, diff, backup
+    `.bak-pre-alh-<ts>`, escritura atómica preservando modo); código en
+    `src/config/tui/{input,renderer,app,runner,index}.ts`, dispatch + check
+    no-TTY en `src/cli/config.ts`, línea de ayuda en `src/cli/usage.ts`; 24
+    tests en `tests/config-tui.test.ts` (parser, flujos de app, candidato
+    inválido, cleanup de runner fake-TTY, CLI no-TTY, help). Smoke PTY manual
+    pasado: alternate screen enter/leave, exit 0, Home `Roles (10)`,
+    `Models (6)`, `Providers (4)`, `Validation: ok (0 findings)`, navegación
+    Home → Roles list → builder → Edit builder y el picker incluye
+    `llama/muse-glimmer-1.5`.
 
 ### 2.2 CLI de ejecución y ledger v2
 
@@ -138,6 +169,7 @@ adapter, brief/handoff JSON externos.
   - `config install-open-code`
   - `config roles|models|providers`, `config validate`, `config set-role`,
     `config set-model`, `config set-provider-enabled`
+  - `config tui [--core <dir>]` (interactiva; requiere TTY)
 - Los comandos nativos imprimen JSON en stdout y salen 0 cuando el comando se
   completa (el resultado de dominio va dentro del JSON); errores de uso o de
   runtime van a stderr con exit 1; comando desconocido exit 2. En
@@ -172,12 +204,48 @@ adapter, brief/handoff JSON externos.
   `gentle-orchestrator`, `gentle-ai-worker`) presentes.
 - Dry-run idempotente posterior: `changed: false`.
 
+### 2.4 Providers y models configurados (2026-12-19)
+
+- Registro actual: `alh config providers` lista 4 providers (orden
+  `opencode-go`, `strata`, `deepseek`, `llama`) y `alh config models` lista 6
+  models; `alh config validate` sobre el core real devuelve `ok:true`,
+  findings `[]`.
+- **Provider `llama` (dev-0050, `60b58c8`):** `type: openai_compatible`,
+  enabled, optional false, local/internal; `base_url:
+  http://127.0.0.1:9930/v1`; auth `mode: none` con placeholder local y sin
+  credenciales almacenadas por `alh`; discovery HTTP en origin
+  `http://127.0.0.1:9930`, `models_path: /v1/models`, expone `model_id`,
+  `status.value`, `meta.n_ctx` y `architecture.input_modalities`. Router
+  llama.cpp con autoload: `muse-glimmer-1.5` está sleeping hasta que se pide;
+  GPU-only (`--n-gpu-layers 999`, `--parallel 1`), no cargarlo junto con
+  Strata Qwen4 si la RAM está justa. `PV-3` (health/preflight del provider
+  `llama`) sigue TODO: `/props` devolvió `n_ctx: 0` mientras sleeping; los
+  hechos por modelo salen de `/v1/models`.
+- **Modelo `llama/muse-glimmer-1.5`:** provider `llama`,
+  `provider_model_id: muse-glimmer-1.5`, `display_name: Muse Glimmer 1.5`,
+  `tier_hint: exec`, local/internal; capabilities `{tools: true, vision:
+  true, source: override}`, limits `{context: 262144, source: override}`
+  (configurado), cost local USD 0 input/output source `local`, compaction
+  `unprofiled`, fallbacks `[]`, status `available`. Hechos observados en
+  `GET http://127.0.0.1:9930/v1/models` (sleeping): `owned_by llamacpp`,
+  source `preset`, input modalities `text/image/video`, output `text`,
+  `context_length 1048576` (train), `meta.n_ctx 262144` (configurado),
+  `n_ctx_train 1048576`, `n_params 27854794240`, ftype `Q4_K - Small`,
+  mmproj presente; tool use observado en probe 0046; `MD-5` RESUELTO.
+  `limits.output`, `json` y `reasoning` quedan unknown/ausentes per D-07 (no
+  inventados); `MD-1..MD-4` sin cambios.
+- `set-role builder --model llama/muse-glimmer-1.5 --dry-run` produce un diff
+  limpio de una línea; no se cambió el default de roles. El modelo es
+  seleccionable por CLI y por el model picker de la TUI. Ningún modelo local
+  fue cargado/llamado durante la configuración; qwen4 quedó intacto.
+
 ---
 
 ## 3. Decisiones
 
 - **Vigentes:** D-30 y D-31 (agentes nativos `alh-*` y split ejecución /
-  configuración); D-01 (CLI foreground, sin daemon); D-02/D-04/D-05/D-16/D-17
+  configuración); D-32 (TUI de configuración + CLI conviven y registro de
+  Muse Glimmer); D-01 (CLI foreground, sin daemon); D-02/D-04/D-05/D-16/D-17
   adaptados al camino nativo (store, gate/sellado, landing, artifacts,
   ledger v2); D-07 (catálogo de modelos y fail closed en `unknown`); D-08
   (perfiles/memoria); D-11 (TUI solo configuration/management); D-15
@@ -189,14 +257,17 @@ adapter, brief/handoff JSON externos.
 
 ---
 
-## 4. Estado completado (hasta dev-0047)
+## 4. Estado completado (hasta dev-0050)
 
 - Migración nativa D-30/D-31 completada en tres commits:
   - `843d707` `refactor: retire legacy driver and adopt native ledger v2` (dev-0043)
   - `9fe42c8` `refactor(alh): rename to alh and move OpenCode installer into config CLI` (dev-0044)
   - `30c4f4c` `feat(cli): add native execution tools for gate, ledger, artifacts, and landing` (dev-0045)
-- Último slice completado: **dev-0047 (`b40f4b3`)** `feat(config): add roles, models, and providers management CLI` — primer slice de CLI de configuración externa (`src/config/{management,validation,diff,args}.ts`, `src/cli/config.ts`, `tests/config-cli.test.ts`). Gate verificado con `alh gate run` + `alh gate verify` (`valid: true`), tree `68dfd9eb45ef172b3a2d53fbf11bd425a5b922ca`; ledger `dev-0047` finished `done`.
-- Gate del último slice: **198 tests pasan** (`bun test`, 10 archivos), `bun run typecheck` limpio, `python3 core/schemas/validate.py` pasa (fallback builtin-subset porque el módulo Python `jsonschema` no está instalado). Dry-runs reales sobre `core/*.yaml` (sin writes/backups) muestran solo el hunk pedido; `config validate` sobre el core real da `ok:true`, findings `[]`; `core/*.yaml` sigue intacto.
+- Slices de configuración completados:
+  - **dev-0047 (`b40f4b3`)** `feat(config): add roles, models, and providers management CLI` — primer slice de CLI de configuración externa (`src/config/{management,validation,diff,args}.ts`, `src/cli/config.ts`, `tests/config-cli.test.ts`). Gate verificado con `alh gate run` + `alh gate verify` (`valid: true`), tree `68dfd9eb45ef172b3a2d53fbf11bd425a5b922ca`; ledger `dev-0047` finished `done`.
+  - **dev-0049 (`dd22b93`)** `feat(config): add interactive config TUI` — `alh config tui [--core <dir>]` sobre la misma capa de management/validación/diff; `src/config/tui/{input,renderer,app,runner,index}.ts`, dispatch + check no-TTY en `src/cli/config.ts`, ayuda en `src/cli/usage.ts`, 24 tests en `tests/config-tui.test.ts`. Gate verificado, tree `9b9e2ca54ca63dea3f54db2ff26c6febcfee6339`; ledger `dev-0049` finished `done`.
+  - **dev-0050 (`60b58c8`)** `feat(config): add llama muse-glimmer-1.5 model registry entry` — provider `llama` + modelo `llama/muse-glimmer-1.5` en `core/providers.yaml`/`core/models.yaml` con hechos observados (`MD-5` RESUELTO, `PV-3` health TODO), tests actualizados. Gate verificado con `alh gate run` + `alh gate verify` (`valid: true`), tree `916996faec78a0a0501b93b18e94502b934b1895`; ledger `dev-0050` finished `done`.
+- Gate del último slice: **222 tests pasan** (`bun test`, 11 archivos, 3077 expect calls), `bun run typecheck` limpio, `python3 core/schemas/validate.py` pasa (fallback builtin-subset porque el módulo Python `jsonschema` no está instalado). Dry-runs reales sobre `core/*.yaml` (sin writes/backups) muestran solo el hunk pedido; `config validate` sobre el core real da `ok:true`, findings `[]`; `core/*.yaml` no fue modificado por este slice de docs y conserva solo los cambios de Muse de dev-0050.
 - Config global aplicada y verificada (ver §2.3).
 - **Smoke nativo real pasado** (2026-12-19; ver
   `dev/probes/0046-native-alh-smoke.md`): `opencode run --standalone --agent
@@ -220,7 +291,10 @@ adapter, brief/handoff JSON externos.
 - OpenCode CLI 2.3.0; `@opencode/plugin` 2.0.4; `opencode debug agents
   --standalone` disponible.
 - Modelo usado en los smokes recientes: `llama/muse-glimmer-1.5` (provider
-  `llama`, GPU-only), un worker a la vez.
+  `llama`, GPU-only), un worker a la vez. Ahora está en el registro de
+  `core/models.yaml` con provider `llama` en `core/providers.yaml`; en
+  dev-0050 no se cargó ningún modelo local. La TUI `alh config tui` requiere
+  TTY.
 - Memoria local (cuidado, no cargar de más): Strata local 127.0.0.1:8080
   directo / 8090 proxy autoload; 30.5 GB RAM, la restricción real es RAM
   pinned para KV (int8 streaming): 1M = 10.31 GiB; P4 256k = 4 × 2.58 GiB =
@@ -238,17 +312,18 @@ adapter, brief/handoff JSON externos.
 ## 6. Pendientes (próxima sesión)
 
 1. **CLI/TUI de configuración/management** según `docs/tui-spec.md`:
-   primer slice de CLI shipped en dev-0047 (`roles`/`models`/`providers`,
-   `validate`, `set-role`, `set-model`, `set-provider-enabled`); siguen
-   pendientes `models.lock` (`TODO-16`), doctor/health/preflight
-   (`TODO-TUI-02`/`TODO-TUI-07`, PV-1), override provenance, refresh de
-   catálogo, schemas completos (`TODO-15`), diff/apply multi-archivo con
+   CLI shipped en dev-0047 (`roles`/`models`/`providers`, `validate`,
+   `set-role`, `set-model`, `set-provider-enabled`) y TUI MVP shipped en
+   dev-0049 (`alh config tui`); ambas conviven. Siguen pendientes
+   doctor/health/preflight (`TODO-TUI-02`/`TODO-TUI-07`, PV-1/PV-3),
+   `models.lock` (`TODO-16`), override provenance, refresh de catálogo,
+   schemas completos (`TODO-15`), diff/apply multi-archivo con
    transacciones/locks/CAS/crash recovery (`TODO-TUI-04`), coordinación con
    sesiones activas (`TODO-TUI-05`), credenciales (`TODO-TUI-08`), límites de
    edición de charters/skills/permissions (`TODO-TUI-09`), edición de
-   políticas de compaction/perfiles, target/ownership (`TODO-TUI-03`) y la
-   TUI en sí. Registro de TODO abierto; no inventar decisiones ni resolverlo
-   en docs.
+   políticas de compaction/perfiles, target/ownership (`TODO-TUI-03`), app
+   separada `alh-tui` y TUI polish/dashboards. Registro de TODO abierto; no
+   inventar decisiones ni resolverlo en docs.
 2. **Evaluator A real**: build/calibración con Docker real (TODO
    T08/T09/T10/T11/T30 siguen draft).
 3. **Decisiones de producto del pilot de benchmark**: D-09 sigue abierta.
@@ -265,10 +340,10 @@ adapter, brief/handoff JSON externos.
 ## 7. Archivos
 
 - `README.md` — overview actual, comandos y mapa de ramas.
-- `docs/OPEN-DECISIONS.md` — decisiones (D-30/D-31 actuales; historia previa).
+- `docs/OPEN-DECISIONS.md` — decisiones (D-30/D-31/D-32 actuales; historia previa).
 - `docs/NEXT-SESSION.md` — este handoff.
 - `docs/tui-spec.md` — spec draft de la rama de configuración/management
-  (`alh-tui` / `alh config`, registro TODO/ASSUMPTION intacto).
+  (`alh-tui` / `alh config`, TUI MVP shipped, registro TODO/ASSUMPTION intacto).
 - `docs/driver-design.md`, `docs/fsm-spec.md`, `docs/runtime-spec.md` —
   históricos pre-D-30 con banner de estado.
 - `core/opencode/*.md` — prompts nativos de agentes.
@@ -276,17 +351,24 @@ adapter, brief/handoff JSON externos.
 - `src/config/{management,validation,diff,args}.ts` — CLI de config:
   lectura/validación de roles/models/providers, edición quirúrgica YAML,
   diff unificado LCS, backup/escritura atómica.
+- `src/config/tui/{input,renderer,app,runner,index}.ts` — TUI de config
+  interactiva (`alh config tui`): raw mode/alternate screen, renderer ANSI
+  puro, pantallas y flujo staged preview/confirm.
 - `src/cli.ts`, `src/cli/*.ts` — CLI de ejecución + comando `config`
-  (`src/cli/config.ts`, `src/cli/usage.ts`).
+  (`src/cli/config.ts`, `src/cli/usage.ts`), incluido dispatch/check TTY de
+  `config tui`.
 - `src/ledger/`, `src/gate/`, `src/artifacts/`, `src/landing/`, `src/store/` —
   ledger v2, gate/sellado, artifacts, landing/publish, store.
-- `core/schemas/*`, `core/charters/*` (referencia legacy), `core/*.yaml`,
+- `core/schemas/*`, `core/charters/*` (referencia legacy), `core/*.yaml`
+  (incluye provider `llama` en `core/providers.yaml` y modelo
+  `llama/muse-glimmer-1.5` en `core/models.yaml` con notas `PV-3`/`MD-5`),
   `core/policies/*`, `core/catalog/go.catalog.json`.
 - `benchmark/evaluator/` — Evaluator A draft; `benchmark/metrics-spec.md`;
   `docs/benchmark-protocol.md`.
 - `dev/README.md` — flujo de dogfooding nativo; `dev/tasks/`;
   `dev/probes/0046-native-alh-smoke.md`.
-- `tests/` — 198 tests (incluye `tests/config-cli.test.ts`).
+- `tests/` — 222 tests (incluye `tests/config-cli.test.ts` y
+  `tests/config-tui.test.ts`).
 
 ---
 
@@ -302,7 +384,16 @@ adapter, brief/handoff JSON externos.
   independiente; oráculo de clarify; evaluador Docker aún sin ejercitar.
 - Auto-compact: cache hit nativo 2.8%; D-10 y milestone 1.5 abiertos.
 - La rama de configuración/TUI tiene TODO abiertos; no inventar decisiones
-  ni resolverlos en docs. La CLI de config shipped es solo el primer slice:
-  no valida charters/schemas/policies/permissions, no toca `models.lock`,
-  override provenance ni health, y editar `roles.yaml` no cambia el modelo de
-  los agentes nativos `alh-*`.
+  ni resolverlos en docs. La CLI y la TUI MVP shipped cubren solo el primer
+  slice: no validan charters/schemas/policies/permissions, no tocan
+  `models.lock`, override provenance ni health, y editar `roles.yaml` no
+  cambia el modelo de los agentes nativos `alh-*`.
+- TUI requiere TTY (`stdin.isTTY && stdout.isTTY`); sin TTY falla con exit 1
+  sin salida de escape. El smoke PTY manual cubrió navegación Home → Roles →
+  builder → Edit builder; los flujos interactivos más amplios están cubiertos
+  por tests de app/fake-stream, no por un PTY automatizado exhaustivo.
+- Provider `llama` tiene health/preflight `PV-3` TODO (`/props` devolvió
+  `n_ctx: 0` sleeping; hechos por modelo desde `/v1/models`); en
+  `llama/muse-glimmer-1.5`, `limits.output`, `json` y `reasoning` quedan
+  unknown/ausentes y fallan cerrado donde se requieran (D-07). En dev-0050 no
+  se cargó/llamó ningún modelo local; GPU-only, un worker a la vez.

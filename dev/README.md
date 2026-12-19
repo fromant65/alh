@@ -67,18 +67,24 @@ external driver, FSM, replay, or transition table.
   refs are `refs/alh/landing/<task>`; worktrees use `ALH_WORKTREE_ROOT` or
   `$XDG_STATE_HOME/alh/worktrees` (default `~/.local/state/alh/worktrees`).
 
-## Config CLI (shipped subset)
+## Config CLI and TUI (shipped subset)
 
-`alh config` now includes the first external-configuration slice (dev-0047):
+`alh config` now includes the first external-configuration slice (dev-0047)
+and the interactive config TUI (dev-0049): the CLI keeps
 `roles|models|providers` read-only JSON, `validate`, and limited mutations
 `set-role`, `set-model`, `set-provider-enabled` for
-`core/{roles,models,providers}.yaml` (surgical YAML edits preserving untouched
-bytes/comments, candidate validation, unified diff, sha256 hashes, default
-timestamped backup, `--dry-run`, `--no-backup`, atomic write preserving mode).
-Covered by `tests/config-cli.test.ts`; doctor, `models.lock`/override
-provenance, catalog refresh, multi-file apply, and the TUI remain pending per
-`docs/tui-spec.md`. Config commands never execute sessions or touch run state;
-editing `roles.yaml` does not change installed native `alh-*` agent models.
+`core/{roles,models,providers}.yaml`, while `alh config tui [--core <dir>]`
+(TTY only) provides Home/Roles/Models/Providers/Validate screens over the same
+management/validation/diff layer. Both use surgical YAML edits preserving
+untouched bytes/comments, candidate validation, unified diff preview, explicit
+confirmation before write (TUI staged edits + Preview + `y`), sha256 hashes,
+default timestamped backup, `--dry-run`/`--no-backup` in CLI, and atomic write
+preserving mode; the TUI restores terminal state on all paths. Covered by
+`tests/config-cli.test.ts` and `tests/config-tui.test.ts`; doctor,
+`models.lock`/override provenance, catalog refresh, multi-file apply/locks/CAS,
+and provider health/preflight remain pending per `docs/tui-spec.md`. Config
+commands never execute sessions or touch run state; editing `roles.yaml` does
+not change installed native `alh-*` agent models.
 
 ## Roles
 

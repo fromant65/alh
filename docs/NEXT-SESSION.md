@@ -177,7 +177,8 @@ Tres artefactos separados:
 5m. ✅ **Fixes técnicos del repaso** (`dev-0031`): matching R3 normalizado (NFKC, case, whitespace, puntuación final), replay rechaza re-dispatch con rol distinto, y anotaciones de `core/` sincronizadas con D-07/D-22/D-06; **439 tests**.
 5n. ✅ **D-23 tareas read-only del plan** (`dev-0032` + `dev-0033`): estado FSM `ADVISORY` (`D-18`, `A-01..A-03`; **99 filas**) y driver para `researcher`/`architect` en worktree detached sin baseline/REPRODUCE/gate/Verifier/landing; handoff como artifact, propagado a dependientes directas; `FeatureRunResult.advisories`; planes solo-read-only cierran por `D-03b`; **463 tests**.
 5o. ✅ **D-24 `verify` por tarea** (`dev-0034`): contador se reinicia por tarea, tope 3 por tarea con check fail-closed antes de entrar a `VERIFY`; multi-tarea con 4 verificaciones totales pasa; demás contadores run-global; **465 tests**.
-6. Pendiente: decisiones de spec/negocio del repaso (Direct repair/verbatim D-21, ruta de verifier bloqueado), `docs/tui-spec.md`, config OpenCode V2, Docker evaluator, benchmark (D-09/D-10).
+5p. ✅ **D-25 Clarify** (`dev-0035` + `dev-0036`): canal `ClarifyChannel` (terminal interactiva + `--answers` JSON; tool de OpenCode se enchufa al integrar), flujo pre-plan `T-05a/T-05b` con `ambiguity_target` real y `C-01..C-07`, `constraint_epoch_changed` en ledger + epoch en briefs/handoffs; **514 tests**. `G-09`/`D-08a` (replan) pendientes.
+6. Pendiente: decisiones de spec/negocio del repaso (Direct repair/verbatim D-21, ruta de verifier bloqueado + replan), `docs/tui-spec.md`, config OpenCode V2, Docker evaluator, benchmark (D-09/D-10).
 7. Próximo: cerrar las decisiones de spec pendientes y después el **setup** — TUI spec (D-11 management-only), config OpenCode V2, evaluator Docker (A) y pilot del benchmark (D-09).
 
 Fase 0 restante: driver/FSM sobre el ledger y artifact store. Schemas, charters, roles/models/policies, ledger y gate ya existen.

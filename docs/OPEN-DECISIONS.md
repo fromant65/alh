@@ -134,6 +134,13 @@ Convención: `[P0]` bloquea el primer código; `[P1]` se decide durante el prime
 - Los demás contadores (`repair`, `handoff_invalid`, `schema_repair`, `replan`, `infra_retry`, `stall`, `transitions`) siguen siendo run-global según `fsm-spec` §6.
 - **Implementado:** dev-0034 (`incrementVerifyCount`, 465 tests).
 
+### D-25 — Clarify: canal y flujo pre-plan — ✅ RESUELTO (canal + pre-plan)
+- **Canal:** interfaz `ClarifyChannel` en `src/driver/clarify.ts`. Por ahora dos implementaciones: terminal interactiva (texto, default e impacto; línea vacía = default; EOF = usuario paró) y rondas scripteadas por JSON (`--answers <archivo>`). La tool de preguntas de OpenCode no es invocable desde el CLI headless actual (el Orchestrator va por HTTP directo a Go y los roles usan `opencode run --standalone` one-shot); cuando el harness corra integrado en OpenCode se agrega una implementación del canal (question tool o mensaje con opciones).
+- **Flujo pre-plan:** el `ambiguity_target` del `TriageDecision` ahora se usa: `high` -> `T-05b` -> `PLAN`; `low`/`medium` -> `T-05a` -> `CLARIFY`. En `CLARIFY` el driver pide `ClarifyDecision` (kind `clarify`), valida target/questions (máx 3)/assumptions/converged, y recorre `C-01 -> AWAIT_USER -> C-03 -> CLARIFY` con respuestas del canal, `C-02` a `PLAN` al converger, `C-04` (timeout high -> `PLAN` con assumptions), `C-05` (timeout low -> `PAUSED`), `C-06` (usuario paró -> `PLAN`) y `C-07a/b` (`no_progress` tras 2 rondas sin cambio de preguntas: assumptions -> `PLAN`, si no `ESCALATE`). Timeout con target `medium` falla cerrado (TODO CL-2 de `core/policies/clarify.yaml`). Un canal ausente cuando hacen falta preguntas falla cerrado.
+- **Epoch:** cada ronda de respuestas aceptada incrementa `constraint_epoch` en 1 y se registra con el evento aditivo `constraint_epoch_changed`; briefs y validación de handoffs usan el epoch vigente (0 si no hubo respuestas).
+- **Pendiente:** disparadores posteriores que implican replanificar (`G-09` verifier blocked ambiguo, `D-08a` repro no reproducida ambigua) siguen como estaban (G-09 falla cerrado).
+- **Implementado:** dev-0035 (canal) y dev-0036 (driver/CLI/ledger, 514 tests).
+
 ---
 
 ## P1 — decidir durante el primer slice

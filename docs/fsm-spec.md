@@ -521,5 +521,6 @@ stateDiagram-v2
 | 7 | `PAUSED` | **History state persistido**: `paused_from`, `resume_state`, `constraint_epoch`, `task_id`, `attempt`, `profile`, `mode`, `worker_lease`, `checkpoint_ref`, `pending_user_messages`, `artifact_refs`. `user_resume` vuelve al estado previo; al resumir se validan ledger, hashes, `tree_hash`, perfil y worker; si algo no coincide → `REPLAN`/`CLARIFY`. |
 | 8 | `STALE_WORK` | **Evento/guard, no estado.** En epoch mismatch: marcar stale, cancelar/checkpoint, `epoch++`, ir a `REPLAN` (o `CLARIFY` si el cambio es ambiguo). |
 | 9 | Tareas read-only del plan (D-23) | `researcher`/`architect` usan el estado `ADVISORY` (`D-18`, `A-01..A-03`), worktree detached del harness, sin baseline/REPRODUCE/GATE/VERIFY/landing; el handoff se guarda como artifact y viaja a dependientes directas. |
+| 10 | Canal Clarify (D-25) | `ClarifyChannel` host-agnóstico: terminal interactiva por default y rondas scripteadas (`--answers`) para e2e/benchmark; tool de preguntas de OpenCode se enchufa cuando el harness corra en OpenCode. El flujo pre-plan (`T-05a`/`T-05b` + `C-01..C-07`) usa el `ambiguity_target` del triage; `constraint_epoch` incrementa por ronda aceptada (`constraint_epoch_changed`). `G-09`/`D-08a` (replan) quedan pendientes. |
 
 Nota: `Z-04` se interpreta como `REPLAN`/`CLARIFY`; no existe el estado `STALE_WORK`.

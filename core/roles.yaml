@@ -312,7 +312,7 @@ assumptions:
   - id: RL-2
     item: "Verifier/Researcher T2 cloud vs local"
     status: TODO
-    note: "NEXT §6 deja la calibración T2 pendiente; acá se usa cloud por el default review."
+    note: "D-22: T2 arranca local con model_ref strata/strata-qwen4-1m; la calibración y eventual promoción a cloud siguen pendientes."
   - id: RL-3
     item: "skills por rol"
     status: TODO

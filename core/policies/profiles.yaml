@@ -141,13 +141,13 @@ task_minimums:
     - context
     - slots
     - tools
-  note: "task-brief v1.1 no tiene campos para mínimos de perfil; el guard profile_matches_task no puede evaluarlos todavía."
+  note: "task-brief v1.1 ya incluye `requires` (min_context_tokens, slots, tool_calling) (D-06); el guard/controller del driver (profile_matches_task contra /props+/metrics) sigue pendiente."
 
 assumptions:
   - id: PR-1
     item: "mínimos de tarea (context/slots/tools)"
     status: TODO
-    note: "Faltan campos en task-brief v1.1."
+    note: "task-brief v1.1 ya incluye `requires` (D-06); el guard/controller del driver (profile_matches_task contra /props+/metrics) sigue pendiente."
   - id: PR-2
     item: "VRAM por slot P4"
     status: RESOLVED

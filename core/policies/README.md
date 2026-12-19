@@ -38,7 +38,7 @@ Precedencia de terminación: `safety > risk > no_progress > same_signature > cou
 ## Decisiones cerradas
 
 - Providers: `opencode-go` (lead/review cloud), `strata` (exec local), `deepseek` directo opcional.
-- Defaults conservadores si el provider no expone hechos: 32k contexto, 8k output, tools unknown.
+- Datos de modelos cloud (D-07): catálogo vivo + snapshot pinneado; si un campo no se conoce queda `unknown` y los guards que lo necesiten fallan cerrado; sin defaults inventados.
 - Base roles: Orchestrator, Builder, Verifier, Researcher. Architect condicional.
 - `cleanup` es modo de Builder; `structural`/`security` son modos de Verifier@lead.
 - Direct solo para riesgo low/medium; high → VERIFY/T1; critical → ESCALATE.

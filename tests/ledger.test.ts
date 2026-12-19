@@ -404,6 +404,39 @@ describe("feature ledger events", () => {
     });
   });
 
+  test("A2: role-changing re-dispatch is rejected while same-role higher attempt succeeds", () => {
+    const repo = tempRepo();
+    const log = startedLog(repo);
+    log.append({ type: "task_dispatched", task_id: "T-1", role: "builder", attempt: 1 });
+
+    const before = log.all().length;
+    let thrown: unknown;
+    try {
+      log.append({ type: "task_dispatched", task_id: "T-1", role: "verifier", attempt: 2 });
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(LedgerInvariantError);
+    expect((thrown as Error).message).toMatch(/role/i);
+    expect((thrown as Error).message).toContain("builder");
+    expect((thrown as Error).message).toContain("verifier");
+    expect(log.all().length).toBe(before);
+    expect(replay("run-1", readEvents(log.file)).tasks["T-1"]).toMatchObject({
+      role: "builder",
+      attempt: 1,
+      status: "dispatched",
+    });
+
+    log.append({ type: "task_dispatched", task_id: "T-1", role: "builder", attempt: 2 });
+    const state = replay("run-1", readEvents(log.file));
+    expect(state.tasks["T-1"]).toMatchObject({
+      task_id: "T-1",
+      role: "builder",
+      attempt: 2,
+      status: "dispatched",
+    });
+  });
+
   test("A2: verify_dispatched and verify_verdict parse, replay, and reject unknown tasks", () => {
     const repo = tempRepo();
     const log = startedLog(repo);

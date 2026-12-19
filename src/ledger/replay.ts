@@ -130,6 +130,12 @@ export function replay(runId: string, events: readonly LedgerEvent[]): RunState 
       case "task_dispatched": {
         const existing = state.tasks[event.task_id];
         if (existing !== undefined) {
+          if (event.role !== existing.role) {
+            throw new LedgerInvariantError(
+              event.seq,
+              `task ${event.task_id} role mismatch on re-dispatch: got ${event.role}, expected ${existing.role}`,
+            );
+          }
           if (event.attempt <= existing.attempt) {
             throw new LedgerInvariantError(
               event.seq,

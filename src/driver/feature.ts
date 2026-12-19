@@ -628,6 +628,16 @@ function verifierBriefDraft(
   return draft;
 }
 
+function normalizeIssueText(issue: string): string {
+  return issue
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[.!;:]+$/, "")
+    .trim();
+}
+
 function normalizeVerifierVerdict(
   handoff: Record<string, unknown>,
   options: {
@@ -673,13 +683,15 @@ function normalizeVerifierVerdict(
     const priorIssues = new Set(
       priorBatch
         .map((finding) =>
-          typeof finding["issue"] === "string" ? finding["issue"].trim() : "",
+          typeof finding["issue"] === "string"
+            ? normalizeIssueText(finding["issue"])
+            : "",
         )
         .filter((issue) => issue.length > 0),
     );
     for (const finding of rawBlockers) {
-      const issue = (finding["issue"] as string).trim();
-      if (priorIssues.has(issue)) blocking.push(finding);
+      const issue = normalizeIssueText(finding["issue"] as string);
+      if (issue.length > 0 && priorIssues.has(issue)) blocking.push(finding);
       else demotedCount += 1;
     }
   } else {

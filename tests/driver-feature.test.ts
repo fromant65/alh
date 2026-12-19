@@ -1307,6 +1307,66 @@ describe("runFeature", () => {
     ).toBe(0);
   });
 
+  test("A1/R3: normalized matching keeps a rephrased prior blocker blocking on recheck", async () => {
+    const root = tempRoot();
+    const { repo } = initRepo(root);
+    const priorBlocker = {
+      severity: "blocker",
+      file: "built.txt",
+      line: 1,
+      issue: "Missing footer message.",
+      evidence_ref: "built.txt:1",
+    };
+    const recheckBlocker = {
+      severity: "blocker",
+      file: "built.txt",
+      line: 1,
+      issue: "  missing   FOOTER message ",
+      evidence_ref: "built.txt:1",
+    };
+    const decideFake = fakeDecide();
+    const roleFake = fakeRunRole((request, brief) => {
+      if (request.role === "builder") {
+        writeFileSync(path.join(request.worktree, "built.txt"), "built by fake\n");
+        return builderHandoff(brief);
+      }
+      if (brief["attempt"] === 1) {
+        return verifierHandoff(brief, {
+          verdict: "fail",
+          findings: [priorBlocker],
+          recommendation: "repair",
+          next: "repair",
+        });
+      }
+      if (brief["attempt"] === 2) {
+        return verifierHandoff(brief, {
+          verdict: "fail",
+          findings: [recheckBlocker],
+          recommendation: "repair",
+          next: "repair",
+        });
+      }
+      return verifierHandoff(brief, { verdict: "pass" });
+    });
+    const input = featureInput(root, repo, decideFake.decide, roleFake.runRole, {
+      runId: "run-feature-r3-normalized",
+    });
+
+    const result = await runFeature(input);
+    expect(result.outcome).toBe("done");
+    expect(result.finalState).toBe("DONE");
+
+    const runDirPath = path.join(storeRoot(repo), "runs", input.runId);
+    const events = readEvents(path.join(runDirPath, "events.jsonl"));
+    const verdicts = eventsOfType(events, "verify_verdict");
+    expect(verdicts.map((event) => event.verdict)).toEqual(["fail", "fail", "pass"]);
+    const repairCalls = decideFake.calls.filter((call) => call.kind === "repair");
+    expect(repairCalls).toHaveLength(2);
+    expect(roleFake.calls[3]?.tempDir).toBe(
+      path.join(runDirPath, "tasks", "T-1", "verify-2"),
+    );
+  });
+
   test("A3: verify repair exhaustion escalates after two repair builds", async () => {
     const root = tempRoot();
     const { repo } = initRepo(root);

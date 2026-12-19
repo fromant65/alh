@@ -44,7 +44,7 @@ Tres artefactos separados:
 - Archivos: `providers.yaml` (discovery/auth), `models.yaml` (facts/overrides), `models.lock` (resuelto con `source: provider|override|default`), `roles.yaml` (role→tier/model_ref), `compaction.yaml` (política).
 - Provider primario: **`opencode-go`** para lead/review cloud; **`strata`** para exec local. Cualquier provider/model debe poder elegirse.
 - Modelos disponibles relevantes: `opencode-go/deepseek-v4.1-flash`, `opencode-go/hy4-flash`, `opencode-go/deepseek-v4-pro`; local `strata` 1M/P4.
-- Si el provider no expone context/output/tools: defaults conservadores **32k / 8k / tools unknown**, con warning y override; nunca asumir 200k en silencio.
+- Datos de modelos cloud (D-07): catálogo vivo `https://opencode.ai/inference/go/v1/models` + snapshot pinneado `core/catalog/go.catalog.json`; si un campo no está, queda `unknown` y los guards que lo necesiten fallan cerrado; sin defaults inventados.
 - El registry es también policy/security boundary: `locality`, `data_class`, capabilities, context, output, cost, fallbacks, compaction.
 - TUI separada; CLI + API local para automatización.
 
@@ -174,8 +174,9 @@ Tres artefactos separados:
 5j. ✅ **Driver 0.8c1a** (`dev-0028`): `runFeature` single-task con `VERIFY` (Verifier read-only T2 local), repair R1–R6 (batch único, `RepairDecision`, recheck blocker-scoped, findings nuevos advisory), blocker sintético del gate, `SCHEMA_REPAIR` máx 2, baseline/diff/gate/handoff como artifacts, ledger `verify_dispatched`/`verify_verdict`/re-dispatch por attempt, plan contract sin tareas verifier, CLI `--mode direct|feature`; Direct intacto; **417 tests**.
 5k. ✅ **Driver 0.8c1b** (`dev-0029`): `runFeature` multi-tarea con deps (validación completa del grafo, selección ready determinística en orden de plan, worktree/base por tarea sobre el tip de integración, landing encadenado con `I-01a`/`I-01b`, reset de estado por tarea con contadores globales, escalación parcial); **424 tests**.
 5l. ✅ **Driver 0.8c2** (`dev-0030`): `runBugfix` + CLI `--mode bugfix`; `REPRODUCE` antes de `BUILD` por tarea bugfix: Builder escribe el test de repro, el harness aplica el diff en un worktree base limpio, corre y sella el gate (red/green log + artifacts); `D-02`/`D-06`/`D-07`/`D-08b`, Clarify diferido (`ambiguous:false`); red log sellado = `baseline_test_ref` en briefs builder/verifier (y reparaciones); ledger `reproduce_dispatched`/`reproduce_sealed`; **437 tests**. Supuesto TODO-55: `reproduced=true` iff el gate sellado sobre base+repro da `fail` (no distingue aún fallas de compile/setup).
-6. Pendiente: `docs/tui-spec.md`, config OpenCode V2, Docker evaluator, benchmark (D-09/D-10).
-7. Próximo: **setup** — TUI spec (D-11 management-only), config OpenCode V2, evaluator Docker (A) y pilot del benchmark (D-09). Driver Feature/Bugfix completo; real e2e de Feature/Bugfix pendiente de correr si se quiere validar contra los modelos reales.
+5m. ✅ **Fixes técnicos del repaso** (`dev-0031`): matching R3 normalizado (NFKC, case, whitespace, puntuación final), replay rechaza re-dispatch con rol distinto, y anotaciones de `core/` sincronizadas con D-07/D-22/D-06; **439 tests**.
+6. Pendiente: decisiones de spec/negocio del repaso (roles `researcher`/`architect` en plan, semántica de `verify=3`, Direct repair/verbatim D-21, ruta de verifier bloqueado), `docs/tui-spec.md`, config OpenCode V2, Docker evaluator, benchmark (D-09/D-10).
+7. Próximo: cerrar las decisiones de spec pendientes y después el **setup** — TUI spec (D-11 management-only), config OpenCode V2, evaluator Docker (A) y pilot del benchmark (D-09).
 
 Fase 0 restante: driver/FSM sobre el ledger y artifact store. Schemas, charters, roles/models/policies, ledger y gate ya existen.
 

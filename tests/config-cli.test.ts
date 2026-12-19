@@ -1,0 +1,1439 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+import { parse, stringify } from "yaml";
+
+const root = path.resolve(import.meta.dir, "..");
+const realCore = path.join(root, "core");
+const cliScript = path.join(root, "src", "cli.ts");
+const CONFIG_FILES = ["roles.yaml", "models.yaml", "providers.yaml"] as const;
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function makeCoreFixture(): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "alh-config-cli-"));
+  tempDirs.push(dir);
+  for (const file of CONFIG_FILES) {
+    copyFileSync(path.join(realCore, file), path.join(dir, file));
+  }
+  return dir;
+}
+
+function readBytes(dir: string, file: string): Buffer {
+  return readFileSync(path.join(dir, file));
+}
+
+function readText(dir: string, file: string): string {
+  return readFileSync(path.join(dir, file), "utf8");
+}
+
+function writeText(dir: string, file: string, content: string): void {
+  writeFileSync(path.join(dir, file), content);
+}
+
+function rewriteYaml(dir: string, file: string, mutate: (doc: any) => void): void {
+  const raw = readText(dir, file);
+  const doc = parse(raw) as any;
+  mutate(doc);
+  writeText(dir, file, stringify(doc, { lineWidth: 0 }));
+}
+
+function sha256(bytes: Buffer | string): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function backupNames(dir: string, file: string): string[] {
+  return readdirSync(dir)
+    .filter((name) => name.startsWith(`${file}.bak-pre-alh-`))
+    .sort();
+}
+
+function runCli(args: readonly string[]) {
+  return spawnSync(process.execPath, [cliScript, ...args], {
+    cwd: root,
+    encoding: "utf8",
+  });
+}
+
+function runConfig(args: readonly string[]) {
+  return runCli(["config", ...args]);
+}
+
+function expectCliError(
+  result: ReturnType<typeof spawnSync>,
+  pattern?: RegExp,
+): void {
+  expect(result.status).toBe(1);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toMatch(/^error: /);
+  if (pattern !== undefined) expect(result.stderr).toMatch(pattern);
+}
+
+describe("config read-only commands", () => {
+  test("roles, models, and providers print { coreDir, path, document } for --core and --core=", () => {
+    const dir = makeCoreFixture();
+    const cases = [
+      {
+        command: "roles",
+        file: "roles.yaml",
+        check: (document: any) => {
+          expect(document.version).toBe(1);
+          expect(document.status).toBe("draft");
+          expect(Array.isArray(document.roles)).toBe(true);
+          expect(document.roles.length).toBe(10);
+          const orchestrator = document.roles.find((role: any) => role.id === "orchestrator");
+          expect(orchestrator.model_ref).toBe("opencode-go/deepseek-v4.1-flash");
+          expect(orchestrator.active).toBe(true);
+        },
+      },
+      {
+        command: "models",
+        file: "models.yaml",
+        check: (document: any) => {
+          expect(document.version).toBe(1);
+          expect(Array.isArray(document.models)).toBe(true);
+          expect(document.models.length).toBe(5);
+          const model = document.models.find(
+            (entry: any) => entry.id === "opencode-go/deepseek-v4.1-flash",
+          );
+          expect(model.provider).toBe("opencode-go");
+          expect(model.compaction).toBe("unprofiled");
+        },
+      },
+      {
+        command: "providers",
+        file: "providers.yaml",
+        check: (document: any) => {
+          expect(document.version).toBe(1);
+          expect(document.providers["opencode-go"].enabled).toBe(true);
+          expect(document.providers.strata.locality).toBe("local");
+          expect(document.providers.deepseek.enabled).toBe(false);
+          expect(document.providers.deepseek.locality).toBe("cloud");
+        },
+      },
+    ];
+
+    for (const testCase of cases) {
+      for (const coreArgs of [
+        ["--core", dir],
+        [`--core=${dir}`],
+      ]) {
+        const result = runConfig([testCase.command, ...coreArgs]);
+        expect(result.status).toBe(0);
+        expect(result.stderr).toBe("");
+        const output = JSON.parse(result.stdout) as any;
+        expect(Object.keys(output).sort()).toEqual(["coreDir", "document", "path"]);
+        expect(output.coreDir).toBe(dir);
+        expect(output.path).toBe(path.join(dir, testCase.file));
+        testCase.check(output.document);
+      }
+    }
+  });
+
+  test("missing files and invalid or non-mapping YAML exit 1", () => {
+    const missing = makeCoreFixture();
+    unlinkSync(path.join(missing, "roles.yaml"));
+    expectCliError(runConfig(["roles", "--core", missing]), /roles\.yaml/i);
+
+    const invalid = makeCoreFixture();
+    writeText(invalid, "models.yaml", "models: [\n");
+    expectCliError(runConfig(["models", "--core", invalid]), /models\.yaml|yaml/i);
+
+    const nonMap = makeCoreFixture();
+    writeText(nonMap, "providers.yaml", "- not-a-mapping\n");
+    expectCliError(runConfig(["providers", "--core", nonMap]), /providers\.yaml|mapping|map/i);
+  });
+
+  test("rejects unknown options and missing --core values", () => {
+    const dir = makeCoreFixture();
+    expectCliError(runConfig(["roles", "--core", dir, "--bogus"]), /unknown option/i);
+    expectCliError(runConfig(["models", "--core"]), /core|requires/i);
+  });
+});
+
+describe("config validate", () => {
+  test("a repo-copy fixture validates ok with zero findings and no writes", () => {
+    const dir = makeCoreFixture();
+    const before = new Map(CONFIG_FILES.map((file) => [file, readBytes(dir, file)]));
+
+    const result = runConfig(["validate", "--core", dir]);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+    const output = JSON.parse(result.stdout) as any;
+    expect(output.ok).toBe(true);
+    expect(output.coreDir).toBe(dir);
+    expect(output.files).toEqual({
+      roles: path.join(dir, "roles.yaml"),
+      models: path.join(dir, "models.yaml"),
+      providers: path.join(dir, "providers.yaml"),
+    });
+    expect(output.findings).toEqual([]);
+
+    for (const file of CONFIG_FILES) {
+      expect(readBytes(dir, file).equals(before.get(file)!)).toBe(true);
+      expect(backupNames(dir, file)).toEqual([]);
+    }
+  });
+
+  interface InvalidCase {
+    name: string;
+    file: string;
+    code: string;
+    findingFile?: string;
+    mutate: (dir: string) => void;
+  }
+
+  const invalidCases: InvalidCase[] = [
+    {
+      name: "roles shape",
+      file: "roles.yaml",
+      code: "roles.shape",
+      mutate: (dir) => rewriteYaml(dir, "roles.yaml", (doc) => { doc.roles = []; }),
+    },
+    {
+      name: "role id missing",
+      file: "roles.yaml",
+      code: "roles.id",
+      mutate: (dir) => rewriteYaml(dir, "roles.yaml", (doc) => { doc.roles[0].id = ""; }),
+    },
+    {
+      name: "duplicate role id",
+      file: "roles.yaml",
+      code: "roles.duplicate_id",
+      mutate: (dir) => rewriteYaml(dir, "roles.yaml", (doc) => { doc.roles[1].id = doc.roles[0].id; }),
+    },
+    {
+      name: "invalid tier",
+      file: "roles.yaml",
+      code: "roles.invalid_tier",
+      mutate: (dir) => rewriteYaml(dir, "roles.yaml", (doc) => { doc.roles[0].tier = "boss"; }),
+    },
+    {
+      name: "invalid active",
+      file: "roles.yaml",
+      code: "roles.invalid_active",
+      mutate: (dir) => rewriteYaml(dir, "roles.yaml", (doc) => { doc.roles[0].active = "yes"; }),
+    },
+    {
+      name: "missing role model_ref",
+      file: "roles.yaml",
+      code: "roles.missing_model_ref",
+      mutate: (dir) => rewriteYaml(dir, "roles.yaml", (doc) => { delete doc.roles[0].model_ref; }),
+    },
+    {
+      name: "unknown role model_ref",
+      file: "roles.yaml",
+      code: "roles.unknown_model_ref",
+      mutate: (dir) => rewriteYaml(dir, "roles.yaml", (doc) => { doc.roles[0].model_ref = "opencode-go/ghost"; }),
+    },
+    {
+      name: "active count out of bounds",
+      file: "roles.yaml",
+      code: "roles.active_count",
+      mutate: (dir) => rewriteYaml(dir, "roles.yaml", (doc) => { doc.catalog.active_min = 6; }),
+    },
+    {
+      name: "models shape",
+      file: "models.yaml",
+      code: "models.shape",
+      mutate: (dir) => rewriteYaml(dir, "models.yaml", (doc) => { doc.models = {}; }),
+    },
+    {
+      name: "model id missing",
+      file: "models.yaml",
+      code: "models.id",
+      mutate: (dir) => rewriteYaml(dir, "models.yaml", (doc) => { doc.models[0].id = ""; }),
+    },
+    {
+      name: "duplicate model id",
+      file: "models.yaml",
+      code: "models.duplicate_id",
+      mutate: (dir) => rewriteYaml(dir, "models.yaml", (doc) => { doc.models[1].id = doc.models[0].id; }),
+    },
+    {
+      name: "unknown model provider",
+      file: "models.yaml",
+      code: "models.unknown_provider",
+      mutate: (dir) => rewriteYaml(dir, "models.yaml", (doc) => { doc.models[0].provider = "ghost-provider"; }),
+    },
+    {
+      name: "invalid fallbacks shape",
+      file: "models.yaml",
+      code: "models.invalid_fallbacks",
+      mutate: (dir) => rewriteYaml(dir, "models.yaml", (doc) => { doc.models[0].fallbacks = "not-an-array"; }),
+    },
+    {
+      name: "unknown fallback",
+      file: "models.yaml",
+      code: "models.unknown_fallback",
+      mutate: (dir) => rewriteYaml(dir, "models.yaml", (doc) => { doc.models[0].fallbacks = ["opencode-go/ghost"]; }),
+    },
+    {
+      name: "self fallback",
+      file: "models.yaml",
+      code: "models.self_fallback",
+      mutate: (dir) => rewriteYaml(dir, "models.yaml", (doc) => { doc.models[0].fallbacks = [doc.models[0].id]; }),
+    },
+    {
+      name: "duplicate fallback",
+      file: "models.yaml",
+      code: "models.duplicate_fallback",
+      mutate: (dir) => rewriteYaml(dir, "models.yaml", (doc) => {
+        doc.models[0].fallbacks = [doc.models[1].id, doc.models[1].id];
+      }),
+    },
+    {
+      name: "invalid compaction",
+      file: "models.yaml",
+      code: "models.invalid_compaction",
+      mutate: (dir) => rewriteYaml(dir, "models.yaml", (doc) => { doc.models[0].compaction = ""; }),
+    },
+    {
+      name: "providers shape",
+      file: "providers.yaml",
+      code: "providers.shape",
+      mutate: (dir) => rewriteYaml(dir, "providers.yaml", (doc) => { doc.providers = []; }),
+    },
+    {
+      name: "invalid provider enabled",
+      file: "providers.yaml",
+      code: "providers.invalid_enabled",
+      mutate: (dir) => rewriteYaml(dir, "providers.yaml", (doc) => { doc.providers.deepseek.enabled = "yes"; }),
+    },
+    {
+      name: "wrong version",
+      file: "models.yaml",
+      code: "config.version",
+      findingFile: "models.yaml",
+      mutate: (dir) => rewriteYaml(dir, "models.yaml", (doc) => { doc.version = 2; }),
+    },
+    {
+      name: "missing file",
+      file: "models.yaml",
+      code: "config.file",
+      findingFile: "models.yaml",
+      mutate: (dir) => unlinkSync(path.join(dir, "models.yaml")),
+    },
+    {
+      name: "invalid YAML",
+      file: "roles.yaml",
+      code: "config.yaml",
+      findingFile: "roles.yaml",
+      mutate: (dir) => writeText(dir, "roles.yaml", "roles: [\n"),
+    },
+    {
+      name: "non-mapping root",
+      file: "providers.yaml",
+      code: "config.yaml",
+      findingFile: "providers.yaml",
+      mutate: (dir) => writeText(dir, "providers.yaml", "[]\n"),
+    },
+  ];
+
+  for (const testCase of invalidCases) {
+    test(`reports ${testCase.code} (${testCase.name}) with exit 0 and no writes`, () => {
+      const dir = makeCoreFixture();
+      testCase.mutate(dir);
+      const before = new Map(
+        CONFIG_FILES.filter((file) => existsSync(path.join(dir, file))).map((file) => [
+          file,
+          readBytes(dir, file),
+        ]),
+      );
+
+      const result = runConfig(["validate", "--core", dir]);
+      expect(result.status).toBe(0);
+      expect(result.stderr).toBe("");
+      const output = JSON.parse(result.stdout) as any;
+      expect(output.ok).toBe(false);
+      expect(Array.isArray(output.findings)).toBe(true);
+      const matches = output.findings.filter(
+        (finding: any) =>
+          finding.code === testCase.code &&
+          finding.severity === "error" &&
+          (testCase.findingFile === undefined || finding.file === testCase.findingFile),
+      );
+      expect(matches.length).toBeGreaterThan(0);
+      for (const finding of output.findings) {
+        expect(["error", "warning"]).toContain(finding.severity);
+        expect(typeof finding.code).toBe("string");
+        expect(CONFIG_FILES).toContain(finding.file);
+        expect(typeof finding.message).toBe("string");
+        expect(finding.message.length).toBeGreaterThan(0);
+      }
+
+      for (const file of CONFIG_FILES) {
+        if (before.has(file)) {
+          expect(readBytes(dir, file).equals(before.get(file)!)).toBe(true);
+        }
+        expect(backupNames(dir, file)).toEqual([]);
+      }
+    });
+  }
+
+  test("rejects unknown options and missing --core values with exit 1", () => {
+    const dir = makeCoreFixture();
+    expectCliError(runConfig(["validate", "--core", dir, "--bogus"]), /unknown option/i);
+    expectCliError(runConfig(["validate", "--core"]), /core|requires/i);
+  });
+});
+
+describe("config set-role", () => {
+  test("dry-run returns diff and hashes without writing or backing up", () => {
+    const dir = makeCoreFixture();
+    const beforeBytes = readBytes(dir, "roles.yaml");
+    const beforeText = readText(dir, "roles.yaml");
+
+    const result = runConfig([
+      "set-role",
+      "orchestrator",
+      "--model",
+      "opencode-go/hy4-flash",
+      "--dry-run",
+      `--core=${dir}`,
+    ]);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+    const output = JSON.parse(result.stdout) as any;
+    expect(output.changed).toBe(true);
+    expect(output.dryRun).toBe(true);
+    expect(output.file).toBe(path.join(dir, "roles.yaml"));
+    expect(output.diff).toContain("--- a/roles.yaml\n+++ b/roles.yaml\n");
+    expect(output.diff).toMatch(/^-    model_ref: opencode-go\/deepseek-v4\.1-flash$/m);
+    expect(output.diff).toMatch(/^\+    model_ref: opencode-go\/hy4-flash$/m);
+    expect(output.beforeSha256).toBe(sha256(beforeBytes));
+    expect(output.afterSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(output.afterSha256).not.toBe(output.beforeSha256);
+    expect("backupPath" in output).toBe(false);
+    expect(readText(dir, "roles.yaml")).toBe(beforeText);
+    expect(readBytes(dir, "roles.yaml").equals(beforeBytes)).toBe(true);
+    expect(backupNames(dir, "roles.yaml")).toEqual([]);
+  });
+
+  test("real apply backs up exact original bytes and changes only the requested field", () => {
+    const dir = makeCoreFixture();
+    const rolesPath = path.join(dir, "roles.yaml");
+    const beforeBytes = readBytes(dir, "roles.yaml");
+    const beforeText = readText(dir, "roles.yaml");
+    const original = parse(beforeText) as any;
+
+    const result = runConfig([
+      "set-role",
+      "orchestrator",
+      "--model",
+      "opencode-go/hy4-flash",
+      "--core",
+      dir,
+    ]);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+    const output = JSON.parse(result.stdout) as any;
+    expect(output.changed).toBe(true);
+    expect(output.dryRun).toBe(false);
+    expect(output.file).toBe(rolesPath);
+    expect(output.diff).toContain("--- a/roles.yaml\n+++ b/roles.yaml\n");
+
+    expect(typeof output.backupPath).toBe("string");
+    expect(path.dirname(output.backupPath)).toBe(dir);
+    expect(path.basename(output.backupPath)).toMatch(
+      /^roles\.yaml\.bak-pre-alh-\d{8}T\d{6}Z$/,
+    );
+    expect(existsSync(output.backupPath)).toBe(true);
+    expect(readFileSync(output.backupPath).equals(beforeBytes)).toBe(true);
+
+    const afterBytes = readBytes(dir, "roles.yaml");
+    const afterText = readText(dir, "roles.yaml");
+    expect(output.beforeSha256).toBe(sha256(beforeBytes));
+    expect(output.afterSha256).toBe(sha256(afterBytes));
+    expect(output.afterSha256).not.toBe(output.beforeSha256);
+
+    const beforeLines = beforeText.split("\n");
+    const afterLines = afterText.split("\n");
+    expect(afterLines.length).toBe(beforeLines.length);
+    const changedLines = beforeLines
+      .map((line, index) => (line === afterLines[index] ? -1 : index))
+      .filter((index) => index !== -1);
+    expect(changedLines.length).toBe(1);
+    expect(afterLines[changedLines[0]!]).toBe("    model_ref: opencode-go/hy4-flash");
+    expect(afterText.startsWith("# core/roles.yaml\n# Catálogo de roles")).toBe(true);
+
+    const updated = parse(afterText) as any;
+    expect(updated.roles.find((role: any) => role.id === "orchestrator")).toEqual({
+      ...original.roles.find((role: any) => role.id === "orchestrator"),
+      model_ref: "opencode-go/hy4-flash",
+    });
+    const expected = JSON.parse(JSON.stringify(original));
+    expected.roles.find((role: any) => role.id === "orchestrator").model_ref =
+      "opencode-go/hy4-flash";
+    expect(updated).toEqual(expected);
+    expect(
+      updated.roles.find((role: any) => role.id === "orchestrator").model_ref_source,
+    ).toBe("default");
+  });
+
+  test("setting the same value again is a no-op with no additional backup", () => {
+    const dir = makeCoreFixture();
+    const first = runConfig([
+      "set-role",
+      "orchestrator",
+      "--model",
+      "opencode-go/hy4-flash",
+      "--core",
+      dir,
+    ]);
+    expect(first.status).toBe(0);
+    const firstOutput = JSON.parse(first.stdout) as any;
+    expect(firstOutput.changed).toBe(true);
+    expect(backupNames(dir, "roles.yaml").length).toBe(1);
+    const afterFirst = readBytes(dir, "roles.yaml");
+
+    const second = runConfig([
+      "set-role",
+      "orchestrator",
+      "--model",
+      "opencode-go/hy4-flash",
+      "--core",
+      dir,
+    ]);
+    expect(second.status).toBe(0);
+    expect(second.stderr).toBe("");
+    const output = JSON.parse(second.stdout) as any;
+    expect(output.changed).toBe(false);
+    expect(output.dryRun).toBe(false);
+    expect(output.diff).toBe("");
+    expect(output.file).toBe(path.join(dir, "roles.yaml"));
+    expect(output.beforeSha256).toBe(sha256(afterFirst));
+    expect(output.afterSha256).toBe(output.beforeSha256);
+    expect("backupPath" in output).toBe(false);
+    expect(readBytes(dir, "roles.yaml").equals(afterFirst)).toBe(true);
+    expect(backupNames(dir, "roles.yaml").length).toBe(1);
+  });
+
+  test("supports tier and active updates with mixed flag order and --flag=value", () => {
+    const dir = makeCoreFixture();
+    const beforeBytes = readBytes(dir, "roles.yaml");
+    const dryRun = runConfig([
+      "set-role",
+      "--active=false",
+      "--tier=review",
+      "orchestrator",
+      "--dry-run",
+      `--core=${dir}`,
+    ]);
+    expect(dryRun.status).toBe(0);
+    expect(dryRun.stderr).toBe("");
+    const dryRunOutput = JSON.parse(dryRun.stdout) as any;
+    expect(dryRunOutput.changed).toBe(true);
+    expect(dryRunOutput.dryRun).toBe(true);
+    expect(dryRunOutput.diff).toMatch(/^-    tier: lead$/m);
+    expect(dryRunOutput.diff).toMatch(/^\+    tier: review$/m);
+    expect(dryRunOutput.diff).toMatch(/^-    active: true$/m);
+    expect(dryRunOutput.diff).toMatch(/^\+    active: false$/m);
+    expect(readBytes(dir, "roles.yaml").equals(beforeBytes)).toBe(true);
+    expect(backupNames(dir, "roles.yaml")).toEqual([]);
+
+    const real = runConfig([
+      "set-role",
+      "architect",
+      "--tier",
+      "review",
+      "--active",
+      "true",
+      "--core",
+      dir,
+    ]);
+    expect(real.status).toBe(0);
+    expect(real.stderr).toBe("");
+    const realOutput = JSON.parse(real.stdout) as any;
+    expect(realOutput.changed).toBe(true);
+    const backup = backupNames(dir, "roles.yaml");
+    expect(backup.length).toBe(1);
+    expect(readFileSync(path.join(dir, backup[0]!)).equals(beforeBytes)).toBe(true);
+
+    const updated = parse(readText(dir, "roles.yaml")) as any;
+    const architect = updated.roles.find((role: any) => role.id === "architect");
+    expect(architect.tier).toBe("review");
+    expect(architect.active).toBe(true);
+    expect(architect.model_ref).toBe("opencode-go/deepseek-v4.1-flash");
+  });
+
+  test("candidate validation rejects an unknown model without writing or backup", () => {
+    const dir = makeCoreFixture();
+    const beforeBytes = readBytes(dir, "roles.yaml");
+    const result = runConfig([
+      "set-role",
+      "builder",
+      "--model",
+      "opencode-go/does-not-exist",
+      "--core",
+      dir,
+    ]);
+    expectCliError(result, /unknown model|roles\.unknown_model_ref/i);
+    expect(readBytes(dir, "roles.yaml").equals(beforeBytes)).toBe(true);
+    expect(backupNames(dir, "roles.yaml")).toEqual([]);
+  });
+
+  test("candidate validation rejects active_count violations without writing or backup", () => {
+    const dir = makeCoreFixture();
+    const first = runConfig([
+      "set-role",
+      "orchestrator",
+      "--active",
+      "false",
+      "--core",
+      dir,
+    ]);
+    expect(first.status).toBe(0);
+    const afterFirst = readBytes(dir, "roles.yaml");
+    const backupsAfterFirst = backupNames(dir, "roles.yaml");
+    expect(backupsAfterFirst.length).toBe(1);
+
+    const rejected = runConfig([
+      "set-role",
+      "builder",
+      "--active",
+      "false",
+      "--core",
+      dir,
+    ]);
+    expectCliError(rejected, /active|count|roles\.active_count/i);
+    expect(readBytes(dir, "roles.yaml").equals(afterFirst)).toBe(true);
+    expect(backupNames(dir, "roles.yaml")).toEqual(backupsAfterFirst);
+  });
+
+  test("rejects missing role, missing flags, invalid values, and extra arguments", () => {
+    const cases: Array<{ args: string[]; pattern: RegExp }> = [
+      { args: ["set-role", "ghost", "--tier", "lead"], pattern: /not found|role/i },
+      { args: ["set-role", "orchestrator"], pattern: /at least one|required|flag/i },
+      { args: ["set-role", "orchestrator", "--tier", "boss"], pattern: /tier/i },
+      { args: ["set-role", "orchestrator", "--active", "yes"], pattern: /active|boolean/i },
+      {
+        args: ["set-role", "orchestrator", "builder", "--tier", "lead"],
+        pattern: /positional|argument|role id|unexpected/i,
+      },
+      { args: ["set-role", "orchestrator", "--bogus"], pattern: /unknown option/i },
+      { args: ["set-role", "orchestrator", "--model="], pattern: /model|value/i },
+    ];
+
+    for (const testCase of cases) {
+      const dir = makeCoreFixture();
+      const beforeBytes = readBytes(dir, "roles.yaml");
+      expectCliError(
+        runConfig([...testCase.args, "--core", dir]),
+        testCase.pattern,
+      );
+      expect(readBytes(dir, "roles.yaml").equals(beforeBytes)).toBe(true);
+      expect(backupNames(dir, "roles.yaml")).toEqual([]);
+    }
+  });
+
+  test("rejects duplicate role ids in the target document", () => {
+    const dir = makeCoreFixture();
+    rewriteYaml(dir, "roles.yaml", (doc) => {
+      doc.roles[1].id = doc.roles[0].id;
+    });
+    const beforeBytes = readBytes(dir, "roles.yaml");
+    expectCliError(
+      runConfig(["set-role", "orchestrator", "--tier", "lead", "--core", dir]),
+      /duplicate role id/i,
+    );
+    expect(readBytes(dir, "roles.yaml").equals(beforeBytes)).toBe(true);
+    expect(backupNames(dir, "roles.yaml")).toEqual([]);
+  });
+});
+
+describe("config set-model", () => {
+  test("dry-run previews compaction and ordered fallbacks without writing or backup", () => {
+    const dir = makeCoreFixture();
+    const beforeBytes = readBytes(dir, "models.yaml");
+
+    const result = runConfig([
+      "set-model",
+      "opencode-go/deepseek-v4.1-flash",
+      "--compaction",
+      "custom-compaction",
+      "--fallbacks",
+      "opencode-go/hy4-flash, opencode-go/deepseek-v4-pro",
+      "--dry-run",
+      "--core",
+      dir,
+    ]);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+    const output = JSON.parse(result.stdout) as any;
+    expect(output.changed).toBe(true);
+    expect(output.dryRun).toBe(true);
+    expect(output.file).toBe(path.join(dir, "models.yaml"));
+    expect(output.diff).toContain("--- a/models.yaml\n+++ b/models.yaml\n");
+    expect(output.diff).toMatch(/^-    compaction: unprofiled$/m);
+    expect(output.diff).toMatch(/^\+    compaction: custom-compaction$/m);
+    expect(output.diff).toMatch(/^[-+]      - opencode-go\/deepseek-v4-pro$/m);
+    expect(output.diff).toMatch(/^[ -]      - opencode-go\/hy4-flash$/m);
+    expect(output.beforeSha256).toBe(sha256(beforeBytes));
+    expect(output.afterSha256).not.toBe(output.beforeSha256);
+    expect("backupPath" in output).toBe(false);
+    expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
+    expect(backupNames(dir, "models.yaml")).toEqual([]);
+  });
+
+  test("real apply replaces compaction and fallbacks in order with diff and backup", () => {
+    const dir = makeCoreFixture();
+    const modelsPath = path.join(dir, "models.yaml");
+    const beforeBytes = readBytes(dir, "models.yaml");
+    const beforeText = readText(dir, "models.yaml");
+    const original = parse(beforeText) as any;
+    const targetId = "opencode-go/deepseek-v4.1-flash";
+
+    const result = runConfig([
+      "set-model",
+      targetId,
+      "--compaction",
+      "custom-compaction",
+      "--fallbacks",
+      "opencode-go/hy4-flash, opencode-go/deepseek-v4-pro",
+      "--core",
+      dir,
+    ]);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+    const output = JSON.parse(result.stdout) as any;
+    expect(output.changed).toBe(true);
+    expect(output.dryRun).toBe(false);
+    expect(output.file).toBe(modelsPath);
+    expect(output.diff).toContain("--- a/models.yaml\n+++ b/models.yaml\n");
+    expect(output.diff).toMatch(/^-    compaction: unprofiled$/m);
+    expect(output.diff).toMatch(/^\+    compaction: custom-compaction$/m);
+    expect(output.diff).toMatch(/^[-+]      - opencode-go\/deepseek-v4-pro$/m);
+    expect(output.diff).toMatch(/^[ -]      - opencode-go\/hy4-flash$/m);
+
+    expect(typeof output.backupPath).toBe("string");
+    expect(path.dirname(output.backupPath)).toBe(dir);
+    expect(path.basename(output.backupPath)).toMatch(
+      /^models\.yaml\.bak-pre-alh-\d{8}T\d{6}Z$/,
+    );
+    expect(readFileSync(output.backupPath).equals(beforeBytes)).toBe(true);
+
+    const afterBytes = readBytes(dir, "models.yaml");
+    const afterText = readText(dir, "models.yaml");
+    expect(output.beforeSha256).toBe(sha256(beforeBytes));
+    expect(output.afterSha256).toBe(sha256(afterBytes));
+
+    const updated = parse(afterText) as any;
+    const model = updated.models.find((entry: any) => entry.id === targetId);
+    expect(model.compaction).toBe("custom-compaction");
+    expect(model.fallbacks).toEqual([
+      "opencode-go/hy4-flash",
+      "opencode-go/deepseek-v4-pro",
+    ]);
+
+    const expected = JSON.parse(JSON.stringify(original));
+    const expectedModel = expected.models.find((entry: any) => entry.id === targetId);
+    expectedModel.compaction = "custom-compaction";
+    expectedModel.fallbacks = [
+      "opencode-go/hy4-flash",
+      "opencode-go/deepseek-v4-pro",
+    ];
+    expect(updated).toEqual(expected);
+    expect(afterText).toContain("# core/models.yaml");
+    expect(afterText).toContain("# explícito, fechado y registrado");
+  });
+
+  test("unchanged values are a no-op with empty diff and no backup", () => {
+    const dir = makeCoreFixture();
+    const beforeBytes = readBytes(dir, "models.yaml");
+    const result = runConfig([
+      "set-model",
+      "opencode-go/deepseek-v4.1-flash",
+      "--compaction",
+      "unprofiled",
+      "--fallbacks",
+      "opencode-go/deepseek-v4-pro,opencode-go/hy4-flash",
+      "--core",
+      dir,
+    ]);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+    const output = JSON.parse(result.stdout) as any;
+    expect(output.changed).toBe(false);
+    expect(output.dryRun).toBe(false);
+    expect(output.diff).toBe("");
+    expect(output.beforeSha256).toBe(sha256(beforeBytes));
+    expect(output.afterSha256).toBe(output.beforeSha256);
+    expect("backupPath" in output).toBe(false);
+    expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
+    expect(backupNames(dir, "models.yaml")).toEqual([]);
+  });
+
+  test("rejects invalid fallbacks, empty lists/items, and empty compaction without writes", () => {
+    const cases: Array<{ name: string; args: string[]; pattern: RegExp }> = [
+      {
+        name: "unknown fallback",
+        args: [
+          "set-model",
+          "opencode-go/deepseek-v4.1-flash",
+          "--fallbacks",
+          "opencode-go/nope",
+        ],
+        pattern: /unknown fallback|models\.unknown_fallback/i,
+      },
+      {
+        name: "self fallback",
+        args: [
+          "set-model",
+          "opencode-go/deepseek-v4.1-flash",
+          "--fallbacks",
+          "opencode-go/deepseek-v4.1-flash",
+        ],
+        pattern: /self|models\.self_fallback/i,
+      },
+      {
+        name: "duplicate fallback",
+        args: [
+          "set-model",
+          "opencode-go/deepseek-v4.1-flash",
+          "--fallbacks",
+          "opencode-go/hy4-flash,opencode-go/hy4-flash",
+        ],
+        pattern: /duplicate|models\.duplicate_fallback/i,
+      },
+      {
+        name: "empty fallbacks",
+        args: ["set-model", "opencode-go/deepseek-v4.1-flash", "--fallbacks", ""],
+        pattern: /fallbacks|empty|value/i,
+      },
+      {
+        name: "empty fallback item",
+        args: [
+          "set-model",
+          "opencode-go/deepseek-v4.1-flash",
+          "--fallbacks",
+          "opencode-go/hy4-flash,",
+        ],
+        pattern: /fallback|empty/i,
+      },
+      {
+        name: "empty compaction",
+        args: ["set-model", "opencode-go/deepseek-v4.1-flash", "--compaction", "   "],
+        pattern: /compaction|empty/i,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const dir = makeCoreFixture();
+      const beforeBytes = readBytes(dir, "models.yaml");
+      expectCliError(
+        runConfig([...testCase.args, "--core", dir]),
+        testCase.pattern,
+      );
+      expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
+      expect(backupNames(dir, "models.yaml")).toEqual([]);
+    }
+  });
+
+  test("rejects unknown models, missing flags, unknown options, and extra arguments", () => {
+    const cases: Array<{ args: string[]; pattern: RegExp }> = [
+      {
+        args: ["set-model", "ghost-model", "--compaction", "x"],
+        pattern: /not found|model/i,
+      },
+      {
+        args: ["set-model", "opencode-go/deepseek-v4.1-flash"],
+        pattern: /at least one|required|flag/i,
+      },
+      {
+        args: ["set-model", "opencode-go/deepseek-v4.1-flash", "--bogus", "x"],
+        pattern: /unknown option/i,
+      },
+      {
+        args: [
+          "set-model",
+          "opencode-go/deepseek-v4.1-flash",
+          "--compaction",
+          "x",
+          "extra",
+        ],
+        pattern: /positional|argument|model id|unexpected/i,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const dir = makeCoreFixture();
+      const beforeBytes = readBytes(dir, "models.yaml");
+      expectCliError(
+        runConfig([...testCase.args, "--core", dir]),
+        testCase.pattern,
+      );
+      expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
+      expect(backupNames(dir, "models.yaml")).toEqual([]);
+    }
+  });
+
+  test("rejects duplicate model ids in the target document", () => {
+    const dir = makeCoreFixture();
+    rewriteYaml(dir, "models.yaml", (doc) => {
+      doc.models[1].id = doc.models[0].id;
+    });
+    const beforeBytes = readBytes(dir, "models.yaml");
+    expectCliError(
+      runConfig([
+        "set-model",
+        "opencode-go/deepseek-v4.1-flash",
+        "--compaction",
+        "x",
+        "--core",
+        dir,
+      ]),
+      /duplicate model id/i,
+    );
+    expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
+    expect(backupNames(dir, "models.yaml")).toEqual([]);
+  });
+});
+
+describe("config set-provider-enabled", () => {
+  test("enabling cloud deepseek warns, updates only enabled, backs up, and never prints secrets", () => {
+    const dir = makeCoreFixture();
+    const providersPath = path.join(dir, "providers.yaml");
+    const originalWithSecret = readText(dir, "providers.yaml").replace(
+      "      key_env: DEEPSEEK_API_KEY\n",
+      '      key_env: DEEPSEEK_API_KEY\n      token: "super-secret-value-should-not-print"\n',
+    );
+    expect(originalWithSecret).toContain("super-secret-value-should-not-print");
+    writeText(dir, "providers.yaml", originalWithSecret);
+    const beforeBytes = readBytes(dir, "providers.yaml");
+    const original = parse(originalWithSecret) as any;
+
+    const result = runConfig([
+      "set-provider-enabled",
+      "deepseek",
+      "--enabled",
+      "true",
+      "--core",
+      dir,
+    ]);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+    const output = JSON.parse(result.stdout) as any;
+    expect(output.changed).toBe(true);
+    expect(output.dryRun).toBe(false);
+    expect(output.file).toBe(providersPath);
+    expect(output.diff).toContain("--- a/providers.yaml\n+++ b/providers.yaml\n");
+    expect(output.diff).toMatch(/^-    enabled: false$/m);
+    expect(output.diff).toMatch(/^\+    enabled: true$/m);
+    expect(Array.isArray(output.warnings)).toBe(true);
+    const warning = output.warnings.find(
+      (entry: any) => entry.code === "provider.cloud_egress",
+    );
+    expect(warning).toBeDefined();
+    expect(warning.message).toMatch(/cloud|external/i);
+    expect(warning.message).toMatch(/host/i);
+    expect(warning.message).toMatch(/allowed_with_warning/i);
+    expect(warning.message).toMatch(/redaction/i);
+    expect(result.stdout).not.toContain("super-secret-value-should-not-print");
+    expect(result.stdout).not.toContain("DEEPSEEK_API_KEY");
+
+    expect(typeof output.backupPath).toBe("string");
+    expect(path.dirname(output.backupPath)).toBe(dir);
+    expect(path.basename(output.backupPath)).toMatch(
+      /^providers\.yaml\.bak-pre-alh-\d{8}T\d{6}Z$/,
+    );
+    expect(readFileSync(output.backupPath).equals(beforeBytes)).toBe(true);
+
+    const afterBytes = readBytes(dir, "providers.yaml");
+    const afterText = readText(dir, "providers.yaml");
+    expect(output.beforeSha256).toBe(sha256(beforeBytes));
+    expect(output.afterSha256).toBe(sha256(afterBytes));
+
+    const updated = parse(afterText) as any;
+    expect(updated.providers.deepseek.enabled).toBe(true);
+    const expected = JSON.parse(JSON.stringify(original));
+    expected.providers.deepseek.enabled = true;
+    expect(updated).toEqual(expected);
+    expect(afterText).toContain("# core/providers.yaml");
+    expect(afterText).toContain("# Discovery, auth y locality de providers.");
+  });
+
+  test("dry-run with --enabled=true previews the warning without writing or backup", () => {
+    const dir = makeCoreFixture();
+    const beforeBytes = readBytes(dir, "providers.yaml");
+    const result = runConfig([
+      "set-provider-enabled",
+      "--enabled=true",
+      "deepseek",
+      "--dry-run",
+      `--core=${dir}`,
+    ]);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+    const output = JSON.parse(result.stdout) as any;
+    expect(output.changed).toBe(true);
+    expect(output.dryRun).toBe(true);
+    expect(output.diff).toContain("--- a/providers.yaml\n+++ b/providers.yaml\n");
+    expect(output.warnings.some((entry: any) => entry.code === "provider.cloud_egress")).toBe(true);
+    expect("backupPath" in output).toBe(false);
+    expect(readBytes(dir, "providers.yaml").equals(beforeBytes)).toBe(true);
+    expect(backupNames(dir, "providers.yaml")).toEqual([]);
+  });
+
+  test("disabling a provider works without warning, and enabling local provider does not warn", () => {
+    const dir = makeCoreFixture();
+    const beforeBytes = readBytes(dir, "providers.yaml");
+    const disabled = runConfig([
+      "set-provider-enabled",
+      "opencode-go",
+      "--enabled",
+      "false",
+      "--core",
+      dir,
+    ]);
+    expect(disabled.status).toBe(0);
+    expect(disabled.stderr).toBe("");
+    const output = JSON.parse(disabled.stdout) as any;
+    expect(output.changed).toBe(true);
+    expect("warnings" in output).toBe(false);
+    expect(output.diff).toMatch(/^-    enabled: true$/m);
+    expect(output.diff).toMatch(/^\+    enabled: false$/m);
+    const updated = parse(readText(dir, "providers.yaml")) as any;
+    expect(updated.providers["opencode-go"].enabled).toBe(false);
+    const backups = backupNames(dir, "providers.yaml");
+    expect(backups.length).toBe(1);
+    expect(readFileSync(path.join(dir, backups[0]!)).equals(beforeBytes)).toBe(true);
+
+    const localDir = makeCoreFixture();
+    rewriteYaml(localDir, "providers.yaml", (doc) => {
+      doc.providers.strata.enabled = false;
+    });
+    const local = runConfig([
+      "set-provider-enabled",
+      "strata",
+      "--enabled",
+      "true",
+      "--core",
+      localDir,
+    ]);
+    expect(local.status).toBe(0);
+    expect(local.stderr).toBe("");
+    const localOutput = JSON.parse(local.stdout) as any;
+    expect(localOutput.changed).toBe(true);
+    expect("warnings" in localOutput).toBe(false);
+    expect(parse(readText(localDir, "providers.yaml")).providers.strata.enabled).toBe(true);
+  });
+
+  test("setting the same value is a no-op without write or additional backup", () => {
+    const dir = makeCoreFixture();
+    const beforeBytes = readBytes(dir, "providers.yaml");
+    const noop = runConfig([
+      "set-provider-enabled",
+      "deepseek",
+      "--enabled",
+      "false",
+      "--core",
+      dir,
+    ]);
+    expect(noop.status).toBe(0);
+    expect(noop.stderr).toBe("");
+    const noopOutput = JSON.parse(noop.stdout) as any;
+    expect(noopOutput.changed).toBe(false);
+    expect(noopOutput.dryRun).toBe(false);
+    expect(noopOutput.diff).toBe("");
+    expect(noopOutput.beforeSha256).toBe(sha256(beforeBytes));
+    expect(noopOutput.afterSha256).toBe(noopOutput.beforeSha256);
+    expect("backupPath" in noopOutput).toBe(false);
+    expect(readBytes(dir, "providers.yaml").equals(beforeBytes)).toBe(true);
+    expect(backupNames(dir, "providers.yaml")).toEqual([]);
+
+    const enable = runConfig([
+      "set-provider-enabled",
+      "deepseek",
+      "--enabled",
+      "true",
+      "--core",
+      dir,
+    ]);
+    expect(enable.status).toBe(0);
+    expect(backupNames(dir, "providers.yaml").length).toBe(1);
+    const afterEnable = readBytes(dir, "providers.yaml");
+
+    const sameAgain = runConfig([
+      "set-provider-enabled",
+      "deepseek",
+      "--enabled",
+      "true",
+      "--core",
+      dir,
+    ]);
+    expect(sameAgain.status).toBe(0);
+    expect(sameAgain.stderr).toBe("");
+    const sameOutput = JSON.parse(sameAgain.stdout) as any;
+    expect(sameOutput.changed).toBe(false);
+    expect(sameOutput.diff).toBe("");
+    expect(sameOutput.beforeSha256).toBe(sha256(afterEnable));
+    expect(sameOutput.afterSha256).toBe(sameOutput.beforeSha256);
+    expect("backupPath" in sameOutput).toBe(false);
+    expect(readBytes(dir, "providers.yaml").equals(afterEnable)).toBe(true);
+    expect(backupNames(dir, "providers.yaml").length).toBe(1);
+  });
+
+  test("rejects invalid booleans, missing flags, unknown providers, and extra arguments", () => {
+    const cases: Array<{ args: string[]; pattern: RegExp }> = [
+      {
+        args: ["set-provider-enabled", "deepseek", "--enabled", "yes"],
+        pattern: /enabled|boolean|true|false/i,
+      },
+      {
+        args: ["set-provider-enabled", "deepseek"],
+        pattern: /enabled|required/i,
+      },
+      {
+        args: ["set-provider-enabled", "ghost", "--enabled", "true"],
+        pattern: /not found|provider/i,
+      },
+      {
+        args: [
+          "set-provider-enabled",
+          "deepseek",
+          "--enabled",
+          "true",
+          "--bogus",
+        ],
+        pattern: /unknown option/i,
+      },
+      {
+        args: [
+          "set-provider-enabled",
+          "deepseek",
+          "strata",
+          "--enabled",
+          "true",
+        ],
+        pattern: /positional|argument|provider id|unexpected/i,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const dir = makeCoreFixture();
+      const beforeBytes = readBytes(dir, "providers.yaml");
+      expectCliError(
+        runConfig([...testCase.args, "--core", dir]),
+        testCase.pattern,
+      );
+      expect(readBytes(dir, "providers.yaml").equals(beforeBytes)).toBe(true);
+      expect(backupNames(dir, "providers.yaml")).toEqual([]);
+    }
+  });
+
+  test("candidate validation rejects pre-existing errors in other config files", () => {
+    const dir = makeCoreFixture();
+    rewriteYaml(dir, "roles.yaml", (doc) => {
+      doc.roles[0].model_ref = "opencode-go/ghost";
+    });
+    const beforeProviders = readBytes(dir, "providers.yaml");
+    const beforeRoles = readBytes(dir, "roles.yaml");
+    expectCliError(
+      runConfig([
+        "set-provider-enabled",
+        "deepseek",
+        "--enabled",
+        "true",
+        "--core",
+        dir,
+      ]),
+      /validation|unknown model|roles\.unknown_model_ref/i,
+    );
+    expect(readBytes(dir, "providers.yaml").equals(beforeProviders)).toBe(true);
+    expect(readBytes(dir, "roles.yaml").equals(beforeRoles)).toBe(true);
+    expect(backupNames(dir, "providers.yaml")).toEqual([]);
+  });
+});
+
+describe("surgical byte preservation on real core fixtures", () => {
+  test("provider enable and disable diffs contain only the enabled line hunk", () => {
+    const dir = makeCoreFixture();
+    const beforeText = readText(dir, "providers.yaml");
+    const beforeLines = beforeText.split("\n");
+    const enabledIndex = beforeLines.findIndex(
+      (line) => line === "    enabled: false",
+    );
+    expect(enabledIndex).toBeGreaterThan(0);
+
+    const dry = runConfig([
+      "set-provider-enabled",
+      "deepseek",
+      "--enabled",
+      "true",
+      "--dry-run",
+      "--core",
+      dir,
+    ]);
+    expect(dry.status).toBe(0);
+    expect(dry.stderr).toBe("");
+    const dryOutput = JSON.parse(dry.stdout) as any;
+    expect(dryOutput.diff).not.toContain("review: strata");
+    expect(dryOutput.diff).not.toContain("T2 arranca local");
+    expect((dryOutput.diff.match(/^@@ /gm) ?? []).length).toBe(1);
+    const dryChanged = dryOutput.diff
+      .split("\n")
+      .filter(
+        (line: string) =>
+          (line.startsWith("+") && !line.startsWith("+++")) ||
+          (line.startsWith("-") && !line.startsWith("---")),
+      );
+    expect(dryChanged).toEqual(["-    enabled: false", "+    enabled: true"]);
+    expect(readText(dir, "providers.yaml")).toBe(beforeText);
+
+    const real = runConfig([
+      "set-provider-enabled",
+      "deepseek",
+      "--enabled",
+      "true",
+      "--core",
+      dir,
+    ]);
+    expect(real.status).toBe(0);
+    expect(real.stderr).toBe("");
+    const realOutput = JSON.parse(real.stdout) as any;
+    expect(realOutput.diff).toBe(dryOutput.diff);
+    const afterLines = readText(dir, "providers.yaml").split("\n");
+    expect(afterLines.length).toBe(beforeLines.length);
+    const changedIndexes = beforeLines
+      .map((line, index) => (line === afterLines[index] ? -1 : index))
+      .filter((index) => index !== -1);
+    expect(changedIndexes).toEqual([enabledIndex]);
+    expect(afterLines[enabledIndex]).toBe("    enabled: true");
+
+    const disableDir = makeCoreFixture();
+    const disableBefore = readText(disableDir, "providers.yaml");
+    const disableDry = runConfig([
+      "set-provider-enabled",
+      "opencode-go",
+      "--enabled",
+      "false",
+      "--dry-run",
+      "--core",
+      disableDir,
+    ]);
+    expect(disableDry.status).toBe(0);
+    expect(disableDry.stderr).toBe("");
+    const disableOutput = JSON.parse(disableDry.stdout) as any;
+    expect(disableOutput.diff).not.toContain("review: strata");
+    expect(disableOutput.diff).not.toContain("T2 arranca local");
+    expect((disableOutput.diff.match(/^@@ /gm) ?? []).length).toBe(1);
+    const disableChanged = disableOutput.diff
+      .split("\n")
+      .filter(
+        (line: string) =>
+          (line.startsWith("+") && !line.startsWith("+++")) ||
+          (line.startsWith("-") && !line.startsWith("---")),
+      );
+    expect(disableChanged).toEqual(["-    enabled: true", "+    enabled: false"]);
+    expect(readText(disableDir, "providers.yaml")).toBe(disableBefore);
+  });
+
+  test("set-model compaction diff changes only the compaction line and keeps inline comments", () => {
+    const dir = makeCoreFixture();
+    const beforeText = readText(dir, "models.yaml");
+    const beforeLines = beforeText.split("\n");
+    const compactionIndex = beforeLines.findIndex(
+      (line) => line === '    compaction: "1m"',
+    );
+    expect(compactionIndex).toBeGreaterThan(0);
+
+    const dry = runConfig([
+      "set-model",
+      "strata/strata-qwen4-1m",
+      "--compaction",
+      "p4-256k",
+      "--dry-run",
+      "--core",
+      dir,
+    ]);
+    expect(dry.status).toBe(0);
+    expect(dry.stderr).toBe("");
+    const dryOutput = JSON.parse(dry.stdout) as any;
+    for (const token of [
+      "override",
+      "provider_catalog",
+      "snapshot",
+      "# explícito",
+      "# GET",
+      "_meta.fetched_at",
+    ]) {
+      expect(dryOutput.diff).not.toContain(token);
+    }
+    expect((dryOutput.diff.match(/^@@ /gm) ?? []).length).toBe(1);
+    const dryChanged = dryOutput.diff
+      .split("\n")
+      .filter(
+        (line: string) =>
+          (line.startsWith("+") && !line.startsWith("+++")) ||
+          (line.startsWith("-") && !line.startsWith("---")),
+      );
+    expect(dryChanged).toEqual([
+      '-    compaction: "1m"',
+      "+    compaction: p4-256k",
+    ]);
+    expect(readText(dir, "models.yaml")).toBe(beforeText);
+
+    const real = runConfig([
+      "set-model",
+      "strata/strata-qwen4-1m",
+      "--compaction",
+      "p4-256k",
+      "--core",
+      dir,
+    ]);
+    expect(real.status).toBe(0);
+    expect(real.stderr).toBe("");
+    const afterText = readText(dir, "models.yaml");
+    const afterLines = afterText.split("\n");
+    expect(afterLines.length).toBe(beforeLines.length);
+    const changedIndexes = beforeLines
+      .map((line, index) => (line === afterLines[index] ? -1 : index))
+      .filter((index) => index !== -1);
+    expect(changedIndexes).toEqual([compactionIndex]);
+    expect(afterLines[compactionIndex]).toBe("    compaction: p4-256k");
+    expect(afterText).toContain("    - override          # explícito, fechado y registrado");
+    expect(afterText).toContain(
+      "    - provider_catalog  # GET https://opencode.ai/inference/go/v1/models (TTL)",
+    );
+    expect(afterText).toContain(
+      "    - snapshot          # core/catalog/go.catalog.json (_meta.fetched_at)",
+    );
+  });
+
+  test("set-model fallbacks changes only fallback lines and preserves inline comment spacing", () => {
+    const dir = makeCoreFixture();
+    const beforeText = readText(dir, "models.yaml");
+    const beforeLines = beforeText.split("\n");
+    const fallbacksIndex = beforeLines.findIndex(
+      (line, index) =>
+        line === "    fallbacks:" &&
+        beforeLines[index + 1] === "      - opencode-go/deepseek-v4-pro" &&
+        beforeLines[index + 2] === "      - opencode-go/hy4-flash",
+    );
+    expect(fallbacksIndex).toBeGreaterThan(0);
+    const commentLinesBefore = beforeLines.filter((line) => line.includes("#"));
+
+    const dry = runConfig([
+      "set-model",
+      "opencode-go/deepseek-v4.1-flash",
+      "--fallbacks",
+      "strata/strata-qwen4-1m",
+      "--dry-run",
+      "--core",
+      dir,
+    ]);
+    expect(dry.status).toBe(0);
+    expect(dry.stderr).toBe("");
+    const dryOutput = JSON.parse(dry.stdout) as any;
+    for (const token of [
+      "# explícito",
+      "# GET",
+      "_meta.fetched_at",
+      "review: strata",
+    ]) {
+      expect(dryOutput.diff).not.toContain(token);
+    }
+    expect((dryOutput.diff.match(/^@@ /gm) ?? []).length).toBe(1);
+    const dryChanged = dryOutput.diff
+      .split("\n")
+      .filter(
+        (line: string) =>
+          (line.startsWith("+") && !line.startsWith("+++")) ||
+          (line.startsWith("-") && !line.startsWith("---")),
+      );
+    expect(dryChanged).toEqual([
+      "-      - opencode-go/deepseek-v4-pro",
+      "-      - opencode-go/hy4-flash",
+      "+      - strata/strata-qwen4-1m",
+    ]);
+    expect(readText(dir, "models.yaml")).toBe(beforeText);
+
+    const real = runConfig([
+      "set-model",
+      "opencode-go/deepseek-v4.1-flash",
+      "--fallbacks",
+      "strata/strata-qwen4-1m",
+      "--core",
+      dir,
+    ]);
+    expect(real.status).toBe(0);
+    expect(real.stderr).toBe("");
+    const afterText = readText(dir, "models.yaml");
+    const afterLines = afterText.split("\n");
+    expect(afterLines.length).toBe(beforeLines.length - 1);
+    expect(afterLines[fallbacksIndex]).toBe("    fallbacks:");
+    expect(afterLines[fallbacksIndex + 1]).toBe("      - strata/strata-qwen4-1m");
+    expect(afterLines.slice(0, fallbacksIndex + 1)).toEqual(
+      beforeLines.slice(0, fallbacksIndex + 1),
+    );
+    expect(afterLines.slice(fallbacksIndex + 2)).toEqual(
+      beforeLines.slice(fallbacksIndex + 3),
+    );
+    const commentLinesAfter = afterLines.filter((line) => line.includes("#"));
+    expect(commentLinesAfter).toEqual(commentLinesBefore);
+    expect(afterText).toContain(
+      "    - override          # explícito, fechado y registrado",
+    );
+    expect(afterText).toContain(
+      "    - provider_catalog  # GET https://opencode.ai/inference/go/v1/models (TTL)",
+    );
+    expect(afterText).toContain(
+      "    - snapshot          # core/catalog/go.catalog.json (_meta.fetched_at)",
+    );
+
+    const updated = parse(afterText) as any;
+    const model = updated.models.find(
+      (entry: any) => entry.id === "opencode-go/deepseek-v4.1-flash",
+    );
+    expect(model.fallbacks).toEqual(["strata/strata-qwen4-1m"]);
+  });
+});
+
+describe("config help and dispatch compatibility", () => {
+  test("help lists the new config commands and keeps install-open-code help", () => {
+    const result = runCli(["--help"]);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toContain("usage: alh <command> [options]");
+    expect(result.stdout).toContain("config install-open-code");
+    expect(result.stdout).toContain("~/.config/opencode/opencode.json");
+    for (const command of [
+      "config roles",
+      "config models",
+      "config providers",
+      "config validate",
+      "config set-role",
+      "config set-model",
+      "config set-provider-enabled",
+    ]) {
+      expect(result.stdout).toContain(command);
+    }
+  });
+
+  test("unknown config subcommand keeps the existing error behavior", () => {
+    const result = runConfig(["bogus"]);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toMatch(/^error: /);
+    expect(result.stderr).toContain("unknown config command: bogus");
+  });
+});

@@ -25,6 +25,20 @@ commands:
   config install-open-code [options]
                           install alh agents into the OpenCode config
                           (default config: ~/.config/opencode/opencode.json)
+  config roles [--core <dir>]
+                          print parsed roles.yaml as JSON
+  config models [--core <dir>]
+                          print parsed models.yaml as JSON
+  config providers [--core <dir>]
+                          print parsed providers.yaml as JSON
+  config validate [--core <dir>]
+                          validate roles, models, and providers configuration
+  config set-role <role-id> [--model <ref>] [--tier <level>] [--active <true|false>] [--dry-run] [--no-backup]
+                          update a role field with diff preview and backup
+  config set-model <model-id> [--compaction <value>] [--fallbacks <id,id,...>] [--dry-run] [--no-backup]
+                          update model compaction or fallbacks with diff preview and backup
+  config set-provider-enabled <provider-id> --enabled <true|false> [--dry-run] [--no-backup]
+                          enable or disable a provider with diff preview and backup
 
 options:
   --cwd <dir>             repository directory (default: cwd)

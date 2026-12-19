@@ -1,13 +1,36 @@
 import { homedir } from "node:os";
 import * as path from "node:path";
+import { parseConfigArgs, requireSinglePositional } from "../config/args";
+import {
+  readConfigDocument,
+  setModel,
+  setProviderEnabled,
+  setRole,
+  type SetModelInput,
+  type SetProviderEnabledInput,
+  type SetRoleInput,
+} from "../config/management";
 import { installAlhOpenCodeConfig } from "../config/opencode-install";
+import {
+  CONFIG_FILE_NAMES,
+  validateCoreDir,
+} from "../config/validation";
 
 const DEFAULT_CONFIG = "~/.config/opencode/opencode.json";
+const DEFAULT_CORE_DIR = path.resolve(import.meta.dir, "..", "..", "core");
 
 function expandHome(value: string): string {
   if (value === "~") return homedir();
   if (value.startsWith("~/")) return path.join(homedir(), value.slice(2));
   return value;
+}
+
+function resolveCoreDir(value: string | undefined): string {
+  return path.resolve(expandHome(value ?? DEFAULT_CORE_DIR));
+}
+
+function writeJson(value: unknown): void {
+  process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
 }
 
 function optionValue(
@@ -69,13 +92,170 @@ function parseInstallOpenCodeArgs(args: readonly string[]): InstallOpenCodeOptio
   return { configPath, coreDir, dryRun, backup };
 }
 
+function parseCoreOnlyArgs(args: readonly string[]): string {
+  const parsed = parseConfigArgs(args, ["--core"]);
+  if (parsed.positionals.length > 0) {
+    throw new Error(`unexpected argument: ${parsed.positionals[0]}`);
+  }
+  return resolveCoreDir(parsed.values["--core"]);
+}
+
+function runReadConfigCommand(
+  command: "roles" | "models" | "providers",
+  args: readonly string[],
+): number {
+  const coreDir = parseCoreOnlyArgs(args);
+  const result = readConfigDocument(coreDir, CONFIG_FILE_NAMES[command]);
+  writeJson(result);
+  return 0;
+}
+
+function runValidateConfigCommand(args: readonly string[]): number {
+  const coreDir = parseCoreOnlyArgs(args);
+  const result = validateCoreDir(coreDir);
+  writeJson(result);
+  return 0;
+}
+
+function runSetRoleCommand(args: readonly string[]): number {
+  const parsed = parseConfigArgs(
+    args,
+    ["--core", "--model", "--tier", "--active"],
+    ["--dry-run", "--no-backup"],
+  );
+  const roleId = requireSinglePositional(parsed.positionals, "role id");
+  const model = parsed.values["--model"];
+  const tierRaw = parsed.values["--tier"];
+  const activeRaw = parsed.values["--active"];
+
+  if (model === undefined && tierRaw === undefined && activeRaw === undefined) {
+    throw new Error("set-role requires at least one of --model, --tier, or --active");
+  }
+  if (model !== undefined && model.trim().length === 0) {
+    throw new Error("--model requires a non-empty value");
+  }
+
+  let tier: SetRoleInput["tier"];
+  if (tierRaw !== undefined) {
+    if (tierRaw !== "lead" && tierRaw !== "review" && tierRaw !== "exec") {
+      throw new Error("--tier must be one of lead, review, exec");
+    }
+    tier = tierRaw;
+  }
+
+  let active: boolean | undefined;
+  if (activeRaw !== undefined) {
+    if (activeRaw !== "true" && activeRaw !== "false") {
+      throw new Error("--active must be true or false");
+    }
+    active = activeRaw === "true";
+  }
+
+  const input: SetRoleInput = {
+    coreDir: resolveCoreDir(parsed.values["--core"]),
+    roleId,
+    dryRun: parsed.switches.has("--dry-run"),
+    backup: !parsed.switches.has("--no-backup"),
+  };
+  if (model !== undefined) input.model = model;
+  if (tier !== undefined) input.tier = tier;
+  if (active !== undefined) input.active = active;
+
+  writeJson(setRole(input));
+  return 0;
+}
+
+function runSetModelCommand(args: readonly string[]): number {
+  const parsed = parseConfigArgs(
+    args,
+    ["--core", "--compaction", "--fallbacks"],
+    ["--dry-run", "--no-backup"],
+  );
+  const modelId = requireSinglePositional(parsed.positionals, "model id");
+  const compaction = parsed.values["--compaction"];
+  const fallbacksRaw = parsed.values["--fallbacks"];
+
+  if (compaction === undefined && fallbacksRaw === undefined) {
+    throw new Error("set-model requires at least one of --compaction or --fallbacks");
+  }
+  if (compaction !== undefined && compaction.trim().length === 0) {
+    throw new Error("--compaction requires a non-empty value");
+  }
+
+  let fallbacks: string[] | undefined;
+  if (fallbacksRaw !== undefined) {
+    const items = fallbacksRaw.split(",").map((item) => item.trim());
+    if (items.length === 0 || items.some((item) => item.length === 0)) {
+      throw new Error("--fallbacks must contain non-empty model ids");
+    }
+    fallbacks = items;
+  }
+
+  const input: SetModelInput = {
+    coreDir: resolveCoreDir(parsed.values["--core"]),
+    modelId,
+    dryRun: parsed.switches.has("--dry-run"),
+    backup: !parsed.switches.has("--no-backup"),
+  };
+  if (compaction !== undefined) input.compaction = compaction;
+  if (fallbacks !== undefined) input.fallbacks = fallbacks;
+
+  writeJson(setModel(input));
+  return 0;
+}
+
+function runSetProviderEnabledCommand(args: readonly string[]): number {
+  const parsed = parseConfigArgs(
+    args,
+    ["--core", "--enabled"],
+    ["--dry-run", "--no-backup"],
+  );
+  const providerId = requireSinglePositional(parsed.positionals, "provider id");
+  const enabledRaw = parsed.values["--enabled"];
+  if (enabledRaw === undefined) {
+    throw new Error("set-provider-enabled requires --enabled true|false");
+  }
+  if (enabledRaw !== "true" && enabledRaw !== "false") {
+    throw new Error("--enabled must be true or false");
+  }
+
+  const input: SetProviderEnabledInput = {
+    coreDir: resolveCoreDir(parsed.values["--core"]),
+    providerId,
+    enabled: enabledRaw === "true",
+    dryRun: parsed.switches.has("--dry-run"),
+    backup: !parsed.switches.has("--no-backup"),
+  };
+
+  writeJson(setProviderEnabled(input));
+  return 0;
+}
+
 export function runConfigCommand(args: readonly string[]): number {
   const subcommand = args[0];
-  if (subcommand !== "install-open-code") {
-    throw new Error(`unknown config command: ${subcommand ?? "(missing)"}`);
+  const rest = args.slice(1);
+
+  if (subcommand === "install-open-code") {
+    const options = parseInstallOpenCodeArgs(rest);
+    const result = installAlhOpenCodeConfig(options);
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    return 0;
   }
-  const options = parseInstallOpenCodeArgs(args.slice(1));
-  const result = installAlhOpenCodeConfig(options);
-  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-  return 0;
+  if (subcommand === "roles" || subcommand === "models" || subcommand === "providers") {
+    return runReadConfigCommand(subcommand, rest);
+  }
+  if (subcommand === "validate") {
+    return runValidateConfigCommand(rest);
+  }
+  if (subcommand === "set-role") {
+    return runSetRoleCommand(rest);
+  }
+  if (subcommand === "set-model") {
+    return runSetModelCommand(rest);
+  }
+  if (subcommand === "set-provider-enabled") {
+    return runSetProviderEnabledCommand(rest);
+  }
+
+  throw new Error(`unknown config command: ${subcommand ?? "(missing)"}`);
 }

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { parseDocument } from "yaml";
 import {
   canonicalTargetPath,
   writeFileAtomic,
@@ -18,6 +19,7 @@ export interface OpenCodeAgentConfig {
   description: string;
   mode: "primary" | "subagent";
   hidden?: boolean;
+  model?: string;
   system: string;
   permissions: OpenCodePermissionRule[];
 }
@@ -54,6 +56,45 @@ const PROMPT_FILES = {
   "alh-architect": "architect.md",
 } as const;
 
+const AGENT_ROLE_IDS = {
+  "alh-orchestrator": "orchestrator",
+  "alh-builder": "builder",
+  "alh-verifier": "verifier",
+  "alh-researcher": "researcher",
+  "alh-architect": "architect",
+} as const;
+
+const SECRET_READ_EDIT_GLOBS = [
+  "*.env",
+  "*.env.*",
+  "*.pem",
+  "*.key",
+  "*.p12",
+  "*.pfx",
+  "*id_rsa*",
+  "*id_ed25519*",
+  "*/.ssh/*",
+  "~/.ssh/*",
+  "*/.config/opencode/*",
+  "~/.config/opencode/*",
+  "*/.aws/*",
+  "~/.aws/*",
+  "*/.gnupg/*",
+  "~/.gnupg/*",
+  "*/.git-credentials",
+  "*/.netrc",
+  "*/.npmrc",
+  "*/.pypirc",
+] as const;
+
+const SENSITIVE_EXTERNAL_ROOTS = [
+  "~/.ssh/*",
+  "~/.config/opencode/*",
+  "~/.aws/*",
+  "~/.gnupg/*",
+  "~/.local/state/alh/backups/*",
+] as const;
+
 function isJsonObject(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -76,27 +117,140 @@ function readPrompt(coreDir: string, fileName: string): string {
   return content;
 }
 
+function readRoleModels(coreDir: string): Record<string, string> {
+  const rolesPath = path.join(coreDir, "roles.yaml");
+  let raw: string;
+  try {
+    raw = readFileSync(rolesPath, "utf8");
+  } catch {
+    throw new Error(`Missing or unreadable alh roles file: ${rolesPath}`);
+  }
+
+  let parsed: unknown;
+  try {
+    const document = parseDocument(raw);
+    if (document.errors.length > 0) {
+      throw new Error(document.errors[0]!.message);
+    }
+    parsed = document.toJS();
+  } catch (error) {
+    throw new Error(`Invalid YAML in alh roles file ${rolesPath}: ${messageOf(error)}`);
+  }
+
+  if (!isJsonObject(parsed)) {
+    throw new Error(`Invalid alh roles file ${rolesPath}: expected a mapping at the root`);
+  }
+  const rolesValue = parsed["roles"];
+  if (!Array.isArray(rolesValue)) {
+    throw new Error(`Invalid alh roles file ${rolesPath}: missing "roles" array`);
+  }
+
+  const seenIds = new Set<string>();
+  const rolesById = new Map<string, JsonObject>();
+  for (const entry of rolesValue) {
+    if (!isJsonObject(entry)) {
+      throw new Error(`Invalid role entry in alh roles file ${rolesPath}: expected a mapping`);
+    }
+    const id = entry["id"];
+    if (typeof id !== "string" || id.trim().length === 0) {
+      throw new Error(
+        `Invalid role id in alh roles file ${rolesPath}: expected a non-empty string`,
+      );
+    }
+    if (seenIds.has(id)) {
+      throw new Error(`Duplicate role id "${id}" in alh roles file ${rolesPath}`);
+    }
+    seenIds.add(id);
+    rolesById.set(id, entry);
+  }
+
+  const models: Record<string, string> = {};
+  for (const roleId of Object.values(AGENT_ROLE_IDS)) {
+    const role = rolesById.get(roleId);
+    if (role === undefined) {
+      throw new Error(`Missing role "${roleId}" in alh roles file ${rolesPath}`);
+    }
+    const modelRef = role["model_ref"];
+    if (typeof modelRef !== "string" || modelRef.trim().length === 0) {
+      throw new Error(
+        `Invalid model_ref for role "${roleId}" in alh roles file ${rolesPath}: expected a non-empty string`,
+      );
+    }
+    models[roleId] = modelRef.trim();
+  }
+  return models;
+}
+
+function secretPermissionRules(allowExampleEdit: boolean): OpenCodePermissionRule[] {
+  const rules: OpenCodePermissionRule[] = [
+    ...SECRET_READ_EDIT_GLOBS.map((resource) => ({
+      action: "read",
+      resource,
+      effect: "deny" as const,
+    })),
+    ...SECRET_READ_EDIT_GLOBS.map((resource) => ({
+      action: "edit",
+      resource,
+      effect: "deny" as const,
+    })),
+    { action: "read", resource: "*.env.example", effect: "allow" },
+  ];
+  if (allowExampleEdit) {
+    rules.push({ action: "edit", resource: "*.env.example", effect: "allow" });
+  }
+  return rules;
+}
+
+function externalDirectoryPermissionRules(): OpenCodePermissionRule[] {
+  return [
+    { action: "external_directory", resource: "*", effect: "ask" },
+    ...SENSITIVE_EXTERNAL_ROOTS.map((resource) => ({
+      action: "external_directory",
+      resource,
+      effect: "deny" as const,
+    })),
+  ];
+}
+
+function shellGitPermissionRules(agentId: keyof typeof AGENT_ROLE_IDS): OpenCodePermissionRule[] {
+  if (agentId === "alh-orchestrator") {
+    return [
+      { action: "shell", resource: "git push *", effect: "deny" },
+      { action: "shell", resource: "git commit *", effect: "allow" },
+    ];
+  }
+  return [
+    { action: "shell", resource: "git commit *", effect: "deny" },
+    { action: "shell", resource: "git push *", effect: "deny" },
+  ];
+}
+
 export function buildAlhAgents(coreDir: string): AlhAgentSet {
   const orchestratorPrompt = readPrompt(coreDir, PROMPT_FILES["alh-orchestrator"]);
   const builderPrompt = readPrompt(coreDir, PROMPT_FILES["alh-builder"]);
   const verifierPrompt = readPrompt(coreDir, PROMPT_FILES["alh-verifier"]);
   const researcherPrompt = readPrompt(coreDir, PROMPT_FILES["alh-researcher"]);
   const architectPrompt = readPrompt(coreDir, PROMPT_FILES["alh-architect"]);
+  const roleModels = readRoleModels(coreDir);
 
   const agents: Record<string, OpenCodeAgentConfig> = {
     "alh-orchestrator": {
       description:
         "Coordinates coding work in OpenCode: clarifies user decisions, plans, delegates to alh subagents, verifies outcomes, and reports results.",
       mode: "primary",
+      model: roleModels[AGENT_ROLE_IDS["alh-orchestrator"]]!,
       system: orchestratorPrompt,
       permissions: [
         { action: "question", resource: "*", effect: "allow" },
-        { action: "edit", resource: "*", effect: "deny" },
         { action: "subagent", resource: "*", effect: "deny" },
         { action: "subagent", resource: "alh-builder", effect: "allow" },
         { action: "subagent", resource: "alh-verifier", effect: "allow" },
         { action: "subagent", resource: "alh-researcher", effect: "allow" },
         { action: "subagent", resource: "alh-architect", effect: "allow" },
+        ...secretPermissionRules(false),
+        ...externalDirectoryPermissionRules(),
+        ...shellGitPermissionRules("alh-orchestrator"),
+        { action: "edit", resource: "*", effect: "deny" },
       ],
     },
     "alh-builder": {
@@ -104,10 +258,14 @@ export function buildAlhAgents(coreDir: string): AlhAgentSet {
         "Single writer for a bounded alh task: implements the change and tests, runs checks, and returns a structured handoff.",
       mode: "subagent",
       hidden: true,
+      model: roleModels[AGENT_ROLE_IDS["alh-builder"]]!,
       system: builderPrompt,
       permissions: [
         { action: "question", resource: "*", effect: "deny" },
         { action: "subagent", resource: "*", effect: "deny" },
+        ...secretPermissionRules(true),
+        ...externalDirectoryPermissionRules(),
+        ...shellGitPermissionRules("alh-builder"),
       ],
     },
     "alh-verifier": {
@@ -115,22 +273,30 @@ export function buildAlhAgents(coreDir: string): AlhAgentSet {
         "Independent read-only alh verifier: checks acceptance criteria, diff, tests, and evidence, and returns a binding verdict.",
       mode: "subagent",
       hidden: true,
+      model: roleModels[AGENT_ROLE_IDS["alh-verifier"]]!,
       system: verifierPrompt,
       permissions: [
         { action: "question", resource: "*", effect: "deny" },
-        { action: "edit", resource: "*", effect: "deny" },
         { action: "subagent", resource: "*", effect: "deny" },
+        ...secretPermissionRules(false),
+        ...externalDirectoryPermissionRules(),
+        ...shellGitPermissionRules("alh-verifier"),
+        { action: "edit", resource: "*", effect: "deny" },
       ],
     },
     "alh-researcher": {
       description: "Read-only alh researcher: answers a bounded question with cited evidence.",
       mode: "subagent",
       hidden: true,
+      model: roleModels[AGENT_ROLE_IDS["alh-researcher"]]!,
       system: researcherPrompt,
       permissions: [
         { action: "question", resource: "*", effect: "deny" },
-        { action: "edit", resource: "*", effect: "deny" },
         { action: "subagent", resource: "*", effect: "deny" },
+        ...secretPermissionRules(false),
+        ...externalDirectoryPermissionRules(),
+        ...shellGitPermissionRules("alh-researcher"),
+        { action: "edit", resource: "*", effect: "deny" },
       ],
     },
     "alh-architect": {
@@ -138,12 +304,16 @@ export function buildAlhAgents(coreDir: string): AlhAgentSet {
         "Read-only alh architect: produces decision-ready design options, tradeoffs, and a recommendation.",
       mode: "subagent",
       hidden: true,
+      model: roleModels[AGENT_ROLE_IDS["alh-architect"]]!,
       system: architectPrompt,
       permissions: [
         { action: "question", resource: "*", effect: "deny" },
-        { action: "edit", resource: "*", effect: "deny" },
-        { action: "shell", resource: "*", effect: "deny" },
         { action: "subagent", resource: "*", effect: "deny" },
+        ...secretPermissionRules(false),
+        ...externalDirectoryPermissionRules(),
+        ...shellGitPermissionRules("alh-architect"),
+        { action: "shell", resource: "*", effect: "deny" },
+        { action: "edit", resource: "*", effect: "deny" },
       ],
     },
   };

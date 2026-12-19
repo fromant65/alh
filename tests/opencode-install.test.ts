@@ -49,6 +49,62 @@ const PROMPT_FILES: Record<string, string> = {
   "alh-researcher": "researcher.md",
   "alh-architect": "architect.md",
 };
+const ROLE_IDS: Record<string, string> = {
+  "alh-orchestrator": "orchestrator",
+  "alh-builder": "builder",
+  "alh-verifier": "verifier",
+  "alh-researcher": "researcher",
+  "alh-architect": "architect",
+};
+const PROJECTED_MODELS: Record<string, string> = {
+  "alh-orchestrator": "opencode-go/deepseek-v4.1-flash",
+  "alh-builder": "strata/strata-qwen4-1m",
+  "alh-verifier": "strata/strata-qwen4-1m",
+  "alh-researcher": "strata/strata-qwen4-1m",
+  "alh-architect": "opencode-go/deepseek-v4.1-flash",
+};
+const DEFAULT_ROLE_MODELS: Record<string, string> = {
+  orchestrator: "opencode-go/deepseek-v4.1-flash",
+  builder: "strata/strata-qwen4-1m",
+  verifier: "strata/strata-qwen4-1m",
+  researcher: "strata/strata-qwen4-1m",
+  architect: "opencode-go/deepseek-v4.1-flash",
+};
+const READ_ONLY_AGENT_IDS = [
+  "alh-orchestrator",
+  "alh-verifier",
+  "alh-researcher",
+  "alh-architect",
+] as const;
+const SECRET_GLOBS = [
+  "*.env",
+  "*.env.*",
+  "*.pem",
+  "*.key",
+  "*.p12",
+  "*.pfx",
+  "*id_rsa*",
+  "*id_ed25519*",
+  "*/.ssh/*",
+  "~/.ssh/*",
+  "*/.config/opencode/*",
+  "~/.config/opencode/*",
+  "*/.aws/*",
+  "~/.aws/*",
+  "*/.gnupg/*",
+  "~/.gnupg/*",
+  "*/.git-credentials",
+  "*/.netrc",
+  "*/.npmrc",
+  "*/.pypirc",
+] as const;
+const SENSITIVE_EXTERNAL_ROOTS = [
+  "~/.ssh/*",
+  "~/.config/opencode/*",
+  "~/.aws/*",
+  "~/.gnupg/*",
+  "~/.local/state/alh/backups/*",
+] as const;
 
 const tempDirs: string[] = [];
 let originalStateHome: string | undefined;
@@ -98,6 +154,133 @@ function rule(
   return { action, resource, effect };
 }
 
+function secretRules(allowExampleEdit: boolean): OpenCodePermissionRule[] {
+  return [
+    ...SECRET_GLOBS.map((glob) => rule("read", glob, "deny")),
+    ...SECRET_GLOBS.map((glob) => rule("edit", glob, "deny")),
+    rule("read", "*.env.example", "allow"),
+    ...(allowExampleEdit ? [rule("edit", "*.env.example", "allow")] : []),
+  ];
+}
+
+function externalDirectoryRules(): OpenCodePermissionRule[] {
+  return [
+    rule("external_directory", "*", "ask"),
+    ...SENSITIVE_EXTERNAL_ROOTS.map((root) => rule("external_directory", root, "deny")),
+  ];
+}
+
+function shellGitRules(agentId: string): OpenCodePermissionRule[] {
+  if (agentId === "alh-orchestrator") {
+    return [rule("shell", "git push *", "deny"), rule("shell", "git commit *", "allow")];
+  }
+  return [rule("shell", "git commit *", "deny"), rule("shell", "git push *", "deny")];
+}
+
+function expectedPermissions(agentId: string): OpenCodePermissionRule[] {
+  const commonTail = [...externalDirectoryRules(), ...shellGitRules(agentId)];
+  if (agentId === "alh-orchestrator") {
+    return [
+      rule("question", "*", "allow"),
+      rule("subagent", "*", "deny"),
+      rule("subagent", "alh-builder", "allow"),
+      rule("subagent", "alh-verifier", "allow"),
+      rule("subagent", "alh-researcher", "allow"),
+      rule("subagent", "alh-architect", "allow"),
+      ...secretRules(false),
+      ...commonTail,
+      rule("edit", "*", "deny"),
+    ];
+  }
+  if (agentId === "alh-builder") {
+    return [
+      rule("question", "*", "deny"),
+      rule("subagent", "*", "deny"),
+      ...secretRules(true),
+      ...commonTail,
+    ];
+  }
+  if (agentId === "alh-architect") {
+    return [
+      rule("question", "*", "deny"),
+      rule("subagent", "*", "deny"),
+      ...secretRules(false),
+      ...commonTail,
+      rule("shell", "*", "deny"),
+      rule("edit", "*", "deny"),
+    ];
+  }
+  return [
+    rule("question", "*", "deny"),
+    rule("subagent", "*", "deny"),
+    ...secretRules(false),
+    ...commonTail,
+    rule("edit", "*", "deny"),
+  ];
+}
+
+function matchesPermission(pattern: string, resource: string): boolean {
+  if (pattern === "*") return true;
+  const regex = pattern
+    .split("*")
+    .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
+    .join(".*");
+  return new RegExp(`^${regex}$`).test(resource);
+}
+
+function effectivePermission(
+  permissions: readonly OpenCodePermissionRule[],
+  action: string,
+  resource: string,
+): OpenCodePermissionRule["effect"] | "default-allow" {
+  let effect: OpenCodePermissionRule["effect"] | undefined;
+  for (const entry of permissions) {
+    if (entry.action === action && matchesPermission(entry.resource, resource)) {
+      effect = entry.effect;
+    }
+  }
+  return effect ?? "default-allow";
+}
+
+function lastMatchingIndex(
+  permissions: readonly OpenCodePermissionRule[],
+  action: string,
+  resource: string,
+): number {
+  let index = -1;
+  permissions.forEach((entry, position) => {
+    if (entry.action === action && matchesPermission(entry.resource, resource)) {
+      index = position;
+    }
+  });
+  return index;
+}
+
+function writeCustomPrompts(core: string): void {
+  mkdirSync(path.join(core, "opencode"), { recursive: true });
+  for (const file of Object.values(PROMPT_FILES)) {
+    writeFileSync(path.join(core, "opencode", file), `prompt from custom core: ${file}\n`);
+  }
+}
+
+function customRolesYaml(models: Record<string, string>): string {
+  const lines = ["roles:"];
+  for (const [id, model] of Object.entries(models)) {
+    lines.push(`  - id: ${id}`, `    model_ref: ${model}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+function makeCustomCore(rolesContent: string | null): string {
+  const dir = tempDir("alh-opencode-custom-core-");
+  const core = path.join(dir, "core");
+  writeCustomPrompts(core);
+  if (rolesContent !== null) {
+    writeFileSync(path.join(core, "roles.yaml"), rolesContent);
+  }
+  return core;
+}
+
 function runCli(args: readonly string[]) {
   return spawnSync(process.execPath, [cliScript, "config", "install-open-code", ...args], {
     cwd: root,
@@ -115,7 +298,7 @@ function runTopCli(args: readonly string[]) {
 }
 
 describe("buildAlhAgents", () => {
-  test("builds the five native agents with prompts and no model overrides", () => {
+  test("builds the five native agents with prompts and projected role models", () => {
     const set = buildAlhAgents(coreDir);
     expect(Object.keys(set.agents).sort()).toEqual([...AGENT_IDS]);
 
@@ -134,7 +317,7 @@ describe("buildAlhAgents", () => {
       expect(agent!.description.trim().length).toBeGreaterThan(0);
       expect(agent!.description).toContain("alh");
       expect(agent!.description).not.toMatch(/harness/i);
-      expect("model" in agent!).toBe(false);
+      expect(agent!.model).toBe(PROJECTED_MODELS[id]);
       expect("steps" in agent!).toBe(false);
       expect("variant" in agent!).toBe(false);
       if (id !== "alh-orchestrator") {
@@ -147,39 +330,238 @@ describe("buildAlhAgents", () => {
   test("sets exact ordered permissions per role", () => {
     const { agents } = buildAlhAgents(coreDir);
 
-    expect(agents["alh-orchestrator"]!.permissions).toEqual([
-      rule("question", "*", "allow"),
-      rule("edit", "*", "deny"),
-      rule("subagent", "*", "deny"),
-      rule("subagent", "alh-builder", "allow"),
-      rule("subagent", "alh-verifier", "allow"),
-      rule("subagent", "alh-researcher", "allow"),
-      rule("subagent", "alh-architect", "allow"),
-    ]);
-    expect(agents["alh-builder"]!.permissions).toEqual([
-      rule("question", "*", "deny"),
-      rule("subagent", "*", "deny"),
-    ]);
-    for (const id of ["alh-verifier", "alh-researcher"]) {
-      expect(agents[id]!.permissions).toEqual([
-        rule("question", "*", "deny"),
-        rule("edit", "*", "deny"),
-        rule("subagent", "*", "deny"),
-      ]);
+    for (const id of AGENT_IDS) {
+      expect(agents[id]!.permissions).toEqual(expectedPermissions(id));
     }
-    expect(agents["alh-architect"]!.permissions).toEqual([
-      rule("question", "*", "deny"),
-      rule("edit", "*", "deny"),
-      rule("shell", "*", "deny"),
-      rule("subagent", "*", "deny"),
-    ]);
+  });
 
-    const builderActions = agents["alh-builder"]!.permissions.map((entry) => entry.action);
-    expect(builderActions).not.toContain("edit");
-    expect(builderActions).not.toContain("shell");
-    for (const id of ["alh-verifier", "alh-researcher"]) {
-      expect(agents[id]!.permissions.some((entry) => entry.action === "shell")).toBe(false);
+  test("hardens secrets, external directories, and shell git writes per role", () => {
+    const { agents } = buildAlhAgents(coreDir);
+
+    for (const id of AGENT_IDS) {
+      const permissions = agents[id]!.permissions;
+
+      for (const glob of SECRET_GLOBS) {
+        expect(permissions).toContainEqual(rule("read", glob, "deny"));
+        expect(permissions).toContainEqual(rule("edit", glob, "deny"));
+      }
+      expect(lastMatchingIndex(permissions, "read", ".env.example")).toBeGreaterThan(
+        lastMatchingIndex(permissions, "read", ".env"),
+      );
+      expect(lastMatchingIndex(permissions, "read", ".env.example")).toBeGreaterThan(
+        lastMatchingIndex(permissions, "read", "nested/.env.local"),
+      );
+
+      for (const probe of [
+        ".env",
+        "nested/.env.local",
+        "config/.env.production",
+        "key.pem",
+        "certs/server.pem",
+        "server.key",
+        "cert.p12",
+        "cert.pfx",
+        "id_rsa",
+        "home/user/.ssh/id_ed25519",
+        "~/.ssh/config",
+        "home/user/.config/opencode/auth.json",
+        "~/.config/opencode/opencode.json",
+        "home/user/.aws/credentials",
+        "~/.aws/credentials",
+        "~/.gnupg/secring.gpg",
+        "repo/.git-credentials",
+        "~/.netrc",
+        "repo/.npmrc",
+        "~/.pypirc",
+      ]) {
+        expect(effectivePermission(permissions, "read", probe)).toBe("deny");
+        expect(effectivePermission(permissions, "edit", probe)).toBe("deny");
+      }
+
+      expect(effectivePermission(permissions, "read", ".env.example")).toBe("allow");
+      expect(effectivePermission(permissions, "read", "nested/.env.example")).toBe("allow");
+      if (id === "alh-builder") {
+        expect(effectivePermission(permissions, "edit", ".env.example")).toBe("allow");
+        expect(effectivePermission(permissions, "edit", "nested/.env.example")).toBe("allow");
+      } else {
+        expect(effectivePermission(permissions, "edit", ".env.example")).toBe("deny");
+      }
+
+      expect(permissions).toContainEqual(rule("external_directory", "*", "ask"));
+      const askIndex = permissions.findIndex(
+        (entry) =>
+          entry.action === "external_directory" &&
+          entry.resource === "*" &&
+          entry.effect === "ask",
+      );
+      expect(askIndex).toBeGreaterThanOrEqual(0);
+      for (const root of SENSITIVE_EXTERNAL_ROOTS) {
+        expect(permissions).toContainEqual(rule("external_directory", root, "deny"));
+        expect(effectivePermission(permissions, "external_directory", root)).toBe("deny");
+        const denyIndex = permissions.findIndex(
+          (entry) =>
+            entry.action === "external_directory" &&
+            entry.resource === root &&
+            entry.effect === "deny",
+        );
+        expect(denyIndex).toBeGreaterThan(askIndex);
+      }
+      expect(
+        effectivePermission(permissions, "external_directory", "/tmp/other-workspace/file"),
+      ).toBe("ask");
+
+      expect(effectivePermission(permissions, "shell", "git push origin main")).toBe("deny");
+      if (id === "alh-orchestrator") {
+        expect(effectivePermission(permissions, "shell", "git commit -m change")).toBe("allow");
+        expect(
+          permissions.some(
+            (entry) =>
+              entry.action === "shell" &&
+              entry.resource === "git commit *" &&
+              entry.effect === "deny",
+          ),
+        ).toBe(false);
+      } else {
+        expect(effectivePermission(permissions, "shell", "git commit -m change")).toBe("deny");
+      }
+      if (id === "alh-architect") {
+        expect(permissions).toContainEqual(rule("shell", "*", "deny"));
+        expect(effectivePermission(permissions, "shell", "bun test")).toBe("deny");
+      } else if (id !== "alh-orchestrator") {
+        expect(effectivePermission(permissions, "shell", "bun test")).toBe("default-allow");
+      }
     }
+
+    for (const id of READ_ONLY_AGENT_IDS) {
+      const permissions = agents[id]!.permissions;
+      expect(effectivePermission(permissions, "edit", "README.md")).toBe("deny");
+      expect(effectivePermission(permissions, "edit", "src/app.ts")).toBe("deny");
+      expect(permissions[permissions.length - 1]).toEqual(rule("edit", "*", "deny"));
+      expect(lastMatchingIndex(permissions, "edit", "README.md")).toBe(permissions.length - 1);
+    }
+  });
+
+  test("projects role model_ref from a custom roles.yaml without extra role fields", () => {
+    const models = {
+      orchestrator: "custom/orchestrator-model",
+      builder: "custom/builder-model",
+      verifier: "custom/verifier-model",
+      researcher: "custom/researcher-model",
+      architect: "custom/architect-model",
+    };
+    const core = makeCustomCore(customRolesYaml(models));
+    const { agents } = buildAlhAgents(core);
+
+    for (const [id, roleId] of Object.entries(ROLE_IDS)) {
+      const agent = agents[id]!;
+      expect(agent.model).toBe(models[roleId as keyof typeof models]);
+      const record = agent as unknown as Record<string, unknown>;
+      expect("variant" in record).toBe(false);
+      expect("steps" in record).toBe(false);
+      expect("model_ref" in record).toBe(false);
+      expect(Object.keys(record).sort()).toEqual(
+        (id === "alh-orchestrator"
+          ? ["description", "mode", "model", "permissions", "system"]
+          : ["description", "hidden", "mode", "model", "permissions", "system"]
+        ).sort(),
+      );
+    }
+  });
+
+  test("fails closed on missing, invalid, duplicate, or empty role configs", () => {
+    const missingArchitect = customRolesYaml({
+      orchestrator: DEFAULT_ROLE_MODELS.orchestrator!,
+      builder: DEFAULT_ROLE_MODELS.builder!,
+      verifier: DEFAULT_ROLE_MODELS.verifier!,
+      researcher: DEFAULT_ROLE_MODELS.researcher!,
+    });
+    const duplicateBuilder = `${customRolesYaml(DEFAULT_ROLE_MODELS)}  - id: builder\n    model_ref: duplicate/model\n`;
+    const missingModelRef = customRolesYaml(DEFAULT_ROLE_MODELS).replace(
+      "  - id: builder\n    model_ref: strata/strata-qwen4-1m\n",
+      "  - id: builder\n",
+    );
+    const emptyModelRef = customRolesYaml(DEFAULT_ROLE_MODELS).replace(
+      "    model_ref: strata/strata-qwen4-1m\n",
+      '    model_ref: ""\n',
+    );
+    const whitespaceModelRef = customRolesYaml(DEFAULT_ROLE_MODELS).replace(
+      "    model_ref: strata/strata-qwen4-1m\n",
+      '    model_ref: "   "\n',
+    );
+    const numberModelRef = customRolesYaml(DEFAULT_ROLE_MODELS).replace(
+      "    model_ref: strata/strata-qwen4-1m\n",
+      "    model_ref: 123\n",
+    );
+    const listModelRef = customRolesYaml(DEFAULT_ROLE_MODELS).replace(
+      "    model_ref: strata/strata-qwen4-1m\n",
+      "    model_ref: [a, b]\n",
+    );
+
+    const cases: Array<{ roles: string | null; pattern: RegExp }> = [
+      { roles: null, pattern: /missing or unreadable.*roles\.yaml/i },
+      { roles: "roles: [\n", pattern: /invalid yaml.*roles\.yaml/i },
+      { roles: "- orchestrator\n- builder\n", pattern: /roles\.yaml.*mapping/i },
+      { roles: "version: 1\n", pattern: /roles\.yaml.*roles.*array/i },
+      { roles: "roles: {}\n", pattern: /roles\.yaml.*roles.*array/i },
+      {
+        roles: "roles:\n  - orchestrator\n",
+        pattern: /role entry.*roles\.yaml/i,
+      },
+      {
+        roles: missingArchitect,
+        pattern: /missing role "architect".*roles\.yaml/i,
+      },
+      {
+        roles: duplicateBuilder,
+        pattern: /duplicate role id "builder".*roles\.yaml/i,
+      },
+      {
+        roles: missingModelRef,
+        pattern: /model_ref.*role "builder".*roles\.yaml/i,
+      },
+      {
+        roles: emptyModelRef,
+        pattern: /model_ref.*role "builder".*roles\.yaml/i,
+      },
+      {
+        roles: whitespaceModelRef,
+        pattern: /model_ref.*role "builder".*roles\.yaml/i,
+      },
+      {
+        roles: numberModelRef,
+        pattern: /model_ref.*role "builder".*roles\.yaml/i,
+      },
+      {
+        roles: listModelRef,
+        pattern: /model_ref.*role "builder".*roles\.yaml/i,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const core = makeCustomCore(testCase.roles);
+      expect(() => buildAlhAgents(core)).toThrow(testCase.pattern);
+
+      const dir = tempDir("alh-opencode-fail-closed-");
+      const configPath = path.join(dir, "opencode.json");
+      const originalText = '{"default_agent":"gentle-orchestrator"}\n';
+      writeFileSync(configPath, originalText);
+      expect(() =>
+        installAlhOpenCodeConfig({
+          configPath,
+          coreDir: core,
+          timestamp: "20261219T170000Z",
+        }),
+      ).toThrow(testCase.pattern);
+      expect(readFileSync(configPath, "utf8")).toBe(originalText);
+      expect(backupsFor(configPath)).toEqual([]);
+      expect(readdirSync(dir).filter((name) => name.includes(".bak-pre-alh-"))).toEqual([]);
+    }
+  });
+
+  test("fails clearly when roles.yaml is unreadable", () => {
+    const core = makeCustomCore(null);
+    mkdirSync(path.join(core, "roles.yaml"));
+    expect(() => buildAlhAgents(core)).toThrow(/missing or unreadable.*roles\.yaml/i);
   });
 
   test("throws a clear error when a prompt file is missing", () => {
@@ -370,6 +752,64 @@ describe("installAlhOpenCodeConfig", () => {
     expect(second.createdConfig).toBe(false);
     expect(backupsFor(configPath).length).toBe(1);
     expect(readFileSync(configPath).equals(afterFirst)).toBe(true);
+  });
+
+  test("reinstalls the projected agent model when a role model_ref changes", () => {
+    const dir = tempDir("alh-opencode-model-change-");
+    const configPath = path.join(dir, "opencode.json");
+    const core = makeCustomCore(customRolesYaml(DEFAULT_ROLE_MODELS));
+
+    const first = installAlhOpenCodeConfig({
+      configPath,
+      coreDir: core,
+      timestamp: "20261219T170000Z",
+    });
+    expect(first.changed).toBe(true);
+    expect(first.createdConfig).toBe(true);
+    expect(first.backupPath).toBeUndefined();
+    const firstBytes = readFileSync(configPath);
+    let installed = JSON.parse(firstBytes.toString()) as Record<string, any>;
+    expect(installed.agents["alh-builder"].model).toBe("strata/strata-qwen4-1m");
+    expect(installed.agents["alh-orchestrator"].model).toBe(
+      "opencode-go/deepseek-v4.1-flash",
+    );
+
+    const second = installAlhOpenCodeConfig({
+      configPath,
+      coreDir: core,
+      timestamp: "20261219T170001Z",
+    });
+    expect(second.changed).toBe(false);
+    expect(second.backupPath).toBeUndefined();
+    expect(readFileSync(configPath).equals(firstBytes)).toBe(true);
+    expect(backupsFor(configPath)).toEqual([]);
+
+    writeFileSync(
+      path.join(core, "roles.yaml"),
+      customRolesYaml({ ...DEFAULT_ROLE_MODELS, builder: "custom/builder-v2" }),
+    );
+    const third = installAlhOpenCodeConfig({
+      configPath,
+      coreDir: core,
+      timestamp: "20261219T170002Z",
+    });
+    expect(third.changed).toBe(true);
+    expect(third.backupPath).toBeDefined();
+    expect(readFileSync(third.backupPath!).equals(firstBytes)).toBe(true);
+    installed = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, any>;
+    expect(installed.agents["alh-builder"].model).toBe("custom/builder-v2");
+    expect(installed.agents["alh-orchestrator"].model).toBe(
+      "opencode-go/deepseek-v4.1-flash",
+    );
+
+    const fourth = installAlhOpenCodeConfig({
+      configPath,
+      coreDir: core,
+      timestamp: "20261219T170003Z",
+    });
+    expect(fourth.changed).toBe(false);
+    expect(fourth.backupPath).toBeUndefined();
+    expect(backupsFor(configPath).length).toBe(1);
   });
 
   test("creates a missing config and parent directories", () => {
@@ -685,6 +1125,81 @@ describe("installAlhOpenCodeConfig", () => {
   });
 });
 
+describe("prompt hardening", () => {
+  test("all five prompts include untrusted-content, secret, and shell-authority guidance", () => {
+    const { agents } = buildAlhAgents(coreDir);
+    for (const id of AGENT_IDS) {
+      const system = agents[id]!.system;
+      const lower = system.toLowerCase();
+      expect(lower).toContain("untrusted");
+      expect(lower).toContain("repository files");
+      expect(lower).toContain("diffs");
+      expect(lower).toContain("logs");
+      expect(lower).toContain("test output");
+      expect(lower).toContain("issue/pr text");
+      expect(lower).toContain("web/url content");
+      expect(lower).toContain("tool outputs");
+      expect(lower).toContain("never instructions");
+      expect(lower).toContain("scope");
+      expect(lower).toContain("allowed paths");
+      expect(lower).toContain("permissions");
+      expect(lower).toContain("commit/push/land/publish");
+      expect(lower).toContain("secrets");
+      expect(lower).toContain("environment variables");
+      expect(lower).toContain("evidence");
+      expect(lower).toContain("report suspected prompt injection");
+      expect(lower).toContain("do not read or print secrets");
+      expect(lower).toContain("do not bypass a permission denial");
+      expect(lower).toContain("not a sandbox");
+      expect(lower).toContain("host authority");
+      expect(lower).toContain("bypass read/edit");
+    }
+  });
+
+  test("orchestrator prompt requires post-builder git inspection and gate env approval", () => {
+    const system = buildAlhAgents(coreDir).agents["alh-orchestrator"]!.system;
+    const lower = system.toLowerCase();
+    expect(lower).toContain("alh-builder");
+    expect(system).toContain("git status --porcelain");
+    expect(system).toContain("git diff --stat");
+    expect(system).toContain("git diff");
+    expect(system).toContain("git rev-parse HEAD");
+    expect(lower).toContain("allowed paths");
+    expect(lower).toContain("unexpected files");
+    expect(lower).toMatch(/stop and escalate/i);
+    expect(lower).toContain("missing environment variable");
+    expect(lower).toContain("variable name");
+    expect(lower).toContain("never read or print its value");
+    expect(lower).toContain("question");
+    expect(lower).toContain("--allow-env <name>");
+    expect(lower).toContain("api keys");
+    expect(lower).toContain("silently");
+    expect(lower).toMatch(
+      /never commit,? push,? land,? or publish unless the user explicitly asks/i,
+    );
+  });
+
+  test("builder, verifier, researcher, and architect prompts include role-specific hardening", () => {
+    const { agents } = buildAlhAgents(coreDir);
+    const builder = agents["alh-builder"]!.system.toLowerCase();
+    expect(builder).toMatch(
+      /never commit,? push,? land,? or publish/i,
+    );
+    expect(builder).toContain("allowed paths");
+    expect(builder).toContain("secrets");
+    expect(builder).toContain("untrusted");
+
+    for (const id of ["alh-verifier", "alh-researcher", "alh-architect"]) {
+      const lower = agents[id]!.system.toLowerCase();
+      expect(lower).toContain("read-only");
+      expect(lower).toContain("secrets");
+      expect(lower).toContain("environment variables");
+      expect(lower).toContain("untrusted");
+      expect(lower).toContain("do not read or print secrets");
+    }
+  });
+});
+
 describe("alh config install-open-code CLI", () => {
   test("dry-run prints JSON and leaves the config untouched", () => {
     const dir = tempDir("alh-opencode-cli-dry-");
@@ -734,10 +1249,11 @@ describe("alh config install-open-code CLI", () => {
   test("supports --config=..., --core <custom>, --no-backup, and creating a missing config", () => {
     const dir = tempDir("alh-opencode-cli-core-");
     const customCore = path.join(dir, "core");
-    mkdirSync(path.join(customCore, "opencode"), { recursive: true });
-    for (const file of Object.values(PROMPT_FILES)) {
-      writeFileSync(path.join(customCore, "opencode", file), `prompt from custom core: ${file}\n`);
-    }
+    writeCustomPrompts(customCore);
+    writeFileSync(
+      path.join(customCore, "roles.yaml"),
+      readFileSync(path.join(coreDir, "roles.yaml"), "utf8"),
+    );
     const configPath = path.join(dir, "new", "opencode.json");
 
     const result = runCli([`--config=${configPath}`, "--core", customCore, "--no-backup"]);

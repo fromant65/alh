@@ -30,13 +30,26 @@ Two separate branches plus the benchmark:
   - interactive TUI: `alh config tui [--core <dir>]` requires a TTY. It uses
     raw mode + alternate screen with a pure ANSI renderer (no new deps, no
     network/local models); keys ↑/↓ or `j`/`k` move, Enter selects, Esc goes
-    back, `y`/`n` confirm/cancel Preview, and `q`/Ctrl-C quits (`q` is text
-    inside inline editors). Screens: Home (core dir, validation summary, menu
-    Roles/Models/Providers/Validate), Roles list + edit (model picker, tier
-    cycle `lead`/`review`/`exec`, active toggle), Models list + edit
-    (`compaction`/`fallbacks` inline editors), Providers list + edit
-    (`enabled` toggle, cloud egress warning), shared Preview (unified diff,
-    scrolling, warnings), Validate (findings). Edits are staged; nothing is
+    back, `y`/`n` confirm/cancel Preview, and `q`/Ctrl-C quits. There are no
+    free-text input fields anywhere in the TUI. Screens: Home (core dir,
+    validation summary, menu Roles/Models/Providers/Validate), Roles list +
+    edit (model picker, tier cycle `lead`/`review`/`exec`, active toggle),
+    Models list + edit (Compaction single-choice picker and Fallbacks ordered
+    checklist, no inline text editors), Providers list + edit (`enabled`
+    toggle, cloud egress warning), shared Preview (unified diff, scrolling,
+    warnings), Validate (findings). The Compaction picker derives its options
+    from the config data: if `policies/profiles.yaml` exists and parses,
+    `unprofiled` first then selectable profile keys in file order (current
+    core: `unprofiled`, `1m`, `p4-256k`; `seq-256k` is excluded), merged with
+    distinct non-empty model `compaction` values and the current staged value
+    and marked `(current)`; if the file is missing it falls back to model
+    compaction values plus `unprofiled`. The Fallbacks checklist lists all
+    models in configured order except the model itself, with `[ ] <id>` for
+    unselected and `[<n>] <id>` (1-based staged position) for selected; Space
+    toggles/renumbers, Enter accepts the staged list, Esc cancels without
+    changing. An empty fallback selection can be staged but Preview & apply
+    surfaces the existing `setModel` validation error (`--fallbacks requires
+    at least one model id`) with no write/backup. Edits are staged; nothing is
     written until Preview + explicit `y` confirmation, then it reloads and
     shows status with the backup path. Terminal state/cursor/raw mode is
     restored on all paths; non-TTY errors with exit 1 and no escape output;
@@ -100,7 +113,7 @@ leading `~` expanded). Read-only commands print the parsed YAML document or
 validation result without normalization. Mutations return JSON
 `{changed, file, dryRun, diff, beforeSha256, afterSha256, backupPath?, warnings?}`
 with a unified diff; usage/runtime errors go to stderr with exit 1 and do not
-write or back up. The suite has 222 tests across 11 files, including
+write or back up. The suite has 229 tests across 11 files, including
 `tests/config-cli.test.ts` and `tests/config-tui.test.ts`.
 
 `python3 core/schemas/validate.py` passes with its builtin-subset fallback

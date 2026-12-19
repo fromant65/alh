@@ -28,8 +28,9 @@ Dos ramas separadas y el benchmark aparte:
    `alh config install-open-code`) más la CLI de configuración externa
    (dev-0047, `b40f4b3`: `config roles|models|providers`, `validate`,
    `set-role`, `set-model`, `set-provider-enabled`) y la TUI interactiva
-   `alh config tui [--core <dir>]` (dev-0049, `dd22b93`), que convive con la
-   CLI. El registro actual incluye provider `llama` + modelo
+   `alh config tui [--core <dir>]` (dev-0049, `dd22b93`; edición de Models
+   con selectores sin texto libre desde dev-0052, `0e414e0`), que convive
+   con la CLI. El registro actual incluye provider `llama` + modelo
    `llama/muse-glimmer-1.5` (dev-0050, `60b58c8`). Según `docs/tui-spec.md`
    (draft, con su registro de TODO intacto) quedan pendientes doctor/health,
    `models.lock`, override provenance, refresh de catálogo, apply
@@ -127,7 +128,8 @@ adapter, brief/handoff JSON externos.
     `diff:""`, hashes idénticos, sin write/backup. Los comandos config no
     ejecutan sesiones ni tocan ledger/gate/artifacts/landing; editar
     `core/roles.yaml` no cambia el modelo de los agentes nativos `alh-*`.
-  - TUI de configuración (dev-0049, `dd22b93`): `alh config tui [--core <dir>]`
+  - TUI de configuración (dev-0049, `dd22b93`; selectores de Models desde
+    dev-0052, `0e414e0`): `alh config tui [--core <dir>]`
     convive con la CLI (no la reemplaza; los comandos CLI siguen para
     scripts/agentes). Requiere TTY (`stdin.isTTY && stdout.isTTY`); sin TTY
     falla con `config tui requires an interactive terminal (TTY)` exit 1 sin
@@ -136,13 +138,34 @@ adapter, brief/handoff JSON externos.
     locales/red. Pantallas: Home (core dir, resumen de validación, menú
     Roles/Models/Providers/Validate), Roles list + Role edit (picker de
     modelos existentes, ciclo de tier `lead`/`review`/`exec`, toggle active),
-    Models list + Model edit (editores inline de compaction y fallbacks),
+    Models list + Model edit (sin inputs de texto libre: filas `Compaction:
+    <value>`, `Fallbacks: <joined o (none)>` y `Preview & apply`; footer
+    `UP/DOWN move  ENTER choose/apply  ESC cancel  q quit  Ctrl-C exit`),
     Providers list + Provider edit (toggle `enabled`; warning de egress cloud
     al habilitar un provider cloud), Preview compartido (diff unificado,
-    scroll, warnings) y Validate (findings). Ediciones staged: solo se
-    escriben tras Preview + confirmación explícita `y`; `n`/Esc cancela; tras
-    aplicar recarga + estado con backup path; `q`/Ctrl-C sale (`q` en un
-    editor de texto es carácter); Esc vuelve; resize re-render; estado de
+    scroll, warnings) y Validate (findings). En Model edit, Compaction abre un
+    picker de opción única: opciones derivadas de `policies/profiles.yaml` si
+    existe y parsea (`unprofiled` primero, luego claves de perfil
+    seleccionables en orden del archivo —entradas objeto, sin `kind:
+    external_manual`, sin `selectable: false`; el core actual da `unprofiled`,
+    `1m`, `p4-256k` y excluye `seq-256k`—), fusionadas con valores
+    `compaction` no vacíos distintos de los modelos cargados y el valor staged
+    actual si falta, deduplicadas, con `(current)` en el valor actual; si
+    falta `policies/profiles.yaml` cae a valores de modelos + `unprofiled`.
+    Teclas: UP/DOWN o j/k mueven, Enter selecciona en staged, Esc cancela sin
+    cambiar, q/Ctrl-C salen; no hay tipeo. Fallbacks abre una checklist
+    ordenada multi-select con todos los modelos en orden configurado excepto
+    el actual (self nunca aparece): marcadores `[ ] <id>` no seleccionado y
+    `[<n>] <id>` seleccionado con posición 1-based en el orden staged, lista
+    marcada inicial = fallbacks staged actuales; UP/DOWN o j/k mueven, Space
+    (`char: ` / `SPACE`) alterna (quita y renumerda preservando orden, o
+    agrega al final), Enter acepta la lista staged, Esc descarta los toggles y
+    vuelve sin cambio, q/Ctrl-C salen; selección vacía se puede aceptar en
+    staged pero Preview & apply luego muestra el error existente de
+    validación de `setModel` (`--fallbacks requires at least one model id`) al
+    editar sin write/backup. Ediciones staged: solo se escriben tras Preview +
+    confirmación explícita `y`; `n`/Esc cancela; tras aplicar recarga + estado
+    con backup path; q/Ctrl-C sale; Esc vuelve; resize re-render; estado de
     terminal/cursor/raw mode restaurado en `finally` en todos los caminos
     (incluidos errores/Ctrl-C). Reutiliza `src/config/{management,validation,
     diff}.ts` (misma validación de candidato, edición quirúrgica YAML con
@@ -150,12 +173,17 @@ adapter, brief/handoff JSON externos.
     `.bak-pre-alh-<ts>`, escritura atómica preservando modo); código en
     `src/config/tui/{input,renderer,app,runner,index}.ts`, dispatch + check
     no-TTY en `src/cli/config.ts`, línea de ayuda en `src/cli/usage.ts`; 24
-    tests en `tests/config-tui.test.ts` (parser, flujos de app, candidato
-    inválido, cleanup de runner fake-TTY, CLI no-TTY, help). Smoke PTY manual
-    pasado: alternate screen enter/leave, exit 0, Home `Roles (10)`,
-    `Models (6)`, `Providers (4)`, `Validation: ok (0 findings)`, navegación
-    Home → Roles list → builder → Edit builder y el picker incluye
-    `llama/muse-glimmer-1.5`.
+    tests en `tests/config-tui.test.ts` al cierre de dev-0049 (parser, flujos
+    de app, candidato inválido, cleanup de runner fake-TTY, CLI no-TTY, help).
+    Smoke PTY manual de dev-0049: alternate screen enter/leave, exit 0, Home
+    `Roles (10)`, `Models (6)`, `Providers (4)`, `Validation: ok (0 findings)`,
+    navegación Home → Roles list → builder → Edit builder y el picker incluye
+    `llama/muse-glimmer-1.5`. Smoke PTY manual posterior de dev-0052: exit 0,
+    alternate screen enter/leave, picker Compaction mostró `unprofiled
+    (current)`, `1m`, `p4-256k` y no `seq-256k`; checklist Fallbacks mostró
+    marcadores `[1]`/`[2]`, todos los modelos no-self incluido
+    `llama/muse-glimmer-1.5` y self ausente; Home mostró `Roles (10)`,
+    `Models (6)`, `Providers (4)` y validación ok.
 
 ### 2.2 CLI de ejecución y ledger v2
 
@@ -257,7 +285,7 @@ adapter, brief/handoff JSON externos.
 
 ---
 
-## 4. Estado completado (hasta dev-0050)
+## 4. Estado completado (hasta dev-0052)
 
 - Migración nativa D-30/D-31 completada en tres commits:
   - `843d707` `refactor: retire legacy driver and adopt native ledger v2` (dev-0043)
@@ -267,7 +295,8 @@ adapter, brief/handoff JSON externos.
   - **dev-0047 (`b40f4b3`)** `feat(config): add roles, models, and providers management CLI` — primer slice de CLI de configuración externa (`src/config/{management,validation,diff,args}.ts`, `src/cli/config.ts`, `tests/config-cli.test.ts`). Gate verificado con `alh gate run` + `alh gate verify` (`valid: true`), tree `68dfd9eb45ef172b3a2d53fbf11bd425a5b922ca`; ledger `dev-0047` finished `done`.
   - **dev-0049 (`dd22b93`)** `feat(config): add interactive config TUI` — `alh config tui [--core <dir>]` sobre la misma capa de management/validación/diff; `src/config/tui/{input,renderer,app,runner,index}.ts`, dispatch + check no-TTY en `src/cli/config.ts`, ayuda en `src/cli/usage.ts`, 24 tests en `tests/config-tui.test.ts`. Gate verificado, tree `9b9e2ca54ca63dea3f54db2ff26c6febcfee6339`; ledger `dev-0049` finished `done`.
   - **dev-0050 (`60b58c8`)** `feat(config): add llama muse-glimmer-1.5 model registry entry` — provider `llama` + modelo `llama/muse-glimmer-1.5` en `core/providers.yaml`/`core/models.yaml` con hechos observados (`MD-5` RESUELTO, `PV-3` health TODO), tests actualizados. Gate verificado con `alh gate run` + `alh gate verify` (`valid: true`), tree `916996faec78a0a0501b93b18e94502b934b1895`; ledger `dev-0050` finished `done`.
-- Gate del último slice: **222 tests pasan** (`bun test`, 11 archivos, 3077 expect calls), `bun run typecheck` limpio, `python3 core/schemas/validate.py` pasa (fallback builtin-subset porque el módulo Python `jsonschema` no está instalado). Dry-runs reales sobre `core/*.yaml` (sin writes/backups) muestran solo el hunk pedido; `config validate` sobre el core real da `ok:true`, findings `[]`; `core/*.yaml` no fue modificado por este slice de docs y conserva solo los cambios de Muse de dev-0050.
+  - **dev-0052 (`0e414e0`)** `feat(config): replace TUI model text inputs with selectors` — edición de Models en la TUI solo con controles seleccionables y sin inputs de texto libre (`TextEditorState` eliminado; sin flujo de tipeo `Type text`/`BACKSPACE`): picker de opción única para Compaction (opciones de `profiles.yaml`/modelos/valor actual; core actual `unprofiled`/`1m`/`p4-256k`, excluye `seq-256k`; valor actual marcado `(current)`; fallback si falta `profiles.yaml`: valores de modelos + `unprofiled`) y checklist ordenada multi-select para Fallbacks (marcadores `[ ]`/`[<n>]` 1-based, Space alterna/renumera o agrega al final, Enter acepta, Esc cancela, self excluido; selección vacía aceptable en staged pero Preview & apply muestra el error existente de `setModel` `--fallbacks requires at least one model id` sin write/backup). Role model picker, tier cycle, active toggle y provider enabled toggle se mantienen; `src/config/tui/app.ts`, `tests/config-tui.test.ts`. Gate verificado con `alh gate run` + `alh gate verify` (`valid: true`), tree `ccd2e9ab58237f11d7177d1127c4191908ba310a`; ledger `dev-0052` finished `done`. Smoke PTY manual: exit 0, alternate screen enter/leave, picker Compaction mostró `unprofiled (current)`, `1m`, `p4-256k` y no `seq-256k`; checklist Fallbacks mostró `[1]`/`[2]`, todos los modelos no-self incluido `llama/muse-glimmer-1.5`, self ausente; Home mostró Roles (10), Models (6), Providers (4), Validation ok.
+- Gate del último slice: **229 tests pasan** (`bun test`, 11 archivos, 3186 expect calls), `bun run typecheck` limpio, `python3 core/schemas/validate.py` pasa (fallback builtin-subset porque el módulo Python `jsonschema` no está instalado). Dry-runs reales sobre `core/*.yaml` (sin writes/backups) muestran solo el hunk pedido; `config validate` sobre el core real da `ok:true`, findings `[]`; `core/*.yaml` no fue modificado por este slice de docs y conserva solo los cambios de Muse de dev-0050.
 - Config global aplicada y verificada (ver §2.3).
 - **Smoke nativo real pasado** (2026-12-19; ver
   `dev/probes/0046-native-alh-smoke.md`): `opencode run --standalone --agent
@@ -314,7 +343,10 @@ adapter, brief/handoff JSON externos.
 1. **CLI/TUI de configuración/management** según `docs/tui-spec.md`:
    CLI shipped en dev-0047 (`roles`/`models`/`providers`, `validate`,
    `set-role`, `set-model`, `set-provider-enabled`) y TUI MVP shipped en
-   dev-0049 (`alh config tui`); ambas conviven. Siguen pendientes
+   dev-0049 (`alh config tui`); ambas conviven. La edición de Models con
+   selectores quedó shipped en dev-0052 (`0e414e0`): picker de Compaction y
+   checklist ordenada de Fallbacks, sin inputs de texto libre. Siguen
+   pendientes
    doctor/health/preflight (`TODO-TUI-02`/`TODO-TUI-07`, PV-1/PV-3),
    `models.lock` (`TODO-16`), override provenance, refresh de catálogo,
    schemas completos (`TODO-15`), diff/apply multi-archivo con
@@ -367,7 +399,7 @@ adapter, brief/handoff JSON externos.
   `docs/benchmark-protocol.md`.
 - `dev/README.md` — flujo de dogfooding nativo; `dev/tasks/`;
   `dev/probes/0046-native-alh-smoke.md`.
-- `tests/` — 222 tests (incluye `tests/config-cli.test.ts` y
+- `tests/` — 229 tests (incluye `tests/config-cli.test.ts` y
   `tests/config-tui.test.ts`).
 
 ---
@@ -384,14 +416,21 @@ adapter, brief/handoff JSON externos.
   independiente; oráculo de clarify; evaluador Docker aún sin ejercitar.
 - Auto-compact: cache hit nativo 2.8%; D-10 y milestone 1.5 abiertos.
 - La rama de configuración/TUI tiene TODO abiertos; no inventar decisiones
-  ni resolverlos en docs. La CLI y la TUI MVP shipped cubren solo el primer
-  slice: no validan charters/schemas/policies/permissions, no tocan
-  `models.lock`, override provenance ni health, y editar `roles.yaml` no
-  cambia el modelo de los agentes nativos `alh-*`.
+  ni resolverlos en docs. La CLI, la TUI MVP y los selectores de Models
+  (dev-0052) shipped cubren solo el primer slice: no validan
+  charters/schemas/policies/permissions, no tocan `models.lock`, override
+  provenance ni health, y editar `roles.yaml` no cambia el modelo de los
+  agentes nativos `alh-*`.
 - TUI requiere TTY (`stdin.isTTY && stdout.isTTY`); sin TTY falla con exit 1
-  sin salida de escape. El smoke PTY manual cubrió navegación Home → Roles →
-  builder → Edit builder; los flujos interactivos más amplios están cubiertos
-  por tests de app/fake-stream, no por un PTY automatizado exhaustivo.
+  sin salida de escape. La edición de Models usa solo controles seleccionables
+  (picker de Compaction y checklist ordenada de Fallbacks), sin inputs de
+  texto libre; las ediciones staged siguen requiriendo Preview + `y` explícito
+  y una selección vacía de Fallbacks falla al aplicar con el error existente
+  de `setModel` sin write/backup. El smoke PTY manual cubrió navegación Home →
+  Roles → builder → Edit builder y, tras dev-0052, el picker de Compaction y
+  la checklist de Fallbacks; los flujos interactivos más amplios están
+  cubiertos por tests de app/fake-stream, no por un PTY automatizado
+  exhaustivo.
 - Provider `llama` tiene health/preflight `PV-3` TODO (`/props` devolvió
   `n_ctx: 0` sleeping; hechos por modelo desde `/v1/models`); en
   `llama/muse-glimmer-1.5`, `limits.output`, `json` y `reasoning` quedan

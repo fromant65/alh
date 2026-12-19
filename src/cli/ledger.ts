@@ -15,8 +15,8 @@ import {
   writeJson,
 } from "./args";
 
-export function openActiveRun(root: string, runId: string): RunLog {
-  const log = RunLog.open(root, runId);
+export function assertActiveRun(log: RunLog): void {
+  const runId = log.runId;
   const events = log.all();
   if (events.length === 0) {
     throw new Error(`run ${runId} has not been started`);
@@ -27,6 +27,11 @@ export function openActiveRun(root: string, runId: string): RunLog {
   if (events.some((event) => event.type === "run_finished")) {
     throw new Error(`run ${runId} is already finished`);
   }
+}
+
+export function openActiveRun(root: string, runId: string): RunLog {
+  const log = RunLog.open(root, runId);
+  assertActiveRun(log);
   return log;
 }
 
@@ -36,10 +41,12 @@ export function ledgerStartCommand(args: readonly string[]): number {
   const goal = requireFlag(flags, "--goal");
   const cwd = resolveCwd(flags);
   const log = RunLog.open(storeRoot(cwd), runId);
-  if (log.all().length > 0) {
-    throw new Error(`run ${runId} has already started`);
-  }
-  const event = log.append({ type: "run_started", goal });
+  const event = log.withExclusive((locked) => {
+    if (locked.all().length > 0) {
+      throw new Error(`run ${runId} has already started`);
+    }
+    return locked.append({ type: "run_started", goal });
+  });
   writeJson(event);
   return 0;
 }
@@ -56,14 +63,16 @@ export function ledgerFinishCommand(args: readonly string[]): number {
   const outcome = rawOutcome as RunOutcome;
   const cwd = resolveCwd(flags);
   const log = RunLog.open(storeRoot(cwd), runId);
-  const events = log.all();
-  if (events.length === 0 || events[0]?.type !== "run_started") {
-    throw new Error(`run ${runId} has not been started`);
-  }
-  if (events.some((event) => event.type === "run_finished")) {
-    throw new Error(`run ${runId} is already finished`);
-  }
-  const event = log.append({ type: "run_finished", outcome });
+  const event = log.withExclusive((locked) => {
+    const events = locked.all();
+    if (events.length === 0 || events[0]?.type !== "run_started") {
+      throw new Error(`run ${runId} has not been started`);
+    }
+    if (events.some((event) => event.type === "run_finished")) {
+      throw new Error(`run ${runId} is already finished`);
+    }
+    return locked.append({ type: "run_finished", outcome });
+  });
   writeJson(event);
   return 0;
 }
@@ -119,7 +128,7 @@ export function statusCommand(args: readonly string[]): number {
   if (!existsSync(file)) {
     throw new Error(`run ${runId} not found`);
   }
-  const events = readEvents(file);
+  const events = readEvents(file, runId);
   const first = events[0];
   const started = first?.type === "run_started";
   const goal =

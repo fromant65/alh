@@ -52,6 +52,12 @@ export function runLogPath(root: string, runId: string): string {
   return path.join(runDir(root, runId), "events.jsonl");
 }
 
+/** Per-run lock directory under the shared store, never in the repo worktree. */
+export function runLockPath(root: string, runId: string): string {
+  assertRunId(runId);
+  return path.join(root, "locks", "runs", `${runId}.lock`);
+}
+
 /** Stable project id: sha256(realpath(git-common-dir))[:16], shared by worktrees. */
 export function projectId(cwd: string): string {
   const common = realpathSync(gitCommonDir(cwd));

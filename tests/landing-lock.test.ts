@@ -144,16 +144,19 @@ describe("ProjectLock", () => {
     expect(existsSync(lockDir)).toBe(false);
   });
 
-  test("ignores an earlier ticket whose pid is dead", () => {
+  test("ignores and removes an earlier ticket whose pid is dead", () => {
     const dir = tempDir();
     const lockDir = path.join(dir, "locks", "proj");
     const queueDir = `${lockDir}.queue`;
     mkdirSync(queueDir, { recursive: true });
-    writeFileSync(path.join(queueDir, `1-${deadPid()}.ticket`), "dead\n");
+    const deadTicket = path.join(queueDir, `1-${deadPid()}.ticket`);
+    writeFileSync(deadTicket, "dead\n");
 
     const lock = ProjectLock.acquire({ lockDir, timeoutMs: 200, pollMs: 10 });
 
     expect(lock.owner.pid).toBe(process.pid);
+    expect(existsSync(deadTicket)).toBe(false);
+    expect(readdirSync(queueDir)).toEqual([]);
     lock.release();
     expect(existsSync(lockDir)).toBe(false);
   });
@@ -173,5 +176,57 @@ describe("ProjectLock", () => {
 
     expect(existsSync(lockDir)).toBe(true);
     expect(readOwner(lockDir)).toEqual(other);
+  });
+
+  test("release does not remove a newer owner's lock at the same path", () => {
+    const dir = tempDir();
+    const lockDir = path.join(dir, "locks", "proj");
+    const stale = ProjectLock.acquire({ lockDir });
+    rmSync(lockDir, { recursive: true, force: true });
+    const fresh = ProjectLock.acquire({ lockDir, timeoutMs: 300, pollMs: 10 });
+    expect(fresh.owner.ticket).toBeGreaterThan(stale.owner.ticket);
+
+    stale.release();
+
+    expect(existsSync(lockDir)).toBe(true);
+    expect(readOwner(lockDir)).toEqual(fresh.owner);
+    expect(
+      readdirSync(path.dirname(lockDir)).filter((entry) => entry.includes(".release-")),
+    ).toEqual([]);
+    fresh.release();
+    expect(existsSync(lockDir)).toBe(false);
+  });
+
+  test("release with a missing lock directory is safe", () => {
+    const dir = tempDir();
+    const lockDir = path.join(dir, "locks", "proj");
+    const lock = ProjectLock.acquire({ lockDir });
+    rmSync(lockDir, { recursive: true, force: true });
+
+    expect(() => lock.release()).not.toThrow();
+    expect(existsSync(lockDir)).toBe(false);
+  });
+
+  test("normal release leaves no tombstone directories behind", () => {
+    const dir = tempDir();
+    const lockDir = path.join(dir, "locks", "proj");
+    const lock = ProjectLock.acquire({ lockDir });
+
+    lock.release();
+
+    expect(existsSync(lockDir)).toBe(false);
+    expect(
+      readdirSync(path.dirname(lockDir)).filter(
+        (entry) => entry.includes(".release-") || entry.includes(".reclaim-"),
+      ),
+    ).toEqual([]);
+  });
+
+  test("landing lock module re-exports the shared implementation", async () => {
+    const store = await import("../src/store/lock");
+    const landing = await import("../src/landing/lock");
+    expect(typeof store.ProjectLock).toBe("function");
+    expect(landing.ProjectLock).toBe(store.ProjectLock);
+    expect(landing.LockTimeoutError).toBe(store.LockTimeoutError);
   });
 });

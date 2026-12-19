@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -208,6 +209,83 @@ describe("RunLog", () => {
     expect(log.nextSeq).toBe(0);
     expect(existsSync(log.file)).toBe(false);
   });
+
+  test("enforces lifecycle transitions and never writes a rejected event", () => {
+    const repo = tempRepo();
+    const root = storeRoot(repo);
+    const log = RunLog.open(root, "run-1");
+
+    expect(() =>
+      log.append({
+        type: "gate_sealed",
+        command_id: "c",
+        tree_hash: "t",
+        result: "pass",
+      }),
+    ).toThrow(/run_started|not been started/i);
+    expect(log.all()).toEqual([]);
+    expect(existsSync(log.file)).toBe(false);
+
+    log.append({ type: "run_started", goal: "g" });
+    expect(() => log.append({ type: "run_started", goal: "again" })).toThrow(
+      /already started|started/i,
+    );
+    expect(readEvents(log.file).map((event) => event.type)).toEqual(["run_started"]);
+
+    log.append({ type: "run_finished", outcome: "done" });
+    expect(() =>
+      log.append({
+        type: "gate_sealed",
+        command_id: "c",
+        tree_hash: "t",
+        result: "pass",
+      }),
+    ).toThrow(/finished/i);
+    expect(() => log.append({ type: "run_finished", outcome: "failed" })).toThrow(/finished/i);
+    expect(readEvents(log.file).map((event) => event.type)).toEqual([
+      "run_started",
+      "run_finished",
+    ]);
+  });
+
+  test("two stale snapshots append sequentially with fresh seqs", () => {
+    const repo = tempRepo();
+    const root = storeRoot(repo);
+    const a = RunLog.open(root, "run-1");
+    const b = RunLog.open(root, "run-1");
+
+    const first = a.append({ type: "run_started", goal: "g" });
+    const second = b.append({
+      type: "gate_sealed",
+      command_id: "c",
+      tree_hash: "t",
+      result: "pass",
+    });
+
+    expect([first.seq, second.seq]).toEqual([0, 1]);
+    expect(b.all().map((event) => event.seq)).toEqual([0, 1]);
+    expect(readEvents(b.file, "run-1").map((event) => event.seq)).toEqual([0, 1]);
+  });
+
+  test("open rejects a ledger whose events belong to another run", () => {
+    const repo = tempRepo();
+    const root = storeRoot(repo);
+    const file = runLogPath(root, "run-2");
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(
+      file,
+      `${JSON.stringify(baseRecord({ run_id: "run-1", type: "run_started", goal: "g" }))}\n`,
+    );
+
+    let caught: unknown;
+    try {
+      RunLog.open(root, "run-2");
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(LedgerCorruptError);
+    expect((caught as LedgerCorruptError).message).toMatch(/run_id/);
+  });
 });
 
 describe("readEvents", () => {
@@ -265,6 +343,50 @@ describe("readEvents", () => {
       ].join("\n")}\n`,
     );
     expect(expectReadCorrupt(file, 2).message).toMatch(/seq/);
+
+    writeFileSync(
+      file,
+      `${[
+        JSON.stringify(baseRecord({ type: "run_started", goal: "g" })),
+        JSON.stringify(baseRecord({ seq: 0, type: "run_finished", outcome: "done" })),
+      ].join("\n")}\n`,
+    );
+    expect(expectReadCorrupt(file, 2).message).toMatch(/seq/);
+  });
+
+  test("rejects a mixed run_id even without an expected id", () => {
+    const dir = tempDir();
+    const file = path.join(dir, "events.jsonl");
+    writeFileSync(
+      file,
+      `${[
+        JSON.stringify(baseRecord({ type: "run_started", goal: "g" })),
+        JSON.stringify(
+          baseRecord({ seq: 1, run_id: "run-2", type: "run_finished", outcome: "done" }),
+        ),
+      ].join("\n")}\n`,
+    );
+
+    expect(expectReadCorrupt(file, 2).message).toMatch(/run_id/);
+  });
+
+  test("rejects a run_id mismatch against an expected id", () => {
+    const dir = tempDir();
+    const file = path.join(dir, "events.jsonl");
+    writeFileSync(
+      file,
+      `${JSON.stringify(baseRecord({ type: "run_started", goal: "g" }))}\n`,
+    );
+
+    let caught: unknown;
+    try {
+      readEvents(file, "run-2");
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(LedgerCorruptError);
+    expect((caught as LedgerCorruptError).line).toBe(1);
+    expect((caught as LedgerCorruptError).message).toMatch(/run_id/);
   });
 });
 
@@ -374,6 +496,15 @@ describe("parseEventLine", () => {
       expectParseCorrupt(
         JSON.stringify(baseRecord({ type: "run_started", goal: "g", run_id: runId })),
       );
+    }
+  });
+
+  test("rejects timestamps that are not parseable dates", () => {
+    for (const ts of ["not-a-timestamp", "2026-13-40T00:00:00.000Z"]) {
+      const error = expectParseCorrupt(
+        JSON.stringify(baseRecord({ type: "run_started", goal: "g", ts })),
+      );
+      expect(error.message).toMatch(/ts|timestamp/i);
     }
   });
 

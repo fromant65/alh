@@ -8,7 +8,8 @@ import {
   type LedgerEvent,
   type NewEvent,
 } from "./events";
-import { runLogPath } from "../store/paths";
+import { ProjectLock } from "../store/lock";
+import { runLockPath, runLogPath } from "../store/paths";
 
 export class LedgerCorruptError extends Error {
   constructor(
@@ -77,7 +78,10 @@ export function parseEventLine(line: string, lineNo: number): LedgerEvent {
 
   if (raw["v"] !== LEDGER_VERSION) fail(lineNo, `'v' must be ${LEDGER_VERSION}`);
   fieldInt(raw, "seq", lineNo, 0);
-  fieldString(raw, "ts", lineNo);
+  const ts = fieldString(raw, "ts", lineNo);
+  if (!Number.isFinite(Date.parse(ts))) {
+    fail(lineNo, "'ts' must be a valid timestamp");
+  }
   fieldString(raw, "run_id", lineNo);
 
   const type = fieldString(raw, "type", lineNo);
@@ -117,7 +121,7 @@ export function parseEventLine(line: string, lineNo: number): LedgerEvent {
 }
 
 /** Read a JSONL ledger. Missing file is an empty ledger; a bad line is fatal. */
-export function readEvents(file: string): LedgerEvent[] {
+export function readEvents(file: string, expectedRunId?: string): LedgerEvent[] {
   let text: string;
   try {
     text = readFileSync(file, "utf8");
@@ -130,6 +134,7 @@ export function readEvents(file: string): LedgerEvent[] {
 
   const lines = text.split("\n");
   const events: LedgerEvent[] = [];
+  let baselineRunId: string | undefined = expectedRunId;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     const lineNo = i + 1;
@@ -138,6 +143,20 @@ export function readEvents(file: string): LedgerEvent[] {
       throw new LedgerCorruptError(lineNo, "blank line");
     }
     const event = parseEventLine(line, lineNo);
+    if (baselineRunId === undefined) {
+      baselineRunId = event.run_id;
+    } else if (event.run_id !== baselineRunId) {
+      if (expectedRunId !== undefined) {
+        throw new LedgerCorruptError(
+          lineNo,
+          `run_id ${JSON.stringify(event.run_id)} does not match expected ${JSON.stringify(expectedRunId)}`,
+        );
+      }
+      throw new LedgerCorruptError(
+        lineNo,
+        `run_id ${JSON.stringify(event.run_id)} differs from ${JSON.stringify(baselineRunId)}`,
+      );
+    }
     if (event.seq !== events.length) {
       throw new LedgerCorruptError(
         lineNo,
@@ -149,16 +168,54 @@ export function readEvents(file: string): LedgerEvent[] {
   return events;
 }
 
+function assertAppendable(
+  runId: string,
+  events: readonly LedgerEvent[],
+  nextType: NewEvent["type"],
+): void {
+  if (events.length === 0) {
+    if (nextType !== "run_started") {
+      throw new Error(`run ${runId} has not been started: first event must be run_started`);
+    }
+    return;
+  }
+  if (events[0]?.type !== "run_started") {
+    throw new Error(`run ${runId} is not active: first event is not run_started`);
+  }
+  if (events.some((event) => event.type === "run_finished")) {
+    throw new Error(`run ${runId} is already finished`);
+  }
+  if (nextType === "run_started") {
+    throw new Error(`run ${runId} has already started`);
+  }
+}
+
+interface HeldRunLock {
+  readonly lock: ProjectLock;
+  readonly view: RunLog;
+  active: boolean;
+}
+
 /**
  * Append-only writer for one run. Validates the candidate event before writing,
- * so an invalid event never reaches disk.
+ * so an invalid event never reaches disk. Each append takes the per-run lock,
+ * re-reads the ledger, enforces lifecycle ordering, and writes with O_APPEND +
+ * fsync so stale/concurrent writers cannot duplicate seqs.
  */
 export class RunLog {
   readonly file: string;
   readonly runId: string;
-  readonly #events: LedgerEvent[];
+  readonly root: string;
+  #events: LedgerEvent[];
+  #held: HeldRunLock | null = null;
 
-  private constructor(file: string, runId: string, events: LedgerEvent[]) {
+  private constructor(
+    root: string,
+    file: string,
+    runId: string,
+    events: LedgerEvent[],
+  ) {
+    this.root = root;
     this.file = file;
     this.runId = runId;
     this.#events = events;
@@ -166,7 +223,12 @@ export class RunLog {
 
   static open(root: string, runId: string): RunLog {
     const file = runLogPath(root, runId);
-    return new RunLog(file, runId, readEvents(file));
+    return new RunLog(root, file, runId, readEvents(file, runId));
+  }
+
+  static #openLocked(root: string, runId: string): RunLog {
+    const file = runLogPath(root, runId);
+    return new RunLog(root, file, runId, readEvents(file, runId));
   }
 
   all(): readonly LedgerEvent[] {
@@ -178,15 +240,29 @@ export class RunLog {
   }
 
   append(input: NewEvent): LedgerEvent {
+    if (this.#held !== null && this.#held.active) {
+      return this.#appendUnderLock(input);
+    }
+    const lock = ProjectLock.acquire({ lockDir: runLockPath(this.root, this.runId) });
+    try {
+      return this.#appendUnderLock(input);
+    } finally {
+      lock.release();
+    }
+  }
+
+  #appendUnderLock(input: NewEvent): LedgerEvent {
+    const events = readEvents(this.file, this.runId);
     const event = {
       ...input,
       v: LEDGER_VERSION,
-      seq: this.#events.length,
+      seq: events.length,
       ts: new Date().toISOString(),
       run_id: this.runId,
     } as LedgerEvent;
     const line = JSON.stringify(event);
-    const parsed = parseEventLine(line, this.#events.length + 1);
+    const parsed = parseEventLine(line, events.length + 1);
+    assertAppendable(this.runId, events, input.type);
 
     mkdirSync(path.dirname(this.file), { recursive: true });
     const fd = openSync(this.file, "a");
@@ -196,7 +272,51 @@ export class RunLog {
     } finally {
       closeSync(fd);
     }
-    this.#events.push(parsed);
+    events.push(parsed);
+    this.#events = events;
     return parsed;
+  }
+
+  /**
+   * Run `fn` while holding the per-run lock and pass it a fresh locked RunLog.
+   * Calls to `locked.append(...)` reuse the held lock without reacquiring.
+   * Nested calls on a log that already holds the lock are reentrant and reuse
+   * the same fresh view. The lock is released in `finally`, even on throw.
+   */
+  withExclusive<T>(fn: (locked: RunLog) => T): T {
+    if (this.#held !== null && this.#held.active) {
+      return fn(this.#held.view);
+    }
+    const lock = ProjectLock.acquire({ lockDir: runLockPath(this.root, this.runId) });
+    let locked: RunLog;
+    try {
+      locked = RunLog.#openLocked(this.root, this.runId);
+      const held: HeldRunLock = {
+        lock,
+        view: locked,
+        active: true,
+      };
+      // The freshly opened view and this instance share the held-lock record.
+      locked.#held = held;
+      this.#held = held;
+    } catch (error) {
+      lock.release();
+      throw error;
+    }
+    const held = this.#held!;
+    try {
+      return fn(locked);
+    } finally {
+      try {
+        const finalEvents = readEvents(this.file, this.runId);
+        this.#events = finalEvents;
+        locked.#events = [...finalEvents];
+      } finally {
+        held.active = false;
+        this.#held = null;
+        locked.#held = null;
+        lock.release();
+      }
+    }
   }
 }

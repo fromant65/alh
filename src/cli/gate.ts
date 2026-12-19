@@ -10,6 +10,7 @@ import {
   testFilesHash,
 } from "../gate/tree";
 import type { NewEvent } from "../ledger/events";
+import { RunLog } from "../ledger/log";
 import { runDir, storeRoot } from "../store/paths";
 import {
   messageOf,
@@ -21,7 +22,7 @@ import {
   resolveFromCwd,
   writeJson,
 } from "./args";
-import { openActiveRun } from "./ledger";
+import { assertActiveRun } from "./ledger";
 
 function sanitizeGateName(commandId: string): string {
   const cleaned = commandId
@@ -58,76 +59,80 @@ export function gateRunCommand(args: readonly string[]): number {
   }
   const cwd = resolveCwd(flags);
   const root = storeRoot(cwd);
-  const log = openActiveRun(root, runId);
+  const log = RunLog.open(root, runId);
 
-  const gateName = `${String(log.nextSeq).padStart(4, "0")}-${sanitizeGateName(commandId)}-${randomBytes(4).toString("hex")}`;
-  const gatesDir = path.join(runDir(root, runId), "gates");
-  const logPath = path.resolve(gatesDir, `${gateName}.log`);
-  const sealPath = path.resolve(gatesDir, `${gateName}.seal.json`);
+  return log.withExclusive((locked) => {
+    assertActiveRun(locked);
 
-  const result = runGate({
-    worktree: cwd,
-    command: rest,
-    commandId,
-    logPath,
-    sealPath,
-    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-    ...(allowEnv !== undefined ? { allowEnv } : {}),
-  });
+    const gateName = `${String(locked.nextSeq).padStart(4, "0")}-${sanitizeGateName(commandId)}-${randomBytes(4).toString("hex")}`;
+    const gatesDir = path.join(runDir(root, runId), "gates");
+    const logPath = path.resolve(gatesDir, `${gateName}.log`);
+    const sealPath = path.resolve(gatesDir, `${gateName}.seal.json`);
 
-  if (result.seal === null) {
-    throw new Error(
-      `gate failed to seal: ${result.reason ?? "gate tree could not be pinned"}`,
-    );
-  }
-  const seal = result.seal;
+    const result = runGate({
+      worktree: cwd,
+      command: rest,
+      commandId,
+      logPath,
+      sealPath,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      ...(allowEnv !== undefined ? { allowEnv } : {}),
+    });
 
-  const store = ArtifactStore.open(root);
-  let logRef: string | undefined;
-  let sealRef: string | undefined;
-  if (existsSync(logPath)) {
-    logRef = store.putFile(logPath, {
-      kind: "log",
-      producer: "alh-gate",
+    if (result.seal === null) {
+      throw new Error(
+        `gate failed to seal: ${result.reason ?? "gate tree could not be pinned"}`,
+      );
+    }
+    const seal = result.seal;
+
+    const store = ArtifactStore.open(root);
+    let logRef: string | undefined;
+    let sealRef: string | undefined;
+    if (existsSync(logPath)) {
+      logRef = store.putFile(logPath, {
+        kind: "log",
+        producer: "alh-gate",
+        run_id: runId,
+        ...(taskId !== undefined ? { task_id: taskId } : {}),
+      }).ref;
+    }
+    if (existsSync(sealPath)) {
+      sealRef = store.putFile(sealPath, {
+        kind: "evidence",
+        producer: "alh-gate",
+        run_id: runId,
+        ...(taskId !== undefined ? { task_id: taskId } : {}),
+      }).ref;
+    }
+
+    const eventInput: NewEvent = {
+      type: "gate_sealed",
+      ...(taskId !== undefined ? { task_id: taskId } : {}),
+      command_id: commandId,
+      tree_hash: seal.tree_hash,
+      result: seal.result,
+      ...(sealRef !== undefined ? { seal_ref: sealRef } : {}),
+      ...(logRef !== undefined ? { log_ref: logRef } : {}),
+    };
+    locked.append(eventInput);
+
+    const logExists = existsSync(logPath);
+    const sealExists = existsSync(sealPath);
+    writeJson({
       run_id: runId,
       ...(taskId !== undefined ? { task_id: taskId } : {}),
-    }).ref;
-  }
-  if (existsSync(sealPath)) {
-    sealRef = store.putFile(sealPath, {
-      kind: "evidence",
-      producer: "alh-gate",
-      run_id: runId,
-      ...(taskId !== undefined ? { task_id: taskId } : {}),
-    }).ref;
-  }
-
-  const eventInput: NewEvent = {
-    type: "gate_sealed",
-    ...(taskId !== undefined ? { task_id: taskId } : {}),
-    command_id: commandId,
-    tree_hash: seal.tree_hash,
-    result: seal.result,
-    ...(sealRef !== undefined ? { seal_ref: sealRef } : {}),
-    ...(logRef !== undefined ? { log_ref: logRef } : {}),
-  };
-  log.append(eventInput);
-
-  const logExists = existsSync(logPath);
-  const sealExists = existsSync(sealPath);
-  writeJson({
-    run_id: runId,
-    ...(taskId !== undefined ? { task_id: taskId } : {}),
-    command_id: commandId,
-    outcome: seal.result,
-    ...(result.reason !== undefined ? { reason: result.reason } : {}),
-    seal,
-    ...(logExists ? { log_path: logPath } : {}),
-    ...(sealExists ? { seal_path: sealPath } : {}),
-    ...(logRef !== undefined ? { log_ref: logRef } : {}),
-    ...(sealRef !== undefined ? { seal_ref: sealRef } : {}),
+      command_id: commandId,
+      outcome: seal.result,
+      ...(result.reason !== undefined ? { reason: result.reason } : {}),
+      seal,
+      ...(logExists ? { log_path: logPath } : {}),
+      ...(sealExists ? { seal_path: sealPath } : {}),
+      ...(logRef !== undefined ? { log_ref: logRef } : {}),
+      ...(sealRef !== undefined ? { seal_ref: sealRef } : {}),
+    });
+    return 0;
   });
-  return 0;
 }
 
 interface SealCheck {

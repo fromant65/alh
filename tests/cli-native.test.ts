@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -210,6 +210,78 @@ describe("alh ledger", () => {
       ["ledger", "start", "--run", "../escape", "--goal", "g", "--cwd", repo],
       /run_id|invalid/i,
     );
+  });
+
+  test("finish waits for an in-flight gate run and appends after gate_sealed", async () => {
+    const { repo } = initRepo();
+    startRun(repo, "run-1", "race gate and finish");
+    const marker = path.join(repo, "gate-running.marker");
+
+    const runCliAsync = (
+      args: readonly string[],
+    ): Promise<{ status: number | null; stdout: string; stderr: string }> =>
+      new Promise((resolve) => {
+        const child = spawn(process.execPath, [cliScript, ...args], {
+          cwd: root,
+          env: process.env,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (chunk: Buffer) => {
+          stdout += chunk.toString("utf8");
+        });
+        child.stderr.on("data", (chunk: Buffer) => {
+          stderr += chunk.toString("utf8");
+        });
+        child.on("close", (status) => resolve({ status, stdout, stderr }));
+      });
+
+    const gatePromise = runCliAsync([
+      "gate",
+      "run",
+      "--run",
+      "run-1",
+      "--command-id",
+      "slow",
+      "--cwd",
+      repo,
+      "--",
+      "sh",
+      "-c",
+      `touch ${JSON.stringify(marker)}; sleep 0.35`,
+    ]);
+
+    const deadline = Date.now() + 5_000;
+    while (!existsSync(marker)) {
+      if (Date.now() > deadline) throw new Error("gate command did not start in time");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    const finishPromise = runCliAsync([
+      "ledger",
+      "finish",
+      "--run",
+      "run-1",
+      "--outcome",
+      "done",
+      "--cwd",
+      repo,
+    ]);
+    const [gate, finish] = await Promise.all([gatePromise, finishPromise]);
+
+    expect(gate.status).toBe(0);
+    expect(gate.stderr).toBe("");
+    expect(finish.status).toBe(0);
+    expect(finish.stderr).toBe("");
+
+    const events = readEvents(runLogPath(storeRoot(repo), "run-1"), "run-1");
+    expect(events.map((event) => event.type)).toEqual([
+      "run_started",
+      "gate_sealed",
+      "run_finished",
+    ]);
+    expect(events.map((event) => event.seq)).toEqual([0, 1, 2]);
   });
 });
 

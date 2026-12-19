@@ -146,6 +146,12 @@ Convención: `[P0]` bloquea el primer código; `[P1]` se decide durante el prime
 - Por defecto el role runner no aplica timeout (espera el exit normal, el `steps` de OpenCode, un error o interrupción del SO/usuario). Un caller puede pasar un deadline explícito con `--role-timeout-ms <ms>` (`WiringInput.roleTimeoutMs`), validado como entero positivo; se forwardea solo si está definido.
 - **Implementado:** dev-0037 (518 tests). El smoke real Feature/Bugfix posterior pasó con `llama/muse-glimmer-1.5` (`dev/probes/0038-real-feature-bugfix-smoke.md`).
 
+### D-27 — Config de agentes OpenCode V2 y escritura del architect — ✅ RESUELTO
+- El fragmento generado por `buildConfigFragment` usa la forma V2 (`agents.<id>` con `system`, `model` con `#variant` si aplica, y `permissions` como reglas ordenadas `{action, resource, effect}`), no los campos legacy `agent`/`permission`/`prompt`/`variant`.
+- `harness-architect` escribe **solo en su `temp_dir`** (donde va `handoff.json`): reglas `edit * deny` → `edit <temp_dir resuelto>/* allow`, `shell * deny`, `subagent * deny`. `temp_dir` ausente o con `*`/`?` falla cerrado. El resto de los roles conserva la intención anterior (builder edit+shell; verifier/researcher solo shell; sin subagents).
+- Verificado con OpenCode v2.3.0 (`opencode debug agents --standalone` y smoke real `real-advisory-1` de researcher + architect con `llama/muse-glimmer-1.5`; `dev/probes/0038-real-feature-bugfix-smoke.md`).
+- **Implementado:** dev-0038 (521 tests). Policy `core/policies/permissions.yaml` `architect-readonly` actualizada a `write: temp_only` (handoff) y `shell: none`.
+
 ---
 
 ## P1 — decidir durante el primer slice

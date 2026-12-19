@@ -125,9 +125,8 @@ VERIFY + repair, `runBugfix` adds sealed REPRODUCE before BUILD,
 `researcher`/`architect` plan tasks run through the read-only `ADVISORY`
 path, and the pre-plan Clarify flow uses a pluggable `ClarifyChannel`
 (interactive terminal or scripted `--answers`). Researcher/architect real
-smoke is still pending (architect currently has no write/shell permission to
-write its handoff). Still open: TUI spec, OpenCode V2 setup, Docker
-evaluator, benchmark.
+smoke passed with V2 agent config and architect temp-dir-only write.
+Still open: TUI spec, OpenCode V2 setup, Docker evaluator, benchmark.
 
 1. ✅ **0.3 Artifact store**: put/get/stat, dedupe, atomic write, sidecar; tests.
 2. ✅ **0.4 FSM table**: 95 rows across Direct, Feature and Reproduce/Bugfix;
@@ -164,7 +163,10 @@ evaluator, benchmark.
    replanning (`G-09` ambiguity, `D-08a`) remain pending. ✅ **0.8f (D-26)**:
    no default role timeout in the adapter (optional `--role-timeout-ms`);
    real Feature/Bugfix smoke passed with Go Orchestrator + GPU-only Muse
-   Glimmer.
+   Glimmer. ✅ **0.8g (D-27)**: generated agent config uses OpenCode V2
+   `agents`/`system`/ordered `permissions`; architect can edit only its
+   `temp_dir` (handoff), shell/subagent still denied; researcher + architect
+   real advisory smoke passed.
 
 ## Open questions for implementation
 

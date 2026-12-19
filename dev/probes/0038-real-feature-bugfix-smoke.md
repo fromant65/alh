@@ -135,19 +135,67 @@ Verified from the ledger/store:
   is `fixed` (no newline) and `tests/repro.sh` is executable POSIX sh. Main
   worktree clean at `5e907a7`.
 
+## Attempt 4 (passed): Advisory smoke `real-advisory-1` (researcher + architect)
+
+After task 0038 migrated generated agent configs to OpenCode V2
+(`agents.<id>.system`, ordered `agents.<id>.permissions`) and gave
+`harness-architect` `edit * deny` then `edit <temp_dir>/* allow` (shell and
+subagent still deny), a scripted-plan Feature run exercised the read-only
+`ADVISORY` path with the real GPU-only worker `llama/muse-glimmer-1.5`:
+
+- Repo base `ff80fa0b194daf84cf286806a35dda41e9242dc2` (`README.md` only),
+  scripted triage/plan via `runFeature` with real `createRunRoleFn` and real
+  worktrees/store: `T-research` (role `researcher`, deps `[]`) then
+  `T-design` (role `architect`, deps `["T-research"]`).
+- Observed stdout (exit 0):
+
+```json
+{
+  "runId": "real-advisory-1",
+  "outcome": "done",
+  "finalState": "DONE",
+  "tasks": [],
+  "advisories": [
+    {
+      "taskId": "T-research",
+      "role": "researcher",
+      "handoffRef": "artifact://sha256/501be20fd137856472b0346655fca82b73640022ac1a6323628a229dffef9845"
+    },
+    {
+      "taskId": "T-design",
+      "role": "architect",
+      "handoffRef": "artifact://sha256/04e3074d1d33f649746bd944e0a0cf283a971163296b0e7d0d7eef913ab3aab1"
+    }
+  ]
+}
+```
+
+- Ledger states: `DISPATCH -> ADVISORY` (`task_advisory_ready`, `T-research`)
+  -> `handoff_done_valid` -> `DISPATCH` -> `ADVISORY` (`T-design`) ->
+  `handoff_done_valid` -> `DISPATCH` -> `DONE` (`no_task_ready`,
+  `all_tasks_done_no_integration_pending`); `run_finished done`.
+- Both handoffs schema-valid: researcher carries `research`, architect carries
+  `design`; both stored as artifacts (refs above). Worktrees are detached at
+  base and clean; main worktree clean at `ff80fa0`; no `harness/integration`
+  branch was created.
+- Architect audit config (`tasks/T-design/advisory-1/opencode.config.json`)
+  uses V2 `agents` with `system`, `steps: 25` and permissions:
+  `edit "*" deny`, `edit "<...>/tasks/T-design/advisory-1/*" allow`,
+  `shell "*" deny`, `subagent "*" deny`. The architect wrote its handoff into
+  `temp_dir` and modified nothing in the worktree.
+- No Go Orchestrator call was made in this smoke (scripted triage/plan); the
+  worker execution, config, permissions, artifacts, ledger and worktrees were
+  real.
+
 ## Notes / remaining risks
 
-- Both runs used the GPU-only worker; no Strata 1M process was needed.
-- Verifier (read-only: edit/write deny, bash allow) successfully wrote its
-  handoff via shell. Researcher has the same permissions; not yet smoke-run.
-- **Architect risk (not yet smoke-run):** `harness-architect` currently has
-  `edit: deny, write: deny, bash: deny`, so there is no tool to write
-  `handoff.json` in `temp_dir`. The policy (`architect-readonly`) says
-  `write: none, shell: none`, while the advisory brief we render says
-  `write: temp_dir`. This needs a decision/fix (e.g., align architect with
-  the other read-only roles or give path-scoped temp_dir write) before a real
-  architect task can pass.
-- `architect` also uses the CLI `--model` worker model rather than
+- All runs used the GPU-only worker; no Strata 1M process was needed.
+- Verifier (read-only: edit deny, bash allow) wrote its handoff via shell;
+  researcher (same permissions) also wrote its handoff in `real-advisory-1`.
+- Architect temp-dir-only write is verified by `real-advisory-1` and unit
+  tests (missing/wildcarded tempDir rejected); repo edits and shell remain
+  denied.
+- `architect` still uses the CLI `--model` worker model rather than
   `roles.yaml` `model_ref` (`opencode-go/deepseek-v4.1-flash`).
 - Clarify converged on the first decision in both runs (no questions asked);
   the interactive/scripted prompt path was covered by tests, not by a real

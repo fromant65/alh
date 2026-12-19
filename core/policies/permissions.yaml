@@ -155,7 +155,10 @@ profiles:
     read:
       mode: broad
     write:
-      mode: none
+      mode: temp_only
+      allow:
+        - temp_dir  # handoff.json only (OpenCode V2 edit rule: temp_dir/*)
+      repo: deny
     shell:
       mode: none
     network:
@@ -163,7 +166,7 @@ profiles:
     secrets: deny
     schema_projection:
       read: broad
-      write: none
+      write: temp_dir
       shell: none
       network: none
       secrets: deny

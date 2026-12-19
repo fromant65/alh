@@ -20,6 +20,7 @@ export interface WiringInput {
   worktreeRoot: string;
   workerModel?: string;
   orchestratorModel?: string;
+  roleTimeoutMs?: number;
   apiKey?: string;
   fetch?: typeof fetch;
   coreDir?: string;
@@ -185,6 +186,9 @@ export function createRunRoleFn(input: WiringInput): RunRoleFn {
       message: request.message,
       agentConfig,
       requestedModel: workerModel,
+      ...(input.roleTimeoutMs !== undefined
+        ? { timeoutMs: input.roleTimeoutMs }
+        : {}),
     });
     return { handoff: result.handoff };
   };

@@ -33,12 +33,13 @@ afterEach(() => {
 interface RunOptions {
   cwd: string;
   env: Record<string, string | undefined>;
-  timeoutMs: number;
+  timeoutMs?: number;
 }
 
 interface RecordedCall {
   command: string[];
   options: RunOptions;
+  hasTimeoutOption: boolean;
 }
 
 class FakeRunner implements CommandRunner {
@@ -49,13 +50,15 @@ class FakeRunner implements CommandRunner {
   ) {}
 
   run(command: string[], options: RunOptions): CommandResult {
+    const hasTimeoutOption = Object.prototype.hasOwnProperty.call(options, "timeoutMs");
     this.calls.push({
       command: [...command],
       options: {
         cwd: options.cwd,
         env: { ...options.env },
-        timeoutMs: options.timeoutMs,
+        ...(hasTimeoutOption ? { timeoutMs: options.timeoutMs } : {}),
       },
+      hasTimeoutOption,
     });
     return this.handler(command, options);
   }
@@ -277,8 +280,32 @@ describe("runRole", () => {
     expect(call.command[call.command.length - 1]).toBe(input.message);
     expect(call.command).not.toContain("--auto");
     expect(call.options.cwd).toBe(worktree);
-    expect(call.options.timeoutMs).toBe(300_000);
+    expect(call.options.timeoutMs).toBeUndefined();
+    expect(call.hasTimeoutOption).toBe(false);
     expect(call.options.env.OPENCODE_CONFIG_CONTENT).toBe(JSON.stringify(AUDIT_CONFIG));
+  });
+
+  test("forwards an explicit timeoutMs to the runner", () => {
+    const worktree = tempDir();
+    const dir = tempDir();
+    const dbPath = createSessionDb([sessionRow({ id: "ses_explicit_timeout" })]);
+    const input: RunRoleInput = {
+      ...baseInput(worktree, dir, dbPath),
+      timeoutMs: 1234,
+    };
+    const handoff = exampleHandoff();
+    const runner = new FakeRunner(() => {
+      writeFileSync(input.handoffPath, JSON.stringify(handoff));
+      return { status: 0, stdout: jsonlOutput("ses_explicit_timeout"), stderr: "" };
+    });
+
+    const result = runRole(input, runner);
+
+    expect(result.sessionId).toBe("ses_explicit_timeout");
+    expect(runner.calls).toHaveLength(1);
+    const call = runner.calls[0]!;
+    expect(call.options.timeoutMs).toBe(1234);
+    expect(call.hasTimeoutOption).toBe(true);
   });
 
   test("A3: parses JSONL and uses the last event carrying sessionID", () => {
@@ -500,7 +527,7 @@ describe("runRole", () => {
   test("A5: timeout fails with AdapterError naming the log and preserves partial output", () => {
     const worktree = tempDir();
     const dir = tempDir();
-    const input = baseInput(worktree, dir);
+    const input: RunRoleInput = { ...baseInput(worktree, dir), timeoutMs: 1000 };
     const runner = new FakeRunner(() => ({
       status: null,
       stdout: "partial stdout",
@@ -509,6 +536,7 @@ describe("runRole", () => {
     }));
 
     const thrown = captureError(() => runRole(input, runner));
+    expect(runner.calls[0]!.options.timeoutMs).toBe(1000);
 
     const logPath = path.join(dir, "opencode.log");
     const outputPath = path.join(dir, "opencode.out.json");

@@ -141,4 +141,24 @@ describe("harness run", () => {
     expect(result.stderr).toContain(file);
     expect(result.stdout).toBe("");
   });
+
+  test("--help mentions --role-timeout-ms", () => {
+    const result = runCli(["--help"], { cwd: root });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("--role-timeout-ms");
+  });
+
+  test("invalid --role-timeout-ms exits 1 naming the flag before wiring", () => {
+    for (const invalid of ["abc", "0", "-5", "1.5", "9007199254740992"]) {
+      const repo = tempRepo();
+      const result = runCli(
+        ["run", "--goal", "Create hello.txt", "--role-timeout-ms", invalid],
+        { cwd: repo, env: envWithoutApiKey() },
+      );
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("--role-timeout-ms");
+      expect(result.stderr).not.toContain("OPENCODE_API_KEY");
+      expect(result.stdout).toBe("");
+    }
+  });
 });

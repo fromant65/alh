@@ -45,6 +45,7 @@ run options:
   --profile <1m|p4-256k|current>       profile (default: 1m)
   --gate-command <cmd>    gate shell command (default: bun test)
   --constraint <text>     constraint; repeatable
+  --role-timeout-ms <ms>  optional role timeout in ms (no default)
 
 options:
   --cwd <dir>             repository directory (default: cwd)
@@ -85,6 +86,22 @@ function choice<T extends string>(
   return value as T;
 }
 
+function readPositiveIntegerFlag(
+  args: readonly string[],
+  name: string,
+): number | undefined {
+  const raw = readFlag(args, name);
+  if (raw === undefined) return undefined;
+  if (!/^[0-9]+$/.test(raw)) {
+    throw new Error(`invalid ${name} '${raw}'; expected a positive integer`);
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(`invalid ${name} '${raw}'; expected a positive integer`);
+  }
+  return value;
+}
+
 function resolveWorktreeRoot(): string {
   const override = process.env.HARNESS_WORKTREE_ROOT;
   if (override !== undefined && override.length > 0) return path.resolve(override);
@@ -100,6 +117,8 @@ function messageOf(error: unknown): string {
 async function runCommand(args: readonly string[], cwd: string): Promise<number> {
   const goal = readFlag(args, "--goal");
   if (goal === undefined) throw new Error("run requires --goal <text>");
+
+  const roleTimeoutMs = readPositiveIntegerFlag(args, "--role-timeout-ms");
 
   const specFile = readFlag(args, "--spec-file");
   let requestText = goal;
@@ -151,6 +170,7 @@ async function runCommand(args: readonly string[], cwd: string): Promise<number>
     worktreeRoot,
     workerModel,
     orchestratorModel,
+    ...(roleTimeoutMs !== undefined ? { roleTimeoutMs } : {}),
     coreDir: HARNESS_CORE_DIR,
   };
   const decide = createDecideFn(wiringInput);

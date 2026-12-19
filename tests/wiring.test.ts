@@ -365,6 +365,29 @@ describe("createRunRoleFn", () => {
       task: "deny",
     });
   });
+
+  test("forwards roleTimeoutMs to runRoleImpl when set and omits it when absent", async () => {
+    const withTimeout = fakeAdapterRunRole();
+    const withTimeoutFn = createRunRoleFn(
+      wiringInput({ roleTimeoutMs: 4321, runRoleImpl: withTimeout.impl }),
+    );
+
+    await withTimeoutFn(roleRequest());
+
+    expect(withTimeout.calls).toHaveLength(1);
+    expect(withTimeout.calls[0]!.timeoutMs).toBe(4321);
+
+    const withoutTimeout = fakeAdapterRunRole();
+    const withoutTimeoutFn = createRunRoleFn(
+      wiringInput({ runRoleImpl: withoutTimeout.impl }),
+    );
+
+    await withoutTimeoutFn(roleRequest());
+
+    expect(withoutTimeout.calls).toHaveLength(1);
+    expect(withoutTimeout.calls[0]!.timeoutMs).toBeUndefined();
+    expect("timeoutMs" in withoutTimeout.calls[0]!).toBe(false);
+  });
 });
 
 describe("runDirect dispatch message", () => {

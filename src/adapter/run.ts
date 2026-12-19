@@ -21,7 +21,7 @@ export interface CommandRunner {
     options: {
       cwd: string;
       env: Record<string, string | undefined>;
-      timeoutMs: number;
+      timeoutMs?: number;
     },
   ): CommandResult;
 }
@@ -71,7 +71,6 @@ export class AdapterError extends Error {
   }
 }
 
-const DEFAULT_RUN_TIMEOUT_MS = 5 * 60 * 1000;
 const CONFIG_MECHANISM = "OPENCODE_CONFIG_CONTENT";
 const MAX_BUFFER_BYTES = 32 * 1024 * 1024;
 const DEFAULT_OPENCODE_DB_PATH = path.join(
@@ -98,7 +97,7 @@ export const defaultCommandRunner: CommandRunner = {
       env: { ...options.env },
       encoding: "utf8",
       maxBuffer: MAX_BUFFER_BYTES,
-      timeout: options.timeoutMs,
+      ...(options.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
       killSignal: "SIGKILL",
     });
     const commandResult: CommandResult = {
@@ -333,7 +332,7 @@ export function runRole(
   input: RunRoleInput,
   runner: CommandRunner = defaultCommandRunner,
 ): RunRoleResult {
-  const timeoutMs = input.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
+  const timeoutMs = input.timeoutMs;
   const logPath = path.join(input.tempDir, "opencode.log");
   const outputPath = path.join(input.tempDir, "opencode.out.json");
   const auditConfigPath = path.join(input.tempDir, "opencode.config.json");
@@ -360,7 +359,7 @@ export function runRole(
   const result = runner.run(command, {
     cwd: input.worktree,
     env,
-    timeoutMs,
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
   });
   const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
 

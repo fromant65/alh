@@ -294,7 +294,7 @@ Las tareas read-only (`researcher`/`architect`) del plan no pasan por `REPRODUCE
 | Counter | Max | Increment | Reset |
 |---|---:|---|---|
 | `repair` | 2 | Entrar a `REPAIR` | Nunca por `REPLAN`/`CLARIFY` |
-| `verify` | 3 | Entrar a `VERIFY` | Nunca |
+| `verify` | 3 | Entrar a `VERIFY` | Por tarea (al iniciar cada tarea) |
 | `replan` | 2 | Entrar a `REPLAN` | Nunca |
 | `schema_repair` | 2 | Entrar a `SCHEMA_REPAIR` | Nunca |
 | `handoff_invalid` | 2 | Handoff inválido | Nunca |

@@ -129,6 +129,11 @@ Convención: `[P0]` bloquea el primer código; `[P1]` se decide durante el prime
 - El driver crea un worktree detached del harness en el commit base actual, valida el brief/handoff de rol, guarda el handoff como artifact (`report` JSON) y pasa los handoffs de dependencias directas como `artifacts` a las tareas dependientes (read-only y builder inicial/repair). El resultado expone `advisories[]` separado de `tasks[]` (builders landeados); planes solo-read-only cierran por `D-03b` -> `DONE`.
 - **Implementado:** dev-0032 (FSM, 99 filas) y dev-0033 (driver, 463 tests).
 
+### D-24 — Tope de `verify` por tarea — ✅ RESUELTO
+- El contador `verify` tiene tope **3 por tarea** (verificación inicial + hasta 2 reparaciones en el scope de la tarea); se reinicia al iniciar cada tarea. Excederlo en una tarea falla cerrado con `DriverError` antes de entrar a `VERIFY` (el estado queda en `GATE`).
+- Los demás contadores (`repair`, `handoff_invalid`, `schema_repair`, `replan`, `infra_retry`, `stall`, `transitions`) siguen siendo run-global según `fsm-spec` §6.
+- **Implementado:** dev-0034 (`incrementVerifyCount`, 465 tests).
+
 ---
 
 ## P1 — decidir durante el primer slice

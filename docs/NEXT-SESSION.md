@@ -90,7 +90,7 @@ Tres artefactos separados:
 - `ESCALATE`: compuesto `AWAIT_HUMAN`; payload; TTL configurable (24 h default; security 1 h); timeout `PAUSED`; approvals con `scope: once|task|run`; revalidar epoch/repo al resumir.
 - `PAUSED`: history state persistido; validar al resumir; si no coincide → `REPLAN`/`CLARIFY`.
 - `STALE_WORK`: evento/guard, no estado; epoch mismatch → `REPLAN`/`CLARIFY`.
-- Counters globales: repair 2, verify 3, replan 2, schema repair 2, infra retry 3, stall 2, transitions 40; sin reset por replan/clarify; `safety > risk > no_progress > same_signature > counters > success`.
+- Counters: repair 2, replan 2, schema repair 2, infra retry 3, stall 2, transitions 40 run-global (sin reset por replan/clarify); `verify` 3 **por tarea** (D-24, reset al iniciar cada tarea); `safety > risk > no_progress > same_signature > counters > success`.
 - Safety ceiling separado del quality budget; no hay hard budget de tokens/tiempo por tarea.
 
 ### 2.7 Contratos y charters

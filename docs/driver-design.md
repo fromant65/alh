@@ -153,7 +153,12 @@ spec, OpenCode V2 setup, Docker evaluator, benchmark.
    harness worktree with a schema-valid read-only brief, no baseline/gate/
    verify/landing; handoffs become artifacts passed to direct dependents'
    `artifacts`; `runFeature`/`runBugfix` results expose `advisories`, and
-   all-read-only plans close via `D-03b` -> `DONE`.
+   all-read-only plans close via `D-03b` -> `DONE`. ✅ **0.8e (D-24/D-25)**:
+   per-task verify ceiling (3, reset per task, fail closed); Clarify channel
+   (`ClarifyChannel`: terminal + scripted `--answers`) wired to triage
+   `ambiguity_target` and `C-01..C-07`, with `constraint_epoch_changed` and
+   epoch propagation into briefs/handoffs. Later Clarify triggers that need
+   replanning (`G-09` ambiguity, `D-08a`) remain pending.
 
 ## Open questions for implementation
 

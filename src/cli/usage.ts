@@ -25,6 +25,8 @@ commands:
   config install-open-code [options]
                           install alh agents into the OpenCode config
                           (default config: ~/.config/opencode/opencode.json)
+  config tui [--core <dir>]
+                          interactive TUI to inspect and edit config safely
   config roles [--core <dir>]
                           print parsed roles.yaml as JSON
   config models [--core <dir>]

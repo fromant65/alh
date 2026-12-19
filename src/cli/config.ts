@@ -11,10 +11,13 @@ import {
   type SetRoleInput,
 } from "../config/management";
 import { installAlhOpenCodeConfig } from "../config/opencode-install";
+import { runConfigTui } from "../config/tui/runner";
 import {
   CONFIG_FILE_NAMES,
   validateCoreDir,
 } from "../config/validation";
+
+export { runConfigTui };
 
 const DEFAULT_CONFIG = "~/.config/opencode/opencode.json";
 const DEFAULT_CORE_DIR = path.resolve(import.meta.dir, "..", "..", "core");
@@ -246,6 +249,21 @@ export function runConfigCommand(args: readonly string[]): number {
   }
   if (subcommand === "validate") {
     return runValidateConfigCommand(rest);
+  }
+  if (subcommand === "tui") {
+    const coreDir = parseCoreOnlyArgs(rest);
+    if (!process.stdin.isTTY || !process.stdout.isTTY) {
+      throw new Error("config tui requires an interactive terminal (TTY)");
+    }
+    void runConfigTui({ coreDir }).then(
+      () => {},
+      (error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        process.stderr.write(`error: ${message}\n`);
+        process.exitCode = 1;
+      },
+    );
+    return 0;
   }
   if (subcommand === "set-role") {
     return runSetRoleCommand(rest);

@@ -1,0 +1,1502 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+import {
+  runContainerEvaluation,
+  type ContainerCommandResult,
+  type ContainerResult,
+  type GateConfig,
+} from "../benchmark/evaluator/container/evaluate";
+import {
+  buildDockerArgs,
+  runEvaluator,
+  validateContainerResult,
+  validateEvaluationInput,
+  writeEvaluatorResult,
+  type DockerRunOptions,
+  type DockerRunResult,
+  type DockerRunner,
+  type EvaluationInput,
+  type EvaluatorError,
+  type EvaluatorResult,
+} from "../benchmark/evaluator/run";
+import { createWorktreePatch } from "../benchmark/evaluator/snapshot";
+
+const root = path.resolve(import.meta.dir, "..");
+const hostCliPath = path.join(root, "benchmark", "evaluator", "run.ts");
+const tempDirs: string[] = [];
+
+function tempDir(prefix = "harness-evaluator-test-"): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function writeBytes(file: string, data: string | Uint8Array): void {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, data);
+}
+
+function sha256(data: string | Uint8Array): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+function git(dir: string, ...args: string[]): string {
+  return execFileSync("git", args, {
+    cwd: dir,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+}
+
+function gitBuffer(dir: string, ...args: string[]): Buffer {
+  return execFileSync("git", args, {
+    cwd: dir,
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 256 * 1024 * 1024,
+  });
+}
+
+function initRepo(prefix?: string): string {
+  const dir = tempDir(prefix);
+  git(dir, "init", "-q", "-b", "main");
+  return dir;
+}
+
+function commitAll(dir: string, message = "base"): string {
+  git(dir, "add", "-A");
+  git(
+    dir,
+    "-c",
+    "user.name=evaluator-test",
+    "-c",
+    "user.email=evaluator@test.invalid",
+    "commit",
+    "-qm",
+    message,
+  );
+  return git(dir, "rev-parse", "HEAD");
+}
+
+function generatePatch(
+  baseRepo: string,
+  baseCommit: string,
+  mutate: (work: string) => void,
+): Uint8Array {
+  const work = tempDir("harness-evaluator-patch-");
+  execFileSync("git", ["clone", "-q", baseRepo, work], {
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  mutate(work);
+  git(work, "add", "-A");
+  const tree = git(work, "write-tree");
+  const raw = gitBuffer(work, "diff", "--binary", "--full-index", baseCommit, tree);
+  return new Uint8Array(raw);
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("createWorktreePatch", () => {
+  test("snapshots tracked, untracked, deleted and binary changes without touching worktree or index", () => {
+    const repo = initRepo();
+    writeBytes(path.join(repo, ".gitignore"), "ignored/\n*.log\n");
+    writeBytes(path.join(repo, "tracked.txt"), "base\n");
+    writeBytes(path.join(repo, "delete-me.txt"), "delete\n");
+    writeBytes(path.join(repo, "binary.bin"), new Uint8Array([0, 1, 2, 3, 255, 13, 10]));
+    const baseCommit = commitAll(repo);
+
+    writeBytes(path.join(repo, "tracked.txt"), "changed\n");
+    rmSync(path.join(repo, "delete-me.txt"));
+    writeBytes(path.join(repo, "new.txt"), "untracked\n");
+    writeBytes(
+      path.join(repo, "binary.bin"),
+      new Uint8Array([9, 0, 8, 255, 7, 10]),
+    );
+    writeBytes(
+      path.join(repo, "assets", "new.bin"),
+      new Uint8Array([0, 255, 1, 254, 10, 0, 13, 66]),
+    );
+    writeBytes(path.join(repo, "ignored", "data.txt"), "ignored\n");
+    writeBytes(path.join(repo, "debug.log"), "log noise\n");
+    writeBytes(path.join(repo, ".git", "evaluator-noise.txt"), "git noise\n");
+
+    const statusBefore = git(repo, "status", "--porcelain");
+    const indexBefore = sha256(readFileSync(path.join(repo, ".git", "index")));
+
+    const result = createWorktreePatch({ worktree: repo, baseCommit });
+
+    expect(result.patch).toBeInstanceOf(Uint8Array);
+    expect(result.patch.length).toBeGreaterThan(0);
+    expect(result.diff_sha256).toBe(sha256(result.patch));
+    expect(result.tree_hash).toMatch(/^[0-9a-f]{40}$/);
+    expect(git(repo, "status", "--porcelain")).toBe(statusBefore);
+    expect(sha256(readFileSync(path.join(repo, ".git", "index")))).toBe(indexBefore);
+
+    const patchText = Buffer.from(result.patch).toString("latin1");
+    expect(patchText).not.toContain("ignored/data.txt");
+    expect(patchText).not.toContain("debug.log");
+    expect(patchText).not.toContain("evaluator-noise.txt");
+
+    const listed = git(repo, "ls-tree", "-r", "--name-only", result.tree_hash)
+      .split("\n")
+      .filter((line) => line !== "");
+    expect(listed).toContain("tracked.txt");
+    expect(listed).toContain("new.txt");
+    expect(listed).toContain("binary.bin");
+    expect(listed).toContain("assets/new.bin");
+    expect(listed).not.toContain("delete-me.txt");
+    expect(listed.some((file) => file.startsWith(".git/"))).toBe(false);
+    expect(listed.some((file) => file.startsWith("ignored/"))).toBe(false);
+
+    const clone = tempDir("harness-evaluator-clone-");
+    execFileSync("git", ["clone", "-q", repo, clone], {
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    git(clone, "checkout", "-q", baseCommit);
+    const patchFile = path.join(tempDir(), "snapshot.patch");
+    writeFileSync(patchFile, result.patch);
+    git(clone, "apply", "--binary", patchFile);
+
+    expect(readFileSync(path.join(clone, "tracked.txt"), "utf8")).toBe("changed\n");
+    expect(readFileSync(path.join(clone, "new.txt"), "utf8")).toBe("untracked\n");
+    expect(existsSync(path.join(clone, "delete-me.txt"))).toBe(false);
+    expect(readFileSync(path.join(clone, "binary.bin"))).toEqual(
+      Buffer.from([9, 0, 8, 255, 7, 10]),
+    );
+    expect(readFileSync(path.join(clone, "assets", "new.bin"))).toEqual(
+      Buffer.from([0, 255, 1, 254, 10, 0, 13, 66]),
+    );
+    expect(existsSync(path.join(clone, "ignored", "data.txt"))).toBe(false);
+    expect(existsSync(path.join(clone, "debug.log"))).toBe(false);
+
+    git(clone, "add", "-A");
+    expect(git(clone, "write-tree")).toBe(result.tree_hash);
+  });
+
+  test("returns a 0-byte patch and matching hashes for an empty diff", () => {
+    const repo = initRepo();
+    writeBytes(path.join(repo, ".gitignore"), "*.log\n");
+    writeBytes(path.join(repo, "keep.txt"), "keep\n");
+    const baseCommit = commitAll(repo);
+    writeBytes(path.join(repo, "debug.log"), "ignored noise\n");
+
+    const result = createWorktreePatch({ worktree: repo, baseCommit });
+
+    expect(result.patch.length).toBe(0);
+    expect(result.diff_sha256).toBe(sha256(new Uint8Array()));
+    expect(result.tree_hash).toBe(git(repo, "rev-parse", `${baseCommit}^{tree}`));
+    expect(git(repo, "status", "--porcelain")).toBe("");
+  });
+
+  test("throws a clear error when baseCommit does not resolve to a commit", () => {
+    const repo = initRepo();
+    writeBytes(path.join(repo, "a.txt"), "a\n");
+    commitAll(repo);
+
+    expect(() =>
+      createWorktreePatch({ worktree: repo, baseCommit: "not-a-commit" }),
+    ).toThrow(/baseCommit.*commit/i);
+  });
+});
+
+interface ContainerFixture {
+  root: string;
+  evaluatorDir: string;
+  baseDir: string;
+  baseCommit: string;
+  inputDir: string;
+  outputDir: string;
+  workspaceDir: string;
+  options: {
+    inputDir: string;
+    outputDir: string;
+    evaluatorDir: string;
+    workspaceDir: string;
+    env: Record<string, string | undefined>;
+  };
+}
+
+function setupContainerFixture(options: {
+  patchBytes?: Uint8Array;
+  writePatch?: boolean;
+  hiddenFiles?: Record<string, string>;
+} = {}): ContainerFixture {
+  const fixtureRoot = tempDir("harness-container-test-");
+  const evaluatorDir = path.join(fixtureRoot, "evaluator");
+  const baseDir = path.join(evaluatorDir, "base");
+  mkdirSync(baseDir, { recursive: true });
+  git(baseDir, "init", "-q", "-b", "main");
+  writeBytes(path.join(baseDir, ".gitignore"), "ignored/\n*.log\n");
+  writeBytes(path.join(baseDir, "src", "value.txt"), "before\n");
+  writeBytes(path.join(baseDir, "sub", "keep.txt"), "keep\n");
+  writeBytes(path.join(baseDir, "tracked.txt"), "base\n");
+  writeBytes(path.join(baseDir, "delete-me.txt"), "delete\n");
+  const baseCommit = commitAll(baseDir);
+
+  const hiddenFiles = options.hiddenFiles ?? {
+    "hidden/probe.test.ts": "hidden secret\n",
+  };
+  for (const [rel, content] of Object.entries(hiddenFiles)) {
+    writeBytes(path.join(evaluatorDir, rel), content);
+  }
+
+  const gate: GateConfig = {
+    version: 1,
+    base_commit: baseCommit,
+    commands: [
+      {
+        id: "hidden-copied",
+        argv: ["sh", "-c", "grep -q 'hidden secret' tests/hidden/probe.test.ts"],
+      },
+      {
+        id: "patched-content",
+        argv: ["sh", "-c", "grep -q '^after$' src/value.txt && test -f added.txt"],
+      },
+      { id: "cwd-sub", argv: ["test", "-f", "keep.txt"], cwd: "sub" },
+    ],
+    hidden_tests: [
+      {
+        source: "hidden/probe.test.ts",
+        target: "tests/hidden/probe.test.ts",
+      },
+    ],
+  };
+  writeFileSync(path.join(evaluatorDir, "gate.json"), JSON.stringify(gate, null, 2));
+
+  const inputDir = path.join(fixtureRoot, "input");
+  const outputDir = path.join(fixtureRoot, "output");
+  mkdirSync(inputDir, { recursive: true });
+
+  if (options.writePatch !== false) {
+    let patchBytes = options.patchBytes;
+    if (patchBytes === undefined) {
+      patchBytes = generatePatch(baseDir, baseCommit, (work) => {
+        writeBytes(path.join(work, "src", "value.txt"), "after\n");
+        writeBytes(path.join(work, "added.txt"), "added\n");
+        writeBytes(
+          path.join(work, "tests", "hidden", "probe.test.ts"),
+          "agent overwrite attempt\n",
+        );
+      });
+    }
+    writeFileSync(path.join(inputDir, "patch.diff"), patchBytes);
+  }
+
+  return {
+    root: fixtureRoot,
+    evaluatorDir,
+    baseDir,
+    baseCommit,
+    inputDir,
+    outputDir,
+    workspaceDir: path.join(fixtureRoot, "workspace", "repo"),
+    options: {
+      inputDir,
+      outputDir,
+      evaluatorDir,
+      workspaceDir: path.join(fixtureRoot, "workspace", "repo"),
+      env: { PATH: process.env.PATH, HOST_SECRET: "do-not-leak" },
+    },
+  };
+}
+
+function writeGate(fixture: ContainerFixture, config: unknown): void {
+  writeFileSync(
+    path.join(fixture.evaluatorDir, "gate.json"),
+    typeof config === "string" ? config : JSON.stringify(config, null, 2),
+  );
+}
+
+function containerResultFile(fixture: ContainerFixture): ContainerResult {
+  return JSON.parse(
+    readFileSync(path.join(fixture.outputDir, "result.json"), "utf8"),
+  ) as ContainerResult;
+}
+
+describe("runContainerEvaluation", () => {
+  test("applies the patch to a clean base copy, copies hidden tests after apply, runs commands and writes result.json", () => {
+    const fixture = setupContainerFixture();
+
+    const result = runContainerEvaluation(fixture.options);
+
+    expect(result.version).toBe(1);
+    expect(result.gate).toBe("pass");
+    expect(result.apply).toBe("applied");
+    expect(result.base_commit).toBe(fixture.baseCommit);
+    expect(result.commands.map((command) => command.id)).toEqual([
+      "hidden-copied",
+      "patched-content",
+      "cwd-sub",
+    ]);
+    for (const command of result.commands) {
+      expect(command.exit_code).toBe(0);
+      expect(command.error).toBeUndefined();
+      expect(command.stdout).toBeString();
+      expect(command.stderr).toBeString();
+      expect(command.duration_ms).toBeGreaterThanOrEqual(0);
+      expect(Number.isNaN(Date.parse(command.started_at))).toBe(false);
+      expect(Number.isNaN(Date.parse(command.ended_at))).toBe(false);
+    }
+    expect(result.duration_ms).toBeGreaterThanOrEqual(0);
+    expect(result.error).toBeUndefined();
+
+    expect(
+      readFileSync(
+        path.join(fixture.workspaceDir, "src", "value.txt"),
+        "utf8",
+      ),
+    ).toBe("after\n");
+    expect(readFileSync(path.join(fixture.workspaceDir, "added.txt"), "utf8")).toBe(
+      "added\n",
+    );
+    expect(
+      readFileSync(
+        path.join(fixture.workspaceDir, "tests", "hidden", "probe.test.ts"),
+        "utf8",
+      ),
+    ).toBe("hidden secret\n");
+
+    const onDisk = containerResultFile(fixture);
+    expect(onDisk).toEqual(result);
+    expect(readFileSync(path.join(fixture.outputDir, "result.json"), "utf8")).toEndWith(
+      "\n",
+    );
+  });
+
+  test("runs commands with a minimal environment and records stdout/stderr", () => {
+    const fixture = setupContainerFixture();
+    writeGate(fixture, {
+      version: 1,
+      base_commit: fixture.baseCommit,
+      commands: [
+        {
+          id: "env-check",
+          argv: [
+            "sh",
+            "-c",
+            'test -z "$HOST_SECRET" && test "$HOME" = /tmp && test "$LANG" = C.UTF-8 && test "$LC_ALL" = C.UTF-8 && test "$TZ" = UTC && echo clean',
+          ],
+        },
+      ],
+    });
+
+    const result = runContainerEvaluation(fixture.options);
+
+    expect(result.gate).toBe("pass");
+    expect(result.commands).toHaveLength(1);
+    expect(result.commands[0]?.stdout).toBe("clean\n");
+    expect(result.commands[0]?.stderr).toBe("");
+  });
+
+  test("records a failing command and keeps running later commands", () => {
+    const fixture = setupContainerFixture();
+    writeGate(fixture, {
+      version: 1,
+      base_commit: fixture.baseCommit,
+      commands: [
+        { id: "ok", argv: ["sh", "-c", "echo out; echo err >&2"] },
+        {
+          id: "bad",
+          argv: ["sh", "-c", "echo fail-out; echo fail-err >&2; exit 7"],
+        },
+        { id: "after", argv: ["sh", "-c", "echo still-ran"] },
+      ],
+      hidden_tests: [
+        { source: "hidden/probe.test.ts", target: "tests/hidden/probe.test.ts" },
+      ],
+    });
+
+    const result = runContainerEvaluation(fixture.options);
+
+    expect(result.gate).toBe("fail");
+    expect(result.apply).toBe("applied");
+    expect(result.commands).toHaveLength(3);
+    expect(result.commands[0]?.exit_code).toBe(0);
+    expect(result.commands[0]?.stdout).toBe("out\n");
+    expect(result.commands[0]?.stderr).toBe("err\n");
+    expect(result.commands[1]?.exit_code).toBe(7);
+    expect(result.commands[1]?.stdout).toBe("fail-out\n");
+    expect(result.commands[1]?.stderr).toBe("fail-err\n");
+    expect(result.commands[2]?.id).toBe("after");
+    expect(result.commands[2]?.exit_code).toBe(0);
+    expect(result.commands[2]?.stdout).toBe("still-ran\n");
+    expect(containerResultFile(fixture)).toEqual(result);
+  });
+
+  test("apply failure is a gate fail result, skips hidden tests and commands", () => {
+    const fixture = setupContainerFixture({
+      patchBytes: new TextEncoder().encode(
+        [
+          "diff --git a/src/value.txt b/src/value.txt",
+          "--- a/src/value.txt",
+          "+++ b/src/value.txt",
+          "@@ -1 +1 @@",
+          "-not-the-base-content",
+          "+after",
+          "",
+        ].join("\n"),
+      ),
+    });
+    writeGate(fixture, {
+      version: 1,
+      base_commit: fixture.baseCommit,
+      commands: [
+        { id: "would-run", argv: ["sh", "-c", "touch ran-marker"] },
+      ],
+      hidden_tests: [
+        { source: "hidden/probe.test.ts", target: "tests/hidden/probe.test.ts" },
+      ],
+    });
+
+    const result = runContainerEvaluation(fixture.options);
+
+    expect(result.gate).toBe("fail");
+    expect(result.apply).toBe("failed");
+    expect(result.commands).toEqual([]);
+    expect(result.error).toMatch(/git apply failed/i);
+    expect(result.error).toContain("src/value.txt");
+    expect(
+      existsSync(path.join(fixture.workspaceDir, "tests", "hidden", "probe.test.ts")),
+    ).toBe(false);
+    expect(existsSync(path.join(fixture.workspaceDir, "ran-marker"))).toBe(false);
+    expect(containerResultFile(fixture)).toEqual(result);
+  });
+
+  test("empty patch is a successful no-op apply and runs commands on the base tree", () => {
+    const fixture = setupContainerFixture({ patchBytes: new Uint8Array() });
+    writeGate(fixture, {
+      version: 1,
+      base_commit: fixture.baseCommit,
+      commands: [
+        {
+          id: "base-tree",
+          argv: [
+            "sh",
+            "-c",
+            "grep -q '^before$' src/value.txt && test ! -e added.txt",
+          ],
+        },
+      ],
+    });
+
+    const result = runContainerEvaluation(fixture.options);
+
+    expect(result.gate).toBe("pass");
+    expect(result.apply).toBe("applied");
+    expect(result.commands[0]?.exit_code).toBe(0);
+  });
+
+  test("rejects malformed gate configs and unsafe paths fail-closed", () => {
+    const fixture = setupContainerFixture();
+    const base = {
+      version: 1,
+      base_commit: fixture.baseCommit,
+      commands: [{ id: "ok", argv: ["true"] }],
+    };
+    const hidden = {
+      source: "hidden/probe.test.ts",
+      target: "tests/hidden/probe.test.ts",
+    };
+
+    const cases: Array<{ name: string; config: unknown; pattern: RegExp }> = [
+      { name: "malformed JSON", config: "{not json", pattern: /gate\.json|JSON/i },
+      {
+        name: "wrong version",
+        config: { ...base, version: 2 },
+        pattern: /version/i,
+      },
+      {
+        name: "empty commands",
+        config: { ...base, commands: [] },
+        pattern: /commands/i,
+      },
+      {
+        name: "missing commands",
+        config: { version: 1, base_commit: fixture.baseCommit },
+        pattern: /commands/i,
+      },
+      {
+        name: "duplicate command ids",
+        config: {
+          ...base,
+          commands: [
+            { id: "dup", argv: ["true"] },
+            { id: "dup", argv: ["true"] },
+          ],
+        },
+        pattern: /duplicate/i,
+      },
+      {
+        name: "empty argv",
+        config: {
+          ...base,
+          commands: [{ id: "empty", argv: [] }],
+        },
+        pattern: /argv/i,
+      },
+      {
+        name: "empty argv element",
+        config: {
+          ...base,
+          commands: [{ id: "bad-arg", argv: ["sh", ""] }],
+        },
+        pattern: /argv/i,
+      },
+      {
+        name: "empty command id",
+        config: {
+          ...base,
+          commands: [{ id: " ", argv: ["true"] }],
+        },
+        pattern: /id/i,
+      },
+      {
+        name: "empty base_commit",
+        config: { ...base, base_commit: "" },
+        pattern: /base_commit/i,
+      },
+      {
+        name: "cwd escape",
+        config: {
+          ...base,
+          commands: [{ id: "escape", argv: ["true"], cwd: "../outside" }],
+        },
+        pattern: /cwd/i,
+      },
+      {
+        name: "absolute cwd",
+        config: {
+          ...base,
+          commands: [{ id: "abs", argv: ["true"], cwd: "/tmp" }],
+        },
+        pattern: /cwd/i,
+      },
+      {
+        name: "hidden_tests wrong shape",
+        config: { ...base, hidden_tests: { source: "a", target: "b" } },
+        pattern: /hidden_tests/i,
+      },
+      {
+        name: "hidden source escape",
+        config: { ...base, hidden_tests: [{ ...hidden, source: "../outside" }] },
+        pattern: /source/i,
+      },
+      {
+        name: "hidden source absolute",
+        config: { ...base, hidden_tests: [{ ...hidden, source: "/etc/passwd" }] },
+        pattern: /source/i,
+      },
+      {
+        name: "hidden source missing",
+        config: {
+          ...base,
+          hidden_tests: [{ ...hidden, source: "hidden/missing.test.ts" }],
+        },
+        pattern: /source/i,
+      },
+      {
+        name: "hidden target escape",
+        config: { ...base, hidden_tests: [{ ...hidden, target: "../escape.ts" }] },
+        pattern: /target/i,
+      },
+      {
+        name: "hidden target absolute",
+        config: { ...base, hidden_tests: [{ ...hidden, target: "/tmp/escape.ts" }] },
+        pattern: /target/i,
+      },
+      {
+        name: "hidden target under .git",
+        config: {
+          ...base,
+          hidden_tests: [{ ...hidden, target: ".git/hooks/pre-commit" }],
+        },
+        pattern: /target/i,
+      },
+    ];
+
+    for (const entry of cases) {
+      writeGate(fixture, entry.config);
+      expect(() => runContainerEvaluation(fixture.options), entry.name).toThrow(
+        entry.pattern,
+      );
+    }
+  });
+
+  test("rejects base checkout whose HEAD differs from base_commit", () => {
+    const fixture = setupContainerFixture();
+    writeGate(fixture, {
+      version: 1,
+      base_commit: "0".repeat(40),
+      commands: [{ id: "ok", argv: ["true"] }],
+    });
+
+    expect(() => runContainerEvaluation(fixture.options)).toThrow(
+      /HEAD|base_commit|match/i,
+    );
+  });
+});
+
+function validInnerCommand(
+  overrides: Partial<ContainerCommandResult> = {},
+): ContainerCommandResult {
+  const ts = "2026-12-19T00:00:00.000Z";
+  return {
+    id: "check",
+    argv: ["true"],
+    exit_code: 0,
+    started_at: ts,
+    ended_at: ts,
+    duration_ms: 1,
+    stdout: "",
+    stderr: "",
+    ...overrides,
+  };
+}
+
+function validPassInner(): ContainerResult {
+  const ts = "2026-12-19T00:00:00.000Z";
+  return {
+    version: 1,
+    gate: "pass",
+    apply: "applied",
+    base_commit: "b".repeat(40),
+    commands: [validInnerCommand()],
+    started_at: ts,
+    ended_at: ts,
+    duration_ms: 3,
+  };
+}
+
+function validFailInner(): ContainerResult {
+  const ts = "2026-12-19T00:00:00.000Z";
+  return {
+    version: 1,
+    gate: "fail",
+    apply: "applied",
+    base_commit: "b".repeat(40),
+    commands: [
+      validInnerCommand({
+        exit_code: 1,
+        stderr: "failed\n",
+      }),
+    ],
+    started_at: ts,
+    ended_at: ts,
+    duration_ms: 3,
+  };
+}
+
+function validApplyFailInner(): ContainerResult {
+  const ts = "2026-12-19T00:00:00.000Z";
+  return {
+    version: 1,
+    gate: "fail",
+    apply: "failed",
+    base_commit: "b".repeat(40),
+    commands: [],
+    started_at: ts,
+    ended_at: ts,
+    duration_ms: 3,
+    error: "git apply failed: patch does not apply",
+  };
+}
+
+function makeHostFixture(
+  patchBytes: Uint8Array = new Uint8Array([0, 1, 2, 255, 100, 105, 102, 102]),
+): {
+  input: EvaluationInput;
+  patchBytes: Uint8Array;
+  patchPath: string;
+  outputDir: string;
+} {
+  const dir = tempDir("harness-host-test-");
+  const patchPath = path.join(dir, "patch.diff");
+  writeFileSync(patchPath, patchBytes);
+  const outputDir = path.join(dir, "output");
+  const input: EvaluationInput = {
+    version: 1,
+    run_id: "run-1",
+    task_id: "task-1",
+    image: `registry.example.invalid/bench/task@sha256:${"a".repeat(64)}`,
+    patch_path: patchPath,
+    output_dir: outputDir,
+  };
+  return { input, patchBytes, patchPath, outputDir };
+}
+
+class FakeDockerRunner implements DockerRunner {
+  readonly calls: Array<{ args: string[]; options: DockerRunOptions }> = [];
+
+  constructor(
+    private readonly handler: (
+      args: string[],
+      options: DockerRunOptions,
+    ) => DockerRunResult,
+  ) {}
+
+  run(args: string[], options: DockerRunOptions): DockerRunResult {
+    this.calls.push({ args: [...args], options: { ...options } });
+    return this.handler(args, options);
+  }
+}
+
+function mountArgs(args: string[]): string[] {
+  const mounts: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === "--mount") mounts.push(args[i + 1] ?? "");
+  }
+  return mounts;
+}
+
+function mountForTarget(args: string[], target: string): string | undefined {
+  return mountArgs(args).find((mount) =>
+    mount
+      .split(",")
+      .some((part) => part === `target=${target}`),
+  );
+}
+
+function mountSource(mount: string | undefined): string | undefined {
+  if (mount === undefined) return undefined;
+  const prefix = "source=";
+  return mount
+    .split(",")
+    .find((part) => part.startsWith(prefix))
+    ?.slice(prefix.length);
+}
+
+function outputDirFromArgs(args: string[]): string {
+  const source = mountSource(mountForTarget(args, "/output"));
+  if (source === undefined) throw new Error("fake runner: missing /output mount");
+  return source;
+}
+
+function writeInnerResult(args: string[], value: unknown): void {
+  const outDir = outputDirFromArgs(args);
+  writeFileSync(path.join(outDir, "result.json"), `${JSON.stringify(value, null, 2)}\n`);
+}
+
+function sampleEvaluatorResult(outcome: EvaluatorResult["outcome"]): EvaluatorResult {
+  const ts = "2026-12-19T00:00:00.000Z";
+  return {
+    version: 1,
+    run_id: "run-1",
+    task_id: "task-1",
+    outcome,
+    gate_result:
+      outcome === "pass" ? "pass" : outcome === "fail" ? "fail" : "error",
+    image: `registry.example.invalid/bench/task@sha256:${"a".repeat(64)}`,
+    patch_sha256: "c".repeat(64),
+    started_at: ts,
+    ended_at: ts,
+    duration_ms: 5,
+    container: { exit_code: 0, timed_out: false },
+    ...(outcome === "gate_error"
+      ? { error: { kind: "docker", message: "boom" } }
+      : {}),
+  };
+}
+
+describe("validateEvaluationInput", () => {
+  test("accepts a valid digest-pinned input with optional limits", () => {
+    const fixture = makeHostFixture();
+    const validated = validateEvaluationInput(fixture.input);
+    expect(validated).toEqual(fixture.input);
+    expect(validated.timeout_ms).toBeUndefined();
+
+    const withLimits = validateEvaluationInput({
+      ...fixture.input,
+      timeout_ms: 30_000,
+      container_user: "1000:2000",
+      memory_mb: 512,
+      cpus: 0.5,
+      pids_limit: 64,
+    });
+    expect(withLimits.timeout_ms).toBe(30_000);
+    expect(withLimits.container_user).toBe("1000:2000");
+    expect(withLimits.memory_mb).toBe(512);
+    expect(withLimits.cpus).toBe(0.5);
+    expect(withLimits.pids_limit).toBe(64);
+  });
+
+  test("rejects mutable tags, malformed digests, root users, bad limits, missing patches and unknown fields", () => {
+    const fixture = makeHostFixture();
+    const dirPath = tempDir("harness-host-dir-");
+    const digest = "a".repeat(64);
+    const base = fixture.input;
+
+    const cases: Array<{ name: string; input: unknown; pattern: RegExp }> = [
+      { name: "not an object", input: null, pattern: /object/i },
+      { name: "array", input: [], pattern: /object/i },
+      { name: "wrong version", input: { ...base, version: 2 }, pattern: /version/i },
+      { name: "empty run_id", input: { ...base, run_id: "" }, pattern: /run_id/i },
+      { name: "empty task_id", input: { ...base, task_id: " " }, pattern: /task_id/i },
+      { name: "mutable tag", input: { ...base, image: "repo:latest" }, pattern: /image/i },
+      {
+        name: "missing digest",
+        input: { ...base, image: "registry.example.invalid/bench/task" },
+        pattern: /image/i,
+      },
+      {
+        name: "short digest",
+        input: { ...base, image: "repo@sha256:abc" },
+        pattern: /image/i,
+      },
+      {
+        name: "uppercase digest",
+        input: { ...base, image: `repo@sha256:${"A".repeat(64)}` },
+        pattern: /image/i,
+      },
+      {
+        name: "image whitespace",
+        input: { ...base, image: `repo name@sha256:${digest}` },
+        pattern: /image/i,
+      },
+      {
+        name: "image trailing newline",
+        input: { ...base, image: `repo@sha256:${digest}\n` },
+        pattern: /image/i,
+      },
+      {
+        name: "empty repo before digest",
+        input: { ...base, image: `@sha256:${digest}` },
+        pattern: /image/i,
+      },
+      { name: "empty patch_path", input: { ...base, patch_path: "" }, pattern: /patch_path/i },
+      {
+        name: "missing patch file",
+        input: { ...base, patch_path: path.join(dirPath, "missing.patch") },
+        pattern: /patch_path/i,
+      },
+      {
+        name: "patch path is a directory",
+        input: { ...base, patch_path: dirPath },
+        pattern: /patch_path/i,
+      },
+      { name: "empty output_dir", input: { ...base, output_dir: "" }, pattern: /output_dir/i },
+      {
+        name: "zero timeout",
+        input: { ...base, timeout_ms: 0 },
+        pattern: /timeout_ms/i,
+      },
+      {
+        name: "negative timeout",
+        input: { ...base, timeout_ms: -1 },
+        pattern: /timeout_ms/i,
+      },
+      {
+        name: "fractional timeout",
+        input: { ...base, timeout_ms: 1.5 },
+        pattern: /timeout_ms/i,
+      },
+      {
+        name: "unsafe timeout",
+        input: { ...base, timeout_ms: Number.MAX_SAFE_INTEGER + 1 },
+        pattern: /timeout_ms/i,
+      },
+      {
+        name: "string timeout",
+        input: { ...base, timeout_ms: "1000" },
+        pattern: /timeout_ms/i,
+      },
+      {
+        name: "root user 0:0",
+        input: { ...base, container_user: "0:0" },
+        pattern: /container_user/i,
+      },
+      {
+        name: "root uid 0:1000",
+        input: { ...base, container_user: "0:1000" },
+        pattern: /container_user/i,
+      },
+      {
+        name: "non-numeric user",
+        input: { ...base, container_user: "nobody" },
+        pattern: /container_user/i,
+      },
+      {
+        name: "zero memory",
+        input: { ...base, memory_mb: 0 },
+        pattern: /memory_mb/i,
+      },
+      {
+        name: "fractional memory",
+        input: { ...base, memory_mb: 1.5 },
+        pattern: /memory_mb/i,
+      },
+      {
+        name: "zero cpus",
+        input: { ...base, cpus: 0 },
+        pattern: /cpus/i,
+      },
+      {
+        name: "infinite cpus",
+        input: { ...base, cpus: Number.POSITIVE_INFINITY },
+        pattern: /cpus/i,
+      },
+      {
+        name: "string cpus",
+        input: { ...base, cpus: "1" },
+        pattern: /cpus/i,
+      },
+      {
+        name: "zero pids limit",
+        input: { ...base, pids_limit: 0 },
+        pattern: /pids_limit/i,
+      },
+      {
+        name: "fractional pids limit",
+        input: { ...base, pids_limit: 1.5 },
+        pattern: /pids_limit/i,
+      },
+      {
+        name: "unknown field",
+        input: { ...base, sneaky: true },
+        pattern: /unknown|unsupported/i,
+      },
+    ];
+
+    for (const entry of cases) {
+      expect(
+        () => validateEvaluationInput(entry.input),
+        entry.name,
+      ).toThrow(entry.pattern);
+    }
+  });
+});
+
+describe("buildDockerArgs", () => {
+  test("builds hardened default args with digest image last and only allowed mounts", () => {
+    const fixture = makeHostFixture();
+    const input = validateEvaluationInput(fixture.input);
+    const inputDir = "/tmp/harness-safe-input";
+    const outputDir = "/tmp/harness-safe-output";
+
+    const args = buildDockerArgs(input, { inputDir, outputDir });
+
+    expect(args.slice(0, 2)).toEqual(["run", "--rm"]);
+    expect(args).toContain("--network");
+    expect(args[args.indexOf("--network") + 1]).toBe("none");
+    expect(args).toContain("--read-only");
+    expect(args[args.indexOf("--cap-drop") + 1]).toBe("ALL");
+    expect(args[args.indexOf("--security-opt") + 1]).toBe("no-new-privileges");
+    expect(args[args.indexOf("--user") + 1]).toBe("65534:65534");
+    expect(args[args.indexOf("--tmpfs") + 1]).toBe("/workspace:rw,nosuid,nodev");
+    const tmpfsIndex = args.indexOf("--tmpfs", args.indexOf("--tmpfs") + 1);
+    expect(args[tmpfsIndex + 1]).toBe("/tmp:rw,nosuid,nodev");
+    expect(mountArgs(args)).toEqual([
+      `type=bind,source=${inputDir},target=/input,readonly`,
+      `type=bind,source=${outputDir},target=/output`,
+    ]);
+    expect(args).not.toContain("--memory");
+    expect(args).not.toContain("--cpus");
+    expect(args).not.toContain("--pids-limit");
+    expect(args.at(-1)).toBe(input.image);
+  });
+
+  test("includes optional limits and custom non-root user only when provided", () => {
+    const fixture = makeHostFixture();
+    const input = validateEvaluationInput({
+      ...fixture.input,
+      container_user: "1000:2000",
+      memory_mb: 768,
+      cpus: 1.5,
+      pids_limit: 128,
+    });
+
+    const args = buildDockerArgs(input, {
+      inputDir: "/tmp/harness-safe-input",
+      outputDir: "/tmp/harness-safe-output",
+    });
+
+    expect(args[args.indexOf("--user") + 1]).toBe("1000:2000");
+    expect(args[args.indexOf("--memory") + 1]).toBe("768m");
+    expect(args[args.indexOf("--cpus") + 1]).toBe("1.5");
+    expect(args[args.indexOf("--pids-limit") + 1]).toBe("128");
+    expect(args.at(-1)).toBe(input.image);
+  });
+
+  test("rejects unsafe mount path characters", () => {
+    const fixture = makeHostFixture();
+    const input = validateEvaluationInput(fixture.input);
+
+    expect(() =>
+      buildDockerArgs(input, {
+        inputDir: "/tmp/bad,path",
+        outputDir: "/tmp/out",
+      }),
+    ).toThrow(/mount|unsafe/i);
+    expect(() =>
+      buildDockerArgs(input, {
+        inputDir: "/tmp/in",
+        outputDir: "/tmp/bad\npath",
+      }),
+    ).toThrow(/mount|unsafe/i);
+  });
+});
+
+describe("runEvaluator", () => {
+  test("passes inner pass result, copies only patch to temp mounts and writes evaluator_result.json", () => {
+    const fixture = makeHostFixture();
+    const resultsToWrite = [validPassInner()];
+    const agentWorktreeSentinel = tempDir("harness-agent-worktree-");
+    let observed:
+      | {
+          mountCount: number;
+          inputMount: string | undefined;
+          outputMount: string | undefined;
+          patchBytes: Uint8Array | undefined;
+          patchMode: number | undefined;
+          outMode: number | undefined;
+          options: DockerRunOptions;
+        }
+      | undefined;
+
+    const runner = new FakeDockerRunner((args, options) => {
+      const mounts = mountArgs(args);
+      const inputMount = mountForTarget(args, "/input");
+      const outputMount = mountForTarget(args, "/output");
+      const inputSource = mountSource(inputMount);
+      const outputSource = mountSource(outputMount);
+      observed = {
+        mountCount: mounts.length,
+        inputMount,
+        outputMount,
+        patchBytes:
+          inputSource === undefined
+            ? undefined
+            : new Uint8Array(readFileSync(path.join(inputSource, "patch.diff"))),
+        patchMode:
+          inputSource === undefined
+            ? undefined
+            : lstatSync(path.join(inputSource, "patch.diff")).mode & 0o777,
+        outMode:
+          outputSource === undefined
+            ? undefined
+            : lstatSync(outputSource).mode & 0o777,
+        options,
+      };
+      writeInnerResult(args, resultsToWrite[0]);
+      return { status: 0, stdout: "container-out", stderr: "container-err" };
+    });
+
+    const result = runEvaluator(fixture.input, { runner });
+
+    expect(result.outcome).toBe("pass");
+    expect(result.gate_result).toBe("pass");
+    expect(result.error).toBeUndefined();
+    expect(result.inner).toEqual(validPassInner());
+    expect(result.run_id).toBe("run-1");
+    expect(result.task_id).toBe("task-1");
+    expect(result.image).toBe(fixture.input.image);
+    expect(result.patch_sha256).toBe(sha256(fixture.patchBytes));
+    expect(result.container).toEqual({ exit_code: 0, timed_out: false });
+    expect(Number.isNaN(Date.parse(result.started_at))).toBe(false);
+    expect(Number.isNaN(Date.parse(result.ended_at))).toBe(false);
+    expect(result.duration_ms).toBeGreaterThanOrEqual(0);
+
+    expect(observed).toBeDefined();
+    expect(observed?.mountCount).toBe(2);
+    expect(observed?.inputMount).toContain(",target=/input,readonly");
+    expect(observed?.outputMount).not.toContain("readonly");
+    expect(observed?.patchBytes).toEqual(fixture.patchBytes);
+    expect(observed?.patchMode).toBe(0o444);
+    expect(observed?.outMode).toBe(0o777);
+    expect(observed?.options.timeoutMs).toBeUndefined();
+    expect(runner.calls).toHaveLength(1);
+    expect(runner.calls[0]?.args.at(-1)).toBe(fixture.input.image);
+    expect(runner.calls[0]?.args.join("\0")).not.toContain(agentWorktreeSentinel);
+
+    const outputFile = path.join(fixture.outputDir, "evaluator_result.json");
+    expect(existsSync(outputFile)).toBe(true);
+    expect(JSON.parse(readFileSync(outputFile, "utf8"))).toEqual(result);
+    expect(readFileSync(outputFile, "utf8")).toEndWith("\n");
+
+    const inputSource = mountSource(observed?.inputMount);
+    const outputSource = mountSource(observed?.outputMount);
+    expect(inputSource).toBeString();
+    expect(outputSource).toBeString();
+    expect(existsSync(inputSource as string)).toBe(false);
+    expect(existsSync(outputSource as string)).toBe(false);
+  });
+
+  test("passes timeoutMs only when input sets timeout_ms", () => {
+    const fixture = makeHostFixture();
+    const input = validateEvaluationInput({ ...fixture.input, timeout_ms: 2500 });
+    const runner = new FakeDockerRunner((args) => {
+      writeInnerResult(args, validPassInner());
+      return { status: 0, stdout: "", stderr: "" };
+    });
+
+    const result = runEvaluator(input, { runner });
+
+    expect(result.outcome).toBe("pass");
+    expect(runner.calls).toHaveLength(1);
+    expect(runner.calls[0]?.options).toEqual({ timeoutMs: 2500 });
+  });
+
+  test("classifies valid inner gate fail and apply failed as outcome fail, not gate_error", () => {
+    const cases: Array<{ name: string; inner: ContainerResult }> = [
+      { name: "command failure", inner: validFailInner() },
+      { name: "apply failure", inner: validApplyFailInner() },
+    ];
+
+    for (const entry of cases) {
+      const fixture = makeHostFixture();
+      const runner = new FakeDockerRunner((args) => {
+        writeInnerResult(args, entry.inner);
+        return { status: 0, stdout: "", stderr: "" };
+      });
+
+      const result = runEvaluator(fixture.input, { runner });
+
+      expect(result.outcome, entry.name).toBe("fail");
+      expect(result.gate_result, entry.name).toBe("fail");
+      expect(result.error, entry.name).toBeUndefined();
+      expect(result.inner, entry.name).toEqual(entry.inner);
+      expect(result.container, entry.name).toEqual({
+        exit_code: 0,
+        timed_out: false,
+      });
+      expect(
+        JSON.parse(
+          readFileSync(
+            path.join(fixture.outputDir, "evaluator_result.json"),
+            "utf8",
+          ),
+        ),
+        entry.name,
+      ).toEqual(result);
+    }
+  });
+
+  test("classifies docker/timeout/result failures as gate_error and still writes result", () => {
+    const cases: Array<{
+      name: string;
+      expectedKind: EvaluatorError["kind"];
+      handler: (args: string[]) => DockerRunResult;
+      expectTimedOut?: boolean;
+      expectExitCode?: number | null;
+    }> = [
+      {
+        name: "timeout flag",
+        expectedKind: "timeout",
+        expectTimedOut: true,
+        expectExitCode: null,
+        handler: () => ({ status: null, stdout: "", stderr: "", timed_out: true }),
+      },
+      {
+        name: "ETIMEDOUT spawn error",
+        expectedKind: "timeout",
+        expectTimedOut: true,
+        expectExitCode: null,
+        handler: () => ({
+          status: null,
+          stdout: "",
+          stderr: "",
+          error: "spawnSync docker ETIMEDOUT",
+        }),
+      },
+      {
+        name: "nonzero docker exit without result",
+        expectedKind: "docker",
+        expectExitCode: 2,
+        handler: () => ({ status: 2, stdout: "", stderr: "docker boom" }),
+      },
+      {
+        name: "docker spawn error",
+        expectedKind: "docker",
+        expectTimedOut: false,
+        expectExitCode: null,
+        handler: () => ({
+          status: null,
+          stdout: "",
+          stderr: "",
+          error: "spawn docker ENOENT",
+        }),
+      },
+      {
+        name: "runner throws",
+        expectedKind: "docker",
+        handler: () => {
+          throw new Error("runner exploded");
+        },
+      },
+      {
+        name: "missing result file",
+        expectedKind: "invalid_result",
+        handler: () => ({ status: 0, stdout: "", stderr: "" }),
+      },
+      {
+        name: "malformed result JSON",
+        expectedKind: "invalid_result",
+        handler: (args) => {
+          writeFileSync(path.join(outputDirFromArgs(args), "result.json"), "{not json");
+          return { status: 0, stdout: "", stderr: "" };
+        },
+      },
+      {
+        name: "schema-invalid pass result",
+        expectedKind: "invalid_result",
+        handler: (args) => {
+          writeInnerResult(args, {
+            ...validPassInner(),
+            commands: [validInnerCommand({ exit_code: 1 })],
+          });
+          return { status: 0, stdout: "", stderr: "" };
+        },
+      },
+    ];
+
+    for (const entry of cases) {
+      const fixture = makeHostFixture();
+      const runner = new FakeDockerRunner(entry.handler);
+
+      const result = runEvaluator(fixture.input, { runner });
+
+      expect(result.outcome, entry.name).toBe("gate_error");
+      expect(result.gate_result, entry.name).toBe("error");
+      expect(result.error, entry.name).toBeDefined();
+      expect(result.error?.kind, entry.name).toBe(entry.expectedKind);
+      expect(result.error?.message.length, entry.name).toBeGreaterThan(0);
+      expect(result.inner, entry.name).toBeUndefined();
+      expect(result.patch_sha256, entry.name).toBe(sha256(fixture.patchBytes));
+      if (entry.expectTimedOut !== undefined) {
+        expect(result.container.timed_out, entry.name).toBe(entry.expectTimedOut);
+      }
+      if (entry.expectExitCode !== undefined) {
+        expect(result.container.exit_code, entry.name).toBe(entry.expectExitCode);
+      }
+      const outputFile = path.join(fixture.outputDir, "evaluator_result.json");
+      expect(existsSync(outputFile), entry.name).toBe(true);
+      expect(JSON.parse(readFileSync(outputFile, "utf8")), entry.name).toEqual(result);
+    }
+  });
+
+  test("classifies setup IO failure as gate_error with kind io and skips docker", () => {
+    const fixture = makeHostFixture();
+    const runner = new FakeDockerRunner(() => {
+      throw new Error("runner should not be called");
+    });
+    let nowCalls = 0;
+    const fixed = new Date("2026-12-19T12:00:00.000Z");
+
+    const result = runEvaluator(fixture.input, {
+      runner,
+      now: () => {
+        if (nowCalls === 0) rmSync(fixture.patchPath);
+        nowCalls += 1;
+        return fixed;
+      },
+    });
+
+    expect(runner.calls).toHaveLength(0);
+    expect(result.outcome).toBe("gate_error");
+    expect(result.gate_result).toBe("error");
+    expect(result.error?.kind).toBe("io");
+    expect(result.patch_sha256).toBe("");
+    expect(result.started_at).toBe(fixed.toISOString());
+    expect(result.ended_at).toBe(fixed.toISOString());
+    expect(result.duration_ms).toBe(0);
+    expect(
+      JSON.parse(
+        readFileSync(
+          path.join(fixture.outputDir, "evaluator_result.json"),
+          "utf8",
+        ),
+      ),
+    ).toEqual(result);
+  });
+
+  test("rejects invalid input before invoking docker", () => {
+    const fixture = makeHostFixture();
+    const runner = new FakeDockerRunner(() => {
+      throw new Error("runner should not be called");
+    });
+
+    expect(() =>
+      runEvaluator({ ...fixture.input, image: "repo:latest" }, { runner }),
+    ).toThrow(/image/i);
+    expect(runner.calls).toHaveLength(0);
+  });
+});
+
+describe("validateContainerResult", () => {
+  test("accepts valid pass, command fail and apply fail results", () => {
+    expect(validateContainerResult(validPassInner())).toEqual(validPassInner());
+    expect(validateContainerResult(validFailInner())).toEqual(validFailInner());
+    expect(validateContainerResult(validApplyFailInner())).toEqual(
+      validApplyFailInner(),
+    );
+  });
+
+  test("rejects invalid shapes and semantically inconsistent results", () => {
+    const ts = "2026-12-19T00:00:00.000Z";
+    const bad: Array<{ name: string; value: unknown; pattern?: RegExp }> = [
+      { name: "null", value: null },
+      { name: "array", value: [] },
+      { name: "empty object", value: {} },
+      { name: "version", value: { ...validPassInner(), version: 2 } },
+      { name: "gate enum", value: { ...validPassInner(), gate: "maybe" } },
+      { name: "apply enum", value: { ...validPassInner(), apply: "none" } },
+      { name: "empty base_commit", value: { ...validPassInner(), base_commit: "" } },
+      { name: "commands not array", value: { ...validPassInner(), commands: {} } },
+      {
+        name: "pass with no commands",
+        value: { ...validPassInner(), commands: [] },
+      },
+      {
+        name: "pass with failing command",
+        value: {
+          ...validPassInner(),
+          commands: [validInnerCommand({ exit_code: 1 })],
+        },
+      },
+      {
+        name: "pass with command error",
+        value: {
+          ...validPassInner(),
+          commands: [validInnerCommand({ error: "spawn failed" })],
+        },
+      },
+      {
+        name: "pass with apply failed",
+        value: { ...validPassInner(), apply: "failed" },
+      },
+      {
+        name: "apply failed with commands",
+        value: {
+          ...validApplyFailInner(),
+          commands: [validInnerCommand()],
+        },
+      },
+      {
+        name: "apply failed without error",
+        value: { ...validApplyFailInner(), error: undefined },
+      },
+      {
+        name: "fail applied with all commands ok",
+        value: {
+          ...validFailInner(),
+          commands: [validInnerCommand()],
+        },
+      },
+      { name: "bad timestamp", value: { ...validPassInner(), started_at: "nope" } },
+      { name: "negative duration", value: { ...validPassInner(), duration_ms: -1 } },
+      {
+        name: "command missing stdout",
+        value: {
+          ...validPassInner(),
+          commands: [{ ...validInnerCommand(), stdout: undefined }],
+        },
+      },
+      {
+        name: "command empty argv",
+        value: {
+          ...validPassInner(),
+          commands: [validInnerCommand({ argv: [] })],
+        },
+      },
+      {
+        name: "command fractional exit code",
+        value: {
+          ...validPassInner(),
+          commands: [validInnerCommand({ exit_code: 1.5 })],
+        },
+      },
+      {
+        name: "duplicate command ids",
+        value: {
+          ...validPassInner(),
+          commands: [validInnerCommand(), validInnerCommand()],
+        },
+      },
+      {
+        name: "error wrong type",
+        value: { ...validPassInner(), error: 5 },
+      },
+    ];
+
+    for (const entry of bad) {
+      expect(() => validateContainerResult(entry.value), entry.name).toThrow();
+    }
+  });
+});
+
+describe("writeEvaluatorResult", () => {
+  test("atomically overwrites evaluator_result.json with pretty JSON and newline", () => {
+    const baseDir = tempDir();
+    const outputDir = path.join(baseDir, "nested", "out");
+    const first = sampleEvaluatorResult("pass");
+    const firstPath = writeEvaluatorResult(first, outputDir);
+
+    expect(firstPath).toBe(path.join(outputDir, "evaluator_result.json"));
+    const firstRaw = readFileSync(firstPath, "utf8");
+    expect(firstRaw).toBe(`${JSON.stringify(first, null, 2)}\n`);
+
+    const second: EvaluatorResult = {
+      ...sampleEvaluatorResult("fail"),
+      run_id: "run-2",
+      duration_ms: 99,
+    };
+    const secondPath = writeEvaluatorResult(second, outputDir);
+
+    expect(secondPath).toBe(firstPath);
+    expect(JSON.parse(readFileSync(secondPath, "utf8"))).toEqual(second);
+    expect(readdirSync(outputDir)).toEqual(["evaluator_result.json"]);
+  });
+});
+
+describe("evaluator CLI", () => {
+  test("host runner exits 1 on missing input argument without touching Docker", () => {
+    const result = spawnSync(process.execPath, [hostCliPath], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH },
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr.length).toBeGreaterThan(0);
+  });
+
+  test("host runner exits 1 on invalid input JSON without touching Docker", () => {
+    const dir = tempDir();
+    const inputPath = path.join(dir, "invalid-input.json");
+    writeFileSync(
+      inputPath,
+      JSON.stringify({
+        version: 1,
+        run_id: "r",
+        task_id: "t",
+        image: "mutable-tag",
+        patch_path: path.join(dir, "missing.patch"),
+        output_dir: path.join(dir, "out"),
+      }),
+    );
+
+    const result = spawnSync(process.execPath, [hostCliPath, inputPath], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH },
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr.length).toBeGreaterThan(0);
+  });
+});

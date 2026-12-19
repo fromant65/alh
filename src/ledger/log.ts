@@ -154,6 +154,9 @@ export function parseEventLine(line: string, lineNo: number): LedgerEvent {
     case "run_finished":
       fieldEnum(raw, "outcome", RUN_OUTCOMES, lineNo);
       break;
+    case "constraint_epoch_changed":
+      fieldInt(raw, "constraint_epoch", lineNo, 0);
+      break;
     case "decision":
       fieldEnum(raw, "kind", DECISION_KINDS, lineNo);
       fieldString(raw, "decision_ref", lineNo);

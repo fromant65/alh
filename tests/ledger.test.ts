@@ -598,6 +598,81 @@ describe("reproduce ledger events", () => {
     expect(LEDGER_EVENT_TYPES).toContain("reproduce_sealed");
   });
 
+  test("A3: constraint_epoch_changed parses, replays into state, and is registered", () => {
+    expect(LEDGER_EVENT_TYPES).toContain("constraint_epoch_changed");
+    const repo = tempRepo();
+    const log = startedLog(repo);
+    log.append({ type: "state_entered", state: "TRIAGE", from: null });
+    const first = log.append({
+      type: "constraint_epoch_changed",
+      constraint_epoch: 1,
+    });
+    expect(first).toMatchObject({
+      type: "constraint_epoch_changed",
+      constraint_epoch: 1,
+    });
+    log.append({ type: "constraint_epoch_changed", constraint_epoch: 2 });
+
+    const events = readEvents(log.file);
+    expect(events.map((event) => event.type)).toEqual([
+      "run_started",
+      "state_entered",
+      "constraint_epoch_changed",
+      "constraint_epoch_changed",
+    ]);
+    expect(events[2]).toMatchObject({
+      type: "constraint_epoch_changed",
+      constraint_epoch: 1,
+    });
+    expect(events[3]).toMatchObject({
+      type: "constraint_epoch_changed",
+      constraint_epoch: 2,
+    });
+    const state = replay("run-1", events);
+    expect(state.constraint_epoch).toBe(2);
+    expect(state.last_seq).toBe(3);
+
+    const reopened = RunLog.open(storeRoot(repo), "run-1");
+    expect(replay("run-1", reopened.all()).constraint_epoch).toBe(2);
+  });
+
+  test("A3: logs without constraint_epoch_changed replay with epoch 0", () => {
+    const repo = tempRepo();
+    const log = startedLog(repo);
+    log.append({ type: "state_entered", state: "TRIAGE", from: null });
+
+    const state = replay("run-1", readEvents(log.file));
+    expect(state.constraint_epoch).toBe(0);
+  });
+
+  test("A3: parseEventLine strictly validates constraint_epoch_changed", () => {
+    const base = {
+      v: 1,
+      seq: 1,
+      ts: "2026-01-01T00:00:00.000Z",
+      run_id: "run-1",
+      type: "constraint_epoch_changed",
+      constraint_epoch: 0,
+    };
+    expect(parseEventLine(JSON.stringify(base), 2)).toMatchObject(base);
+    expect(
+      parseEventLine(JSON.stringify({ ...base, constraint_epoch: 3 }), 2),
+    ).toMatchObject({ constraint_epoch: 3 });
+
+    const badCases: Array<Record<string, unknown>> = [
+      { ...base, constraint_epoch: -1 },
+      { ...base, constraint_epoch: 1.5 },
+      { ...base, constraint_epoch: "1" },
+      { ...base, constraint_epoch: null },
+      { v: 1, seq: 1, ts: "2026-01-01T00:00:00.000Z", run_id: "run-1", type: "constraint_epoch_changed" },
+    ];
+    for (const bad of badCases) {
+      expect(() => parseEventLine(JSON.stringify(bad), 2)).toThrow(
+        LedgerCorruptError,
+      );
+    }
+  });
+
   test("A5: parseEventLine strictly validates reproduce event fields", () => {
     const baseDispatched = {
       v: 1,

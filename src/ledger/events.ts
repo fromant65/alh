@@ -48,6 +48,7 @@ export interface EventEnvelope {
 /** Event payloads accepted by RunLog.append. The envelope is added by the writer. */
 export type NewEvent =
   | { type: "run_started"; mode: RunMode; goal: string; constraint_epoch: number }
+  | { type: "constraint_epoch_changed"; constraint_epoch: number }
   | {
       type: "state_entered";
       state: FsmState;
@@ -105,4 +106,5 @@ export const LEDGER_EVENT_TYPES: readonly LedgerEventType[] = [
   "decision",
   "reproduce_dispatched",
   "reproduce_sealed",
+  "constraint_epoch_changed",
 ];

@@ -11,6 +11,11 @@ import {
   type WiringInput,
 } from "./driver/wiring";
 import { runBugfix, runFeature } from "./driver/feature";
+import {
+  createScriptedClarifyChannel,
+  createTerminalClarifyChannel,
+  loadScriptedRounds,
+} from "./driver/clarify";
 import { runDirect, type DirectRunInput } from "./driver/run";
 import { readEvents } from "./ledger/log";
 import { replay } from "./ledger/replay";
@@ -32,6 +37,7 @@ run options:
   --goal <text>           run goal (required)
   --mode <direct|feature|bugfix> run mode (default: direct)
   --spec-file <path>      verbatim request text from a file (default: goal)
+  --answers <path>        scripted clarify rounds JSON (default: interactive terminal)
   --run <id>              run id (default: run-<timestamp>)
   --model <provider/model>             worker model (default: ${DEFAULT_WORKER_MODEL})
   --orchestrator-model <provider/model>  Go API model (default: ${DEFAULT_ORCHESTRATOR_MODEL})
@@ -126,6 +132,13 @@ async function runCommand(args: readonly string[], cwd: string): Promise<number>
     "feature",
     "bugfix",
   ] as const);
+  const answersFile = readFlag(args, "--answers");
+  const clarifyChannel =
+    answersFile !== undefined
+      ? createScriptedClarifyChannel(
+          loadScriptedRounds(path.resolve(cwd, answersFile)),
+        )
+      : createTerminalClarifyChannel();
 
   const charter = buildOrchestratorCharter(HARNESS_CORE_DIR);
   const worktreeRoot = resolveWorktreeRoot();
@@ -161,6 +174,7 @@ async function runCommand(args: readonly string[], cwd: string): Promise<number>
     gateCommandId: "gate.dev",
     decide,
     runRole,
+    clarify: clarifyChannel,
     coreDir: HARNESS_CORE_DIR,
   };
 

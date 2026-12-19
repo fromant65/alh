@@ -14,8 +14,11 @@ import { landTask } from "../landing/land";
 import { ConversationLog } from "../orchestrator/conversation";
 import { buildSeed } from "../orchestrator/seed";
 import { projectId, runDir as resolveRunDir } from "../store/paths";
+import type { ClarifyChannel } from "./clarify";
+import { DriverError, extractAmbiguityTarget, runClarifyFlow } from "./clarify-flow";
+export { DriverError };
 
-export type DecisionKind = "triage" | "plan" | "repair";
+export type DecisionKind = "triage" | "plan" | "repair" | "clarify";
 
 export interface DecideRequest {
   kind: DecisionKind;
@@ -61,6 +64,8 @@ export interface DirectRunInput {
   gateCommandId: string;
   decide: DecideFn;
   runRole: RunRoleFn;
+  /** Optional clarify channel used for pre-plan clarification rounds. */
+  clarify?: ClarifyChannel;
   /** When set, the dispatch message points at the handoff schema and example. */
   coreDir?: string;
   baseCommit?: string;
@@ -68,21 +73,11 @@ export interface DirectRunInput {
 }
 export interface DirectRunResult {
   runId: string;
-  outcome: "done" | "escalated";
+  outcome: "done" | "escalated" | "paused";
   finalState: FsmState;
   landedCommit?: string;
   integrationRef?: string;
   gateTree?: string;
-}
-
-export class DriverError extends Error {
-  constructor(
-    readonly step: string,
-    message: string,
-  ) {
-    super(`${step}: ${message}`);
-    this.name = "DriverError";
-  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -256,6 +251,7 @@ export async function runDirect(input: DirectRunInput): Promise<DirectRunResult>
     log.append({ type: "state_entered", state: "INTAKE", from: null });
 
     let state: FsmState = "INTAKE";
+    let constraintEpoch = 0;
     const counters = initialCounters();
 
     const transition = (
@@ -296,6 +292,7 @@ export async function runDirect(input: DirectRunInput): Promise<DirectRunResult>
       artifacts,
       runId: input.runId,
     });
+    const ambiguityTarget = extractAmbiguityTarget(triageResult.decision);
     log.append({
       type: "decision",
       kind: "triage",
@@ -311,9 +308,59 @@ export async function runDirect(input: DirectRunInput): Promise<DirectRunResult>
         no_active_workers: true,
         switch_attempts: 0,
         props_match: true,
-        ambiguity_target: "high",
+        ambiguity_target: ambiguityTarget,
       },
     });
+
+    // transition() mutates state through a closure; widen the narrowed type.
+    if ((state as FsmState) === "CLARIFY") {
+      stage = "clarify";
+      const clarifyOutcome = await runClarifyFlow({
+        goal: input.goal,
+        specRef,
+        target: ambiguityTarget,
+        constraintEpoch,
+        ...(input.clarify !== undefined ? { channel: input.clarify } : {}),
+        decideClarify: async (event) => {
+          const clarifyResult = await input.decide({
+            kind: "clarify",
+            event,
+            conversation,
+            artifacts,
+            runId: input.runId,
+          });
+          log.append({
+            type: "decision",
+            kind: "clarify",
+            decision_ref: clarifyResult.decisionRef,
+            conversation_seq: clarifyResult.conversationSeq,
+          });
+          return clarifyResult.decision;
+        },
+        transition: (event, clarify) => transition(event, { clarify }),
+        onEpochIncrement: (epoch) => {
+          constraintEpoch = epoch;
+          log.append({
+            type: "constraint_epoch_changed",
+            constraint_epoch: epoch,
+          });
+        },
+      });
+      if (clarifyOutcome.kind === "escalated") {
+        return {
+          runId: input.runId,
+          outcome: "escalated",
+          finalState: "ESCALATE",
+        };
+      }
+      if (clarifyOutcome.kind === "paused") {
+        return {
+          runId: input.runId,
+          outcome: "paused",
+          finalState: "PAUSED",
+        };
+      }
+    }
 
     stage = "plan";
     const planResult = await input.decide({
@@ -382,7 +429,7 @@ export async function runDirect(input: DirectRunInput): Promise<DirectRunResult>
       known_base_failures: [],
       risk: input.risk,
       profile: input.profile,
-      constraint_epoch: 0,
+      constraint_epoch: constraintEpoch,
       attempt: 1,
       model_resolution: {
         role: "builder",

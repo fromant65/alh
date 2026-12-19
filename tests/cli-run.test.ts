@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 
@@ -108,6 +108,37 @@ describe("harness run", () => {
     );
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("OPENCODE_API_KEY");
+    expect(result.stdout).toBe("");
+  });
+
+  test("--help mentions --answers", () => {
+    const result = runCli(["--help"], { cwd: root });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("--answers");
+  });
+
+  test("--answers with a missing file exits 1 naming the path before wiring", () => {
+    const repo = tempRepo();
+    const missing = path.join(repo, "missing-rounds.json");
+    const result = runCli(
+      ["run", "--goal", "Create hello.txt", "--answers", missing],
+      { cwd: repo, env: envWithoutApiKey() },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(missing);
+    expect(result.stdout).toBe("");
+  });
+
+  test("--answers with invalid JSON exits 1 naming the path before wiring", () => {
+    const repo = tempRepo();
+    const file = path.join(repo, "bad-rounds.json");
+    writeFileSync(file, "{not json", "utf8");
+    const result = runCli(
+      ["run", "--goal", "Create hello.txt", "--answers", file],
+      { cwd: repo, env: envWithoutApiKey() },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(file);
     expect(result.stdout).toBe("");
   });
 });

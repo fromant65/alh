@@ -205,6 +205,10 @@ export function replay(runId: string, events: readonly LedgerEvent[]): RunState 
         state.outcome = event.outcome;
         break;
 
+      case "constraint_epoch_changed":
+        state.constraint_epoch = event.constraint_epoch;
+        break;
+
       case "decision":
         state.decisions.push({
           kind: event.kind,

@@ -26,6 +26,12 @@ export interface FeatureTaskResult {
   gateTree: string;
 }
 
+export interface FeatureAdvisoryResult {
+  taskId: string;
+  role: "researcher" | "architect";
+  handoffRef: string;
+}
+
 export interface FeatureRunResult {
   runId: string;
   outcome: "done" | "escalated";
@@ -35,10 +41,15 @@ export interface FeatureRunResult {
   gateTree?: string;
   taskId?: string;
   tasks: FeatureTaskResult[];
+  advisories: FeatureAdvisoryResult[];
 }
+
+type PlanRole = "builder" | "researcher" | "architect";
 
 interface PlanTask {
   id: string;
+  role: PlanRole;
+  title?: string;
   acceptance: string[];
   paths?: string[];
   deps: string[];
@@ -169,6 +180,8 @@ function parsePlan(decision: unknown): PlanTask[] {
   interface RawPlanTask {
     rawId: string;
     mappedId: string;
+    role: PlanRole;
+    title?: string;
     deps: string[];
     acceptance: string[];
     paths?: string[];
@@ -187,11 +200,19 @@ function parsePlan(decision: unknown): PlanTask[] {
       throw new DriverError("task", `plan task ${index + 1} must have a non-empty id`);
     }
     const role = raw["role"];
-    if (role !== "builder") {
+    if (role !== "builder" && role !== "researcher" && role !== "architect") {
       throw new DriverError(
         "task",
-        `plan task '${rawId}' must have role 'builder', got ${JSON.stringify(role)}`,
+        `plan task '${rawId}' must have role 'builder', 'researcher' or 'architect', got ${JSON.stringify(role)}`,
       );
+    }
+    let title: string | undefined;
+    const titleRaw = raw["title"];
+    if (titleRaw !== undefined) {
+      if (typeof titleRaw !== "string") {
+        throw new DriverError("task", `plan task '${rawId}' title must be a string`);
+      }
+      if (titleRaw.length > 0) title = titleRaw;
     }
     const depsRaw = raw["deps"];
     if (!Array.isArray(depsRaw) || depsRaw.some((item) => typeof item !== "string")) {
@@ -232,9 +253,11 @@ function parsePlan(decision: unknown): PlanTask[] {
     const parsed: RawPlanTask = {
       rawId,
       mappedId,
+      role,
       deps: depsRaw as string[],
       acceptance: acceptanceRaw as string[],
     };
+    if (title !== undefined) parsed.title = title;
     if (paths !== undefined) parsed.paths = paths;
     rawTasks.push(parsed);
   }
@@ -256,9 +279,11 @@ function parsePlan(decision: unknown): PlanTask[] {
   const tasks: PlanTask[] = rawTasks.map((rawTask) => {
     const task: PlanTask = {
       id: rawTask.mappedId,
+      role: rawTask.role,
       acceptance: [...rawTask.acceptance],
       deps: rawTask.deps.map((dep) => rawToMapped.get(dep)!),
     };
+    if (rawTask.title !== undefined) task.title = rawTask.title;
     if (rawTask.paths !== undefined) task.paths = [...rawTask.paths];
     return task;
   });
@@ -316,7 +341,11 @@ function handoffErrorMessages(error: HandoffInvalidError): string[] {
 
 function validateRoleHandoff(
   raw: unknown,
-  expected: { role: "builder" | "verifier"; taskId: string; runId: string },
+  expected: {
+    role: "builder" | "verifier" | "researcher" | "architect";
+    taskId: string;
+    runId: string;
+  },
 ): HandoffValidation {
   const errors: string[] = [];
   let handoff: Record<string, unknown> | undefined;
@@ -423,6 +452,46 @@ function verifierCorrectionMessage(
   );
 }
 
+function advisoryLabel(role: "researcher" | "architect"): string {
+  return role === "researcher" ? "Researcher" : "Architect";
+}
+
+function advisoryExampleName(role: "researcher" | "architect"): string {
+  return role === "researcher"
+    ? "researcher-handoff.valid.json"
+    : "architect-handoff.valid.json";
+}
+
+function advisoryInitialMessage(
+  role: "researcher" | "architect",
+  briefPath: string,
+  handoffPath: string,
+  coreDir: string | undefined,
+): string {
+  return (
+    `Read the task brief at ${briefPath} and follow it. ` +
+    `Write your ${advisoryLabel(role)} handoff JSON to ${handoffPath}.` +
+    schemaHint(coreDir, advisoryExampleName(role)) +
+    ` Do not modify files and do not commit.`
+  );
+}
+
+function advisoryCorrectionMessage(
+  role: "researcher" | "architect",
+  errors: readonly string[],
+  briefPath: string,
+  handoffPath: string,
+  coreDir: string | undefined,
+): string {
+  return (
+    `The previous ${advisoryLabel(role)} handoff was invalid: ${errors.join("; ")}. ` +
+    `Read the task brief at ${briefPath} and follow it. ` +
+    `Write a corrected ${advisoryLabel(role)} handoff JSON to ${handoffPath}.` +
+    schemaHint(coreDir, advisoryExampleName(role)) +
+    ` Do not modify files and do not commit.`
+  );
+}
+
 function renderDraft(draft: Record<string, unknown>): string {
   try {
     return renderBrief(draft).json;
@@ -438,6 +507,33 @@ function artifactEntry(stat: ArtifactStat, description: string): BriefArtifactEn
     kind: stat.kind,
     description,
   };
+}
+
+function mergeArtifactEntries(
+  ...groups: readonly (readonly BriefArtifactEntry[])[]
+): BriefArtifactEntry[] {
+  const merged: BriefArtifactEntry[] = [];
+  const seen = new Set<string>();
+  for (const group of groups) {
+    for (const entry of group) {
+      if (seen.has(entry.path)) continue;
+      seen.add(entry.path);
+      merged.push({ ...entry });
+    }
+  }
+  return merged;
+}
+
+function dependencyArtifacts(
+  task: PlanTask,
+  completedArtifacts: ReadonlyMap<string, BriefArtifactEntry[]>,
+): BriefArtifactEntry[] {
+  const groups: BriefArtifactEntry[][] = [];
+  for (const dep of task.deps) {
+    const entries = completedArtifacts.get(dep);
+    if (entries !== undefined) groups.push(entries);
+  }
+  return mergeArtifactEntries(...groups);
 }
 
 function reproArtifactEntries(repro: ReproEvidence): BriefArtifactEntry[] {
@@ -624,6 +720,74 @@ function verifierBriefDraft(
   };
   if (options.priorFindings !== undefined) {
     draft["prior_findings"] = options.priorFindings.map((finding) => ({ ...finding }));
+  }
+  return draft;
+}
+
+function advisoryBriefDraft(
+  ctx: TaskContext,
+  options: {
+    role: "researcher" | "architect";
+    tempDir: string;
+    artifacts?: BriefArtifactEntry[];
+  },
+): Record<string, unknown> {
+  const role = options.role;
+  const rawGoal =
+    ctx.task.title !== undefined && ctx.task.title.trim().length > 0
+      ? ctx.task.title
+      : ctx.input.goal;
+  const goal = rawGoal.length > 1000 ? rawGoal.slice(0, 1000) : rawGoal;
+  const hasArtifacts = options.artifacts !== undefined && options.artifacts.length > 0;
+  const contextText =
+    `Read-only task ${ctx.task.id}. Follow the ${role} role charter. ` +
+    `Inspect the repository at base_commit ${ctx.baseCommit} in ${ctx.worktree}; ` +
+    `do not modify files. Use dependency artifacts if provided. ` +
+    `Do not commit or push.` +
+    (hasArtifacts ? " Dependency handoff artifacts are listed in the artifacts field." : "");
+  const context = contextText.length > 4000 ? contextText.slice(0, 4000) : contextText;
+  const draft: Record<string, unknown> = {
+    brief_version: "1.1",
+    task_id: ctx.task.id,
+    run_id: ctx.input.runId,
+    role,
+    phase: role === "researcher" ? "research" : "design",
+    goal,
+    context,
+    scope: [...ctx.allowedPaths],
+    non_goals: [
+      "Modify repository files, tests, or artifacts.",
+      "Commit or push changes.",
+    ],
+    constraints: [...ctx.input.constraints],
+    spec_ref: ctx.specRef,
+    worktree: ctx.worktree,
+    base_commit: ctx.baseCommit,
+    temp_dir: options.tempDir,
+    requires: { ...ctx.input.requires },
+    risk: ctx.input.risk,
+    profile: ctx.input.profile,
+    constraint_epoch: 0,
+    attempt: 1,
+    model_resolution: {
+      role,
+      tier: role === "researcher" ? "review" : "lead",
+      provider: ctx.resolvedModel.provider,
+      model: ctx.resolvedModel.model,
+    },
+    permission_profile: {
+      read: "repo",
+      write: "temp_dir",
+      shell: role === "researcher" ? "allowlist" : "none",
+      network: "none",
+      secrets: "deny",
+      external_dirs: [options.tempDir],
+    },
+    expected_output:
+      role === "researcher" ? "research_handoff_v1.1" : "design_handoff_v1.1",
+  };
+  if (hasArtifacts) {
+    draft["artifacts"] = options.artifacts!.map((entry) => ({ ...entry }));
   }
   return draft;
 }
@@ -906,9 +1070,29 @@ async function runFeatureEngine(
     const tasks = parsePlan(planResult.decision);
     const done = new Set<string>();
     const landedTasks: FeatureTaskResult[] = [];
+    const advisories: FeatureAdvisoryResult[] = [];
+    const completedArtifacts = new Map<string, BriefArtifactEntry[]>();
     let currentBaseCommit = initialBaseCommit;
     let lastGateTree: string | undefined;
     let lastIntegrationRef: string | undefined;
+
+    const makeEscalatedResult = (taskId: string): FeatureRunResult => {
+      const result: FeatureRunResult = {
+        runId: input.runId,
+        outcome: "escalated",
+        finalState: state,
+        taskId,
+        tasks: [...landedTasks],
+        advisories: [...advisories],
+      };
+      if (lastGateTree !== undefined) result.gateTree = lastGateTree;
+      if (landedTasks.length > 0) {
+        const lastLanded = landedTasks[landedTasks.length - 1]!;
+        result.landedCommit = lastLanded.landedCommit;
+        if (lastIntegrationRef !== undefined) result.integrationRef = lastIntegrationRef;
+      }
+      return result;
+    };
 
     while (done.size < tasks.length) {
       stage = "dispatch";
@@ -931,9 +1115,183 @@ async function runFeatureEngine(
       const worktree = path.join(worktreeRoot, pid, "tasks", input.runId, task.id);
       const taskBranch = `harness/task/${input.runId}/${task.id}`;
       mkdirSync(path.dirname(worktree), { recursive: true });
-      git(projectRoot, ["worktree", "add", "-b", taskBranch, worktree, baseCommit]);
+      if (task.role === "builder") {
+        git(projectRoot, ["worktree", "add", "-b", taskBranch, worktree, baseCommit]);
+      } else {
+        git(projectRoot, ["worktree", "add", "--detach", worktree, baseCommit]);
+      }
       const taskDir = path.join(runDirPath, "tasks", task.id);
       mkdirSync(taskDir, { recursive: true });
+
+      const allowedPaths = task.paths !== undefined ? [...task.paths] : ["."];
+      const acceptanceCriteria = task.acceptance.map((text, index) => ({
+        id: `${task.id}-AC${index + 1}`,
+        text,
+        verification_method: "test",
+      }));
+      const resolvedModel = resolveModel(input.model);
+
+      if (task.role !== "builder") {
+        const advisoryRole = task.role;
+        const ctx: TaskContext = {
+          input,
+          task,
+          worktree,
+          baseCommit,
+          specRef,
+          taskDir,
+          allowedPaths,
+          acceptanceCriteria,
+          knownBaseFailures: [],
+          resolvedModel,
+        };
+        const advisoryDir = path.join(taskDir, "advisory-1");
+        mkdirSync(advisoryDir, { recursive: true });
+        const briefPath = path.join(advisoryDir, "brief.json");
+        const handoffPath = path.join(advisoryDir, "handoff.json");
+
+        stage = "brief";
+        const depArtifacts = dependencyArtifacts(task, completedArtifacts);
+        const draft = advisoryBriefDraft(ctx, {
+          role: advisoryRole,
+          tempDir: advisoryDir,
+          ...(depArtifacts.length > 0 ? { artifacts: depArtifacts } : {}),
+        });
+        writeFileSync(briefPath, renderDraft(draft));
+
+        stage = "dispatch";
+        transition(
+          "task_ready",
+          {
+            task: {
+              ready: true,
+              deps_ok: true,
+              role_tier_ok: true,
+              profile_ok: true,
+              role: advisoryRole,
+            },
+          },
+          task.id,
+        );
+        log.append({
+          type: "task_dispatched",
+          task_id: task.id,
+          role: advisoryRole,
+          attempt: 1,
+        });
+
+        let correction: string | undefined;
+        while (true) {
+          const message =
+            correction ??
+            advisoryInitialMessage(advisoryRole, briefPath, handoffPath, input.coreDir);
+          stage = "run_role";
+          let rawHandoff: unknown;
+          let errors: string[] = [];
+          try {
+            const roleResult = await input.runRole({
+              role: advisoryRole,
+              worktree,
+              tempDir: advisoryDir,
+              briefPath,
+              handoffPath,
+              message,
+              model: input.model,
+            });
+            rawHandoff = roleResult.handoff;
+          } catch (error) {
+            if (error instanceof HandoffInvalidError) {
+              errors = handoffErrorMessages(error);
+            } else {
+              throw error;
+            }
+          }
+          if (errors.length === 0) {
+            const validation = validateRoleHandoff(rawHandoff, {
+              role: advisoryRole,
+              taskId: task.id,
+              runId: input.runId,
+            });
+            if (validation.handoff !== undefined) {
+              stage = "handoff";
+              const handoff = validation.handoff;
+              const rawStatus = handoff["status"];
+              if (
+                typeof rawStatus !== "string" ||
+                !(HANDOFF_STATUSES as readonly string[]).includes(rawStatus)
+              ) {
+                throw new DriverError(
+                  "handoff",
+                  `invalid handoff status: ${JSON.stringify(rawStatus)}`,
+                );
+              }
+              const status = rawStatus as HandoffStatus;
+              log.append({
+                type: "handoff_received",
+                task_id: task.id,
+                status,
+              });
+              if (status !== "done") {
+                throw new DriverError(
+                  "handoff",
+                  `handoff status '${status}' is not supported in this slice`,
+                );
+              }
+              const handoffStat = artifacts.putBytes(
+                new TextEncoder().encode(JSON.stringify(handoff)),
+                {
+                  kind: "report",
+                  media_type: "application/json",
+                  producer: advisoryRole,
+                  run_id: input.runId,
+                  task_id: task.id,
+                },
+              );
+              const handoffRef = handoffStat.ref;
+              completedArtifacts.set(task.id, [
+                artifactEntry(handoffStat, `Handoff from ${task.id} (${advisoryRole})`),
+              ]);
+              advisories.push({
+                taskId: task.id,
+                role: advisoryRole,
+                handoffRef,
+              });
+              transition(
+                "worker_handoff",
+                { handoff: { status: "done", schema_valid: true, repair_ok: false } },
+                task.id,
+              );
+              done.add(task.id);
+              break;
+            }
+            errors = validation.errors;
+          }
+
+          stage = "handoff";
+          if (existsSync(handoffPath)) {
+            const invalidPath = path.join(
+              advisoryDir,
+              `handoff.invalid-${counters.handoff_invalid + 1}.json`,
+            );
+            renameSync(handoffPath, invalidPath);
+          }
+          if (counters.handoff_invalid < 2) {
+            transition("handoff_invalid", {}, task.id);
+            counters.handoff_invalid += 1;
+            correction = advisoryCorrectionMessage(
+              advisoryRole,
+              errors,
+              briefPath,
+              handoffPath,
+              input.coreDir,
+            );
+            continue;
+          }
+          transition("handoff_invalid", {}, task.id);
+          return makeEscalatedResult(task.id);
+        }
+        continue;
+      }
 
       stage = "baseline";
       const baseline = runBaseline({
@@ -954,13 +1312,6 @@ async function runFeatureEngine(
         ...failure,
       }));
 
-      const allowedPaths = task.paths !== undefined ? [...task.paths] : ["."];
-      const acceptanceCriteria = task.acceptance.map((text, index) => ({
-        id: `${task.id}-AC${index + 1}`,
-        text,
-        verification_method: "test",
-      }));
-      const resolvedModel = resolveModel(input.model);
       const ctx: TaskContext = {
         input,
         task,
@@ -982,22 +1333,7 @@ async function runFeatureEngine(
       let currentGate: CurrentGate | undefined;
       let reproEvidence: ReproEvidence | undefined;
 
-      const makeEscalated = (): FeatureRunResult => {
-        const result: FeatureRunResult = {
-          runId: input.runId,
-          outcome: "escalated",
-          finalState: state,
-          taskId: task.id,
-          tasks: [...landedTasks],
-        };
-        if (lastGateTree !== undefined) result.gateTree = lastGateTree;
-        if (landedTasks.length > 0) {
-          const lastLanded = landedTasks[landedTasks.length - 1]!;
-          result.landedCommit = lastLanded.landedCommit;
-          if (lastIntegrationRef !== undefined) result.integrationRef = lastIntegrationRef;
-        }
-        return result;
-      };
+      const makeEscalated = (): FeatureRunResult => makeEscalatedResult(task.id);
 
       const runBuilderSchemaLoop = async (): Promise<BuilderStepResult> => {
         const buildDir = path.join(taskDir, `build-${builderAttempt}`);
@@ -1130,12 +1466,11 @@ async function runFeatureEngine(
           `Strategy: `;
         const contextText = `${contextPrefix}${strategy}`.slice(0, 4000);
         stage = "brief";
-        const evidenceEntries = options.evidenceEntries.map((entry) => ({
-          ...entry,
-        }));
-        if (reproEvidence !== undefined) {
-          evidenceEntries.push(...reproArtifactEntries(reproEvidence));
-        }
+        const evidenceEntries = mergeArtifactEntries(
+          dependencyArtifacts(task, completedArtifacts),
+          options.evidenceEntries,
+          reproEvidence !== undefined ? reproArtifactEntries(reproEvidence) : [],
+        );
         const draft = builderBriefDraft(ctx, {
           attempt: nextAttempt,
           phase: "repair",
@@ -1517,6 +1852,10 @@ async function runFeatureEngine(
       stage = "brief";
       const initialBuildDir = path.join(taskDir, "build-1");
       mkdirSync(initialBuildDir, { recursive: true });
+      const initialArtifacts = mergeArtifactEntries(
+        dependencyArtifacts(task, completedArtifacts),
+        reproEvidence !== undefined ? reproArtifactEntries(reproEvidence) : [],
+      );
       const initialDraft = builderBriefDraft(ctx, {
         attempt: builderAttempt,
         phase: "implement",
@@ -1524,10 +1863,10 @@ async function runFeatureEngine(
         ...(reproEvidence !== undefined
           ? {
               contextText: BUGFIX_BUILDER_CONTEXT,
-              artifacts: reproArtifactEntries(reproEvidence),
               baselineTestRef: reproEvidence.baselineTestRef,
             }
           : {}),
+        ...(initialArtifacts.length > 0 ? { artifacts: initialArtifacts } : {}),
       });
       writeFileSync(
         path.join(initialBuildDir, "brief.json"),
@@ -1795,6 +2134,20 @@ async function runFeatureEngine(
             task.id,
           );
 
+          const builderHandoffStat = artifacts.putBytes(
+            new TextEncoder().encode(JSON.stringify(builderHandoff)),
+            {
+              kind: "report",
+              media_type: "application/json",
+              producer: "builder",
+              run_id: input.runId,
+              task_id: task.id,
+            },
+          );
+          completedArtifacts.set(task.id, [
+            artifactEntry(builderHandoffStat, `Handoff from ${task.id} (builder)`),
+          ]);
+
           stage = "integrate";
           const landed = landTask({
             projectRoot,
@@ -1843,6 +2196,7 @@ async function runFeatureEngine(
             integrationRef: landed.integrationRef,
             gateTree: seal.tree_hash,
             tasks: landedTasks,
+            advisories: [...advisories],
           };
         }
 
@@ -1887,7 +2241,31 @@ async function runFeatureEngine(
       }
     }
 
-    throw new DriverError("dispatch", "plan finished without a terminal result");
+    stage = "dispatch";
+    transition("no_task_ready", {
+      plan: {
+        valid: true,
+        deps_ok: true,
+        design_required: false,
+        all_tasks_done: true,
+        integration_pending: false,
+      },
+    });
+    log.append({ type: "run_finished", outcome: "done" });
+    const finalResult: FeatureRunResult = {
+      runId: input.runId,
+      outcome: "done",
+      finalState: state,
+      tasks: [...landedTasks],
+      advisories: [...advisories],
+    };
+    if (landedTasks.length > 0) {
+      const lastLanded = landedTasks[landedTasks.length - 1]!;
+      finalResult.landedCommit = lastLanded.landedCommit;
+      if (lastIntegrationRef !== undefined) finalResult.integrationRef = lastIntegrationRef;
+      if (lastGateTree !== undefined) finalResult.gateTree = lastGateTree;
+    }
+    return finalResult;
   } catch (error) {
     if (error instanceof DriverError) throw error;
     throw new DriverError(stage, messageOf(error));

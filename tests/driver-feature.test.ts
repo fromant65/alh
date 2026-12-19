@@ -2268,10 +2268,6 @@ describe("runFeature", () => {
         ]),
       },
       {
-        name: "researcher-role",
-        plan: planWith([{ ...PLAN_TASK, role: "researcher" }]),
-      },
-      {
         name: "verifier-role",
         plan: planWith([{ ...PLAN_TASK, role: "verifier" }]),
       },

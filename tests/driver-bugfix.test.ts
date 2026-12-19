@@ -1600,10 +1600,32 @@ describe("runBugfix", () => {
     expect(task2BuildBrief["base_commit"]).toBe(firstLandedCommit);
     expect(task2BuildBrief["baseline_test_ref"]).toBe(task2RedLogRef);
     expect(task2VerifyBrief["baseline_test_ref"]).toBe(task2RedLogRef);
-    expect(artifactEntries(task2BuildBrief).map((entry) => entry.path)).toEqual([
-      task2RedLogRef,
-      task2RedSealRef,
-    ]);
+    const task2BuildArtifacts = artifactEntries(task2BuildBrief);
+    expect(task2BuildArtifacts.map((entry) => entry.path)).toEqual(
+      expect.arrayContaining([task2RedLogRef, task2RedSealRef]),
+    );
+    expect(task2BuildArtifacts).toHaveLength(3);
+    const task1BuilderHandoffEntry = task2BuildArtifacts.find(
+      (entry) => entry.description === "Handoff from T-1 (builder)",
+    );
+    expect(task1BuilderHandoffEntry).toMatchObject({
+      kind: "report",
+      description: "Handoff from T-1 (builder)",
+    });
+    const task1HandoffStat = ArtifactStore.open(storeRoot(repo)).stat(
+      task1BuilderHandoffEntry!.path,
+    );
+    expect(task1HandoffStat).toMatchObject({
+      kind: "report",
+      media_type: "application/json",
+      producer: "builder",
+      run_id: input.runId,
+      task_id: "T-1",
+    });
+    expect(task1BuilderHandoffEntry!.sha256).toBe(task1HandoffStat.sha256);
+    expect(task1BuilderHandoffEntry!.path).toBe(
+      `artifact://sha256/${task1HandoffStat.sha256}`,
+    );
     expect(artifactEntries(task2VerifyBrief).map((entry) => entry.path)).toEqual(
       expect.arrayContaining([task2RedLogRef, task2RedSealRef]),
     );

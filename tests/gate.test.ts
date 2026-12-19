@@ -226,23 +226,40 @@ describe("runGit maxBuffer", () => {
 
 describe("envHash", () => {
   const base = {
-    bunVersion: "1.4.5",
-    gitVersion: "git version 2.56.1",
-    lockfileSha256: "a".repeat(64),
+    toolchains: { bun: "1.4.5", git: "git version 2.56.1", go: "go version go1.21.0" },
+    lockfiles: { "bun.lock": "a".repeat(64), "nested/go.sum": "b".repeat(64) },
     env: { NODE_ENV: "test", CI: "1" },
   };
 
-  test("is stable and independent of env key order", () => {
-    expect(envHash(base)).toBe(envHash({ ...base, env: { CI: "1", NODE_ENV: "test" } }));
+  test("is stable and independent of env and map key order", () => {
+    expect(envHash(base)).toBe(
+      envHash({
+        toolchains: { go: "go version go1.21.0", git: "git version 2.56.1", bun: "1.4.5" },
+        lockfiles: { "nested/go.sum": "b".repeat(64), "bun.lock": "a".repeat(64) },
+        env: { CI: "1", NODE_ENV: "test" },
+      }),
+    );
     expect(envHash(base)).toMatch(/^[0-9a-f]{64}$/);
   });
 
   test("changes when any input changes", () => {
     const original = envHash(base);
 
-    expect(envHash({ ...base, bunVersion: "1.4.6" })).not.toBe(original);
-    expect(envHash({ ...base, gitVersion: "git version 2.57.0" })).not.toBe(original);
-    expect(envHash({ ...base, lockfileSha256: "b".repeat(64) })).not.toBe(original);
+    expect(
+      envHash({ ...base, toolchains: { ...base.toolchains, bun: "1.4.6" } }),
+    ).not.toBe(original);
+    expect(
+      envHash({ ...base, toolchains: { ...base.toolchains, git: "git version 2.57.0" } }),
+    ).not.toBe(original);
+    expect(
+      envHash({ ...base, toolchains: { ...base.toolchains, go: "go version go1.22.0" } }),
+    ).not.toBe(original);
+    expect(envHash({ ...base, lockfiles: { ...base.lockfiles, "bun.lock": "c".repeat(64) } })).not.toBe(
+      original,
+    );
+    expect(
+      envHash({ ...base, lockfiles: { ...base.lockfiles, "nested/go.sum": "d".repeat(64) } }),
+    ).not.toBe(original);
     expect(envHash({ ...base, env: { ...base.env, CI: "0" } })).not.toBe(original);
     expect(envHash({ ...base, env: { NODE_ENV: "test" } })).not.toBe(original);
   });
@@ -276,15 +293,24 @@ describe("sealGate", () => {
     const logPath = path.join(dir, "logs", "unit.log");
     writeFile(dir, "logs/unit.log", "all green\n");
     const sealPath = path.join(dir, "seals", "unit.json");
+    const treeHash = "a".repeat(40);
+    const testFilesHash = "b".repeat(64);
+    const envHashValue = "c".repeat(64);
 
     const seal = sealGate({
       sealPath,
       commandId: "test.unit",
-      treeHash: "tree",
-      testFilesHash: "tests",
-      envHash: "env",
+      command: ["bun", "test"],
+      treeHash,
+      testFilesHash,
+      envHash: envHashValue,
       logPath,
       result: "pass",
+      exitCode: 0,
+      signal: null,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      endedAt: "2026-01-01T00:00:01.000Z",
+      envAllow: ["TZ", "CI"],
     });
 
     const text = readFileSync(sealPath, "utf8");
@@ -292,17 +318,26 @@ describe("sealGate", () => {
     expect(text).toContain("\n  ");
     expect(JSON.parse(text) as unknown).toEqual(seal);
     expect(seal).toMatchObject({
-      version: 1,
+      version: 2,
       command_id: "test.unit",
-      tree_hash: "tree",
-      test_files_hash: "tests",
-      env_hash: "env",
+      command: ["bun", "test"],
+      exit_code: 0,
+      signal: null,
+      tree_hash: treeHash,
+      test_files_hash: testFilesHash,
+      env_hash: envHashValue,
       result: "pass",
+      env_allow: ["CI", "TZ"],
     });
     expect(seal.log_sha256).toBe(sha256("all green\n"));
     expect(seal.log_sha256).toBe(sha256File(logPath));
     expect(seal.cache_key).toBe(
-      gateCacheKey({ treeHash: "tree", testFilesHash: "tests", commandId: "test.unit", envHash: "env" }),
+      gateCacheKey({
+        treeHash,
+        testFilesHash,
+        commandId: "test.unit",
+        envHash: envHashValue,
+      }),
     );
     expect(Number.isNaN(Date.parse(seal.created_at))).toBe(false);
   });
@@ -331,6 +366,10 @@ describe("runGate", () => {
     expect(result.reason).toBeUndefined();
     expect(result.seal).not.toBeNull();
     expect(result.seal?.result).toBe("pass");
+    expect(result.seal?.version).toBe(2);
+    expect(result.seal?.command).toEqual(["sh", "-c", "echo gate-ok"]);
+    expect(result.seal?.exit_code).toBe(0);
+    expect(result.seal?.signal).toBeNull();
     expect(result.seal?.tree_hash).toBe(tree);
     expect(result.seal?.test_files_hash).toBe(tests);
     expect(readFileSync(logPath, "utf8")).toContain("gate-ok");
@@ -379,6 +418,8 @@ describe("runGate", () => {
 
     expect(result.outcome).toBe("fail");
     expect(result.seal?.result).toBe("fail");
+    expect(result.seal?.exit_code).toBe(7);
+    expect(result.seal?.signal).toBeNull();
     expect(readFileSync(logPath, "utf8")).toContain("boom");
   });
 
@@ -428,6 +469,7 @@ describe("runGate", () => {
     expect(result.outcome).toBe("invalid");
     expect(result.reason).toMatch(/timed out/i);
     expect(result.seal?.result).toBe("invalid");
+    expect(result.seal?.exit_code).toBeNull();
     expect(result.seal?.tree_hash).toBe(tree);
     expect(readFileSync(logPath, "utf8")).toBe("");
   });
@@ -450,6 +492,8 @@ describe("runGate", () => {
     expect(result.outcome).toBe("invalid");
     expect(result.reason).toMatch(/spawn failed/i);
     expect(result.seal?.result).toBe("invalid");
+    expect(result.seal?.exit_code).toBeNull();
+    expect(result.seal?.signal).toBeNull();
     expect(readFileSync(logPath, "utf8")).toBe("");
   });
 

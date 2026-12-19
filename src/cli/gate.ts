@@ -2,9 +2,13 @@ import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import * as path from "node:path";
 import { ArtifactStore } from "../artifacts/store";
-import { environmentHash, runGate } from "../gate/run";
+import { environmentHash, parseEnvAllowList, runGate } from "../gate/run";
 import { gateCacheKey, readGateSeal, sha256File } from "../gate/seal";
-import { gitTreeHash, testFilesHash } from "../gate/tree";
+import {
+  gitTreeHash,
+  pinnedGateTreeTarget,
+  testFilesHash,
+} from "../gate/tree";
 import type { NewEvent } from "../ledger/events";
 import { runDir, storeRoot } from "../store/paths";
 import {
@@ -30,7 +34,7 @@ function sanitizeGateName(commandId: string): string {
 export function gateRunCommand(args: readonly string[]): number {
   const { flags, rest } = parseFlags(
     args,
-    ["--run", "--command-id", "--task", "--timeout-ms", "--cwd"],
+    ["--run", "--command-id", "--task", "--timeout-ms", "--allow-env", "--cwd"],
     { allowTerminator: true },
   );
   const runId = requireRunId(flags);
@@ -41,6 +45,11 @@ export function gateRunCommand(args: readonly string[]): number {
     timeoutRaw === undefined
       ? undefined
       : parsePositiveInteger(timeoutRaw, "--timeout-ms");
+  const allowEnvRaw = flags["--allow-env"];
+  const allowEnv =
+    allowEnvRaw === undefined
+      ? undefined
+      : parseEnvAllowList(allowEnvRaw, "--allow-env");
   if (rest === undefined) {
     throw new Error("gate run requires -- <argv...> after the options");
   }
@@ -63,6 +72,7 @@ export function gateRunCommand(args: readonly string[]): number {
     logPath,
     sealPath,
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(allowEnv !== undefined ? { allowEnv } : {}),
   });
 
   if (result.seal === null) {
@@ -120,6 +130,29 @@ export function gateRunCommand(args: readonly string[]): number {
   return 0;
 }
 
+interface SealCheck {
+  ok: boolean;
+  expected: string;
+  actual: string;
+}
+
+interface SealChecks {
+  tree: SealCheck;
+  test_files: SealCheck;
+  env: SealCheck;
+  cache_key: SealCheck;
+  log: SealCheck;
+  pinned: SealCheck;
+}
+
+function safeCompute(compute: () => string): string {
+  try {
+    return compute();
+  } catch {
+    return "";
+  }
+}
+
 export function gateVerifyCommand(args: readonly string[]): number {
   const { flags } = parseFlags(args, ["--seal", "--log", "--cwd"]);
   const sealFlag = requireFlag(flags, "--seal");
@@ -136,17 +169,75 @@ export function gateVerifyCommand(args: readonly string[]): number {
     throw new Error(`could not read gate log ${logPath}: ${messageOf(error)}`);
   }
 
+  if (seal.version === 1) {
+    const actualTree = safeCompute(() => gitTreeHash(cwd));
+    const actualTestFiles = safeCompute(() => testFilesHash(cwd, seal.tree_hash));
+    const actualEnv = safeCompute(() => environmentHash(cwd, seal.tree_hash));
+    const actualCacheKey = gateCacheKey({
+      treeHash: seal.tree_hash,
+      testFilesHash: seal.test_files_hash,
+      commandId: seal.command_id,
+      envHash: seal.env_hash,
+    });
+    const pinnedActual = safeCompute(() => pinnedGateTreeTarget(cwd, seal.tree_hash));
+    const checks: SealChecks = {
+      tree: {
+        ok: actualTree === seal.tree_hash,
+        expected: seal.tree_hash,
+        actual: actualTree,
+      },
+      test_files: {
+        ok: actualTestFiles === seal.test_files_hash,
+        expected: seal.test_files_hash,
+        actual: actualTestFiles,
+      },
+      env: {
+        ok: actualEnv === seal.env_hash,
+        expected: seal.env_hash,
+        actual: actualEnv,
+      },
+      cache_key: {
+        ok: actualCacheKey === seal.cache_key,
+        expected: seal.cache_key,
+        actual: actualCacheKey,
+      },
+      log: {
+        ok: logSha256 === seal.log_sha256,
+        expected: seal.log_sha256,
+        actual: logSha256,
+      },
+      pinned: {
+        ok: pinnedActual === seal.tree_hash,
+        expected: seal.tree_hash,
+        actual: pinnedActual,
+      },
+    };
+    const integrity_ok = Object.values(checks).every((check) => check.ok);
+    const passed = seal.result === "pass";
+    writeJson({
+      valid: false,
+      version: 1,
+      legacy: true,
+      integrity_ok,
+      passed,
+      result: seal.result,
+      checks,
+    });
+    return 0;
+  }
+
   const actualTree = gitTreeHash(cwd);
   const actualTestFiles = testFilesHash(cwd, seal.tree_hash);
-  const actualEnv = environmentHash(cwd);
+  const actualEnv = environmentHash(cwd, seal.tree_hash, seal.env_allow);
   const actualCacheKey = gateCacheKey({
     treeHash: seal.tree_hash,
     testFilesHash: seal.test_files_hash,
     commandId: seal.command_id,
     envHash: seal.env_hash,
   });
+  const pinnedActual = pinnedGateTreeTarget(cwd, seal.tree_hash);
 
-  const checks = {
+  const checks: SealChecks = {
     tree: {
       ok: actualTree === seal.tree_hash,
       expected: seal.tree_hash,
@@ -172,14 +263,23 @@ export function gateVerifyCommand(args: readonly string[]): number {
       expected: seal.log_sha256,
       actual: logSha256,
     },
+    pinned: {
+      ok: pinnedActual === seal.tree_hash,
+      expected: seal.tree_hash,
+      actual: pinnedActual,
+    },
   };
 
-  const valid =
-    checks.tree.ok &&
-    checks.test_files.ok &&
-    checks.env.ok &&
-    checks.cache_key.ok &&
-    checks.log.ok;
-  writeJson({ valid, checks });
+  const integrity_ok = Object.values(checks).every((check) => check.ok);
+  const passed = seal.result === "pass";
+  const valid = integrity_ok && passed;
+  writeJson({
+    valid,
+    version: 2,
+    integrity_ok,
+    passed,
+    result: seal.result,
+    checks,
+  });
   return 0;
 }

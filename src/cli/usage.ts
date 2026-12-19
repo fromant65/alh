@@ -5,7 +5,7 @@ commands:
                           record run_started for a new run
   ledger finish --run <id> --outcome <done|failed|aborted>
                           record run_finished for an active run
-  gate run --run <id> --command-id <id> [--task <id>] [--timeout-ms <ms>] -- <argv...>
+  gate run --run <id> --command-id <id> [--task <id>] [--timeout-ms <ms>] [--allow-env <name[,name...]>] -- <argv...>
                           run and seal a gate in the current worktree
   gate verify --seal <path> --log <path>
                           re-derive sealed tree/test/env/cache/log hashes

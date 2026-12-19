@@ -129,6 +129,7 @@ describe("alh CLI help", () => {
       "status",
       "config install-open-code",
       "--cwd",
+      "--allow-env",
     ]) {
       expect(result.stdout).toContain(token);
     }
@@ -247,12 +248,23 @@ describe("alh gate run", () => {
     });
     expect("reason" in output).toBe(false);
     expect(output.seal).toMatchObject({
-      version: 1,
+      version: 2,
       command_id: "unit.test",
+      command: ["sh", "-c", "echo gate-ok"],
+      exit_code: 0,
+      signal: null,
       tree_hash: tree,
       result: "pass",
     });
     expect(output.seal.tree_hash).toBe(gitTreeHash(repo));
+    expect(Number.isNaN(Date.parse(output.seal.started_at))).toBe(false);
+    expect(Number.isNaN(Date.parse(output.seal.ended_at))).toBe(false);
+    expect(Date.parse(output.seal.ended_at)).toBeGreaterThanOrEqual(
+      Date.parse(output.seal.started_at),
+    );
+    expect(output.seal.env_allow).toEqual([...output.seal.env_allow].sort());
+    expect(new Set(output.seal.env_allow).size).toBe(output.seal.env_allow.length);
+    expect(output.seal.env_allow).toContain("PATH");
     expect(path.isAbsolute(output.log_path)).toBe(true);
     expect(path.isAbsolute(output.seal_path)).toBe(true);
     expect(path.dirname(output.log_path)).toBe(
@@ -344,6 +356,10 @@ describe("alh gate run", () => {
     ]);
     expect(failed.outcome).toBe("fail");
     expect(failed.seal.result).toBe("fail");
+    expect(failed.seal.version).toBe(2);
+    expect(failed.seal.command).toEqual(["sh", "-c", "echo boom; exit 7"]);
+    expect(failed.seal.exit_code).toBe(7);
+    expect(failed.seal.signal).toBeNull();
     expect("task_id" in failed).toBe(false);
     expect("reason" in failed).toBe(false);
     expect(readFileSync(failed.log_path, "utf8")).toContain("boom");
@@ -366,6 +382,8 @@ describe("alh gate run", () => {
     ]);
     expect(invalid.outcome).toBe("invalid");
     expect(invalid.seal.result).toBe("invalid");
+    expect(invalid.seal.version).toBe(2);
+    expect(invalid.seal.exit_code).toBe(0);
     expect(invalid.seal.tree_hash).toBe(failed.seal.tree_hash);
     expect(invalid.reason).toMatch(/tree changed/i);
     expect(existsSync(invalid.seal_path)).toBe(true);
@@ -554,6 +572,167 @@ describe("alh gate run", () => {
     const gatesDir = path.join(storeRoot(repo), "runs", "run-1", "gates");
     expect(existsSync(gatesDir) ? readdirSync(gatesDir) : []).toEqual([]);
   });
+
+  test("filters child env to base, curated, and env-allowed names without leaking values", () => {
+    const { repo } = initRepo();
+    startRun(repo, "run-1", "env filtering");
+    const gate = runJson(
+      [
+        "gate",
+        "run",
+        "--run",
+        "run-1",
+        "--command-id",
+        "env.test",
+        "--cwd",
+        repo,
+        "--",
+        "sh",
+        "-c",
+        [
+          'test -z "$ALH_CLI_SECRET_TOKEN"',
+          'test -z "$ALH_CLI_UNLISTED"',
+          'test -z "$PIP_INDEX_URL"',
+          'test -z "$GOPROXY"',
+          'test -z "$NPM_CONFIG_TOKEN"',
+          'test -z "$ALH_GATE_ENV_ALLOW"',
+          'test "$ALH_CLI_ALLOWED" = "allowed-cli-value"',
+          'test "$GOPATH" = "/tmp/alh-fake-gopath-cli"',
+          'test -n "$PATH"',
+        ].join(" && "),
+      ],
+      {
+        env: {
+          ALH_CLI_SECRET_TOKEN: "cli-secret-xyz",
+          ALH_CLI_UNLISTED: "unlisted-cli-value",
+          ALH_CLI_ALLOWED: "allowed-cli-value",
+          ALH_GATE_ENV_ALLOW: "ALH_CLI_ALLOWED",
+          GOPATH: "/tmp/alh-fake-gopath-cli",
+          PIP_INDEX_URL: "https://user:pass@example.invalid/simple",
+          GOPROXY: "https://proxy.invalid",
+          NPM_CONFIG_TOKEN: "npm-token-value",
+        },
+      },
+    );
+
+    expect(gate.outcome).toBe("pass");
+    expect(gate.seal.env_allow).toEqual([...gate.seal.env_allow].sort());
+    expect(new Set(gate.seal.env_allow).size).toBe(gate.seal.env_allow.length);
+    expect(gate.seal.env_allow).toContain("PATH");
+    expect(gate.seal.env_allow).toContain("GOPATH");
+    expect(gate.seal.env_allow).toContain("ALH_CLI_ALLOWED");
+    expect(gate.seal.env_allow).not.toContain("ALH_CLI_SECRET_TOKEN");
+    expect(gate.seal.env_allow).not.toContain("ALH_CLI_UNLISTED");
+    expect(gate.seal.env_allow).not.toContain("ALH_GATE_ENV_ALLOW");
+    expect(gate.seal.env_allow).not.toContain("PIP_INDEX_URL");
+    expect(gate.seal.env_allow).not.toContain("GOPROXY");
+    expect(gate.seal.env_allow).not.toContain("NPM_CONFIG_TOKEN");
+    expect(gate.seal.env_hash).toMatch(/^[0-9a-f]{64}$/);
+
+    const serializedOutput = JSON.stringify(gate);
+    const sealText = readFileSync(gate.seal_path, "utf8");
+    for (const text of [serializedOutput, sealText]) {
+      expect(text).not.toContain("cli-secret-xyz");
+      expect(text).not.toContain("unlisted-cli-value");
+      expect(text).not.toContain("npm-token-value");
+    }
+  });
+
+  test("--allow-env accepts a comma list, passes values, and changes env_hash", () => {
+    const { repo } = initRepo();
+    startRun(repo, "run-1", "allow env");
+
+    const runWithValue = (value: string, expected: string) =>
+      runJson(
+        [
+          "gate",
+          "run",
+          "--run",
+          "run-1",
+          "--command-id",
+          "env.allow",
+          "--allow-env",
+          "ALH_CLI_ALLOWED,ALH_CLI_EXTRA",
+          "--cwd",
+          repo,
+          "--",
+          "sh",
+          "-c",
+          `test "$ALH_CLI_ALLOWED" = "${expected}" && test "$ALH_CLI_EXTRA" = "extra-value" && test -z "$ALH_CLI_RUNTIME_EXTRA"`,
+        ],
+        {
+          env: {
+            ALH_CLI_ALLOWED: value,
+            ALH_CLI_EXTRA: "extra-value",
+            ALH_CLI_RUNTIME_EXTRA: "must-not-pass",
+            ALH_GATE_ENV_ALLOW: "",
+          },
+        },
+      );
+
+    const valueOne = runWithValue("value-one", "value-one");
+    const valueTwo = runWithValue("value-two", "value-two");
+    for (const gate of [valueOne, valueTwo]) {
+      expect(gate.outcome).toBe("pass");
+      expect(gate.seal.env_allow).toContain("ALH_CLI_ALLOWED");
+      expect(gate.seal.env_allow).toContain("ALH_CLI_EXTRA");
+      expect(gate.seal.env_allow).not.toContain("ALH_CLI_RUNTIME_EXTRA");
+      expect(gate.seal.env_allow).toEqual([...gate.seal.env_allow].sort());
+    }
+    expect(valueOne.seal.env_hash).not.toBe(valueTwo.seal.env_hash);
+  });
+
+  test("rejects invalid allow-env and ALH_GATE_ENV_ALLOW names before running", () => {
+    const { root: repoRoot, repo } = initRepo();
+    startRun(repo, "run-1", "invalid allow env");
+    const cases: Array<{ marker: string; args: string[]; env?: Record<string, string> }> = [
+      {
+        marker: path.join(repoRoot, "marker-allow-flag.txt"),
+        args: ["--allow-env", "1BAD"],
+      },
+      {
+        marker: path.join(repoRoot, "marker-allow-list.txt"),
+        args: ["--allow-env", "GOOD_NAME,BAD-NAME"],
+      },
+      {
+        marker: path.join(repoRoot, "marker-allow-env.txt"),
+        args: [],
+        env: { ALH_GATE_ENV_ALLOW: "BAD NAME" },
+      },
+      {
+        marker: path.join(repoRoot, "marker-allow-env-list.txt"),
+        args: [],
+        env: { ALH_GATE_ENV_ALLOW: "GOOD_NAME,9BAD" },
+      },
+    ];
+
+    for (const testCase of cases) {
+      expectError(
+        [
+          "gate",
+          "run",
+          "--run",
+          "run-1",
+          "--command-id",
+          "env.invalid",
+          ...testCase.args,
+          "--cwd",
+          repo,
+          "--",
+          "sh",
+          "-c",
+          `touch ${JSON.stringify(testCase.marker)}`,
+        ],
+        /invalid.*environment|allow-env|env/i,
+        testCase.env === undefined ? {} : { env: testCase.env },
+      );
+      expect(existsSync(testCase.marker)).toBe(false);
+    }
+
+    expect(readEvents(runLogPath(storeRoot(repo), "run-1")).map((event) => event.type)).toEqual([
+      "run_started",
+    ]);
+  });
 });
 
 describe("alh gate verify", () => {
@@ -580,7 +759,7 @@ describe("alh gate verify", () => {
     return { ...fixture, gate };
   }
 
-  test("re-derives all five hashes and exits 0 with valid false on tampering", () => {
+  test("re-derives all hashes plus pinned check and flags tampering", () => {
     const { root: repoRoot, repo, gate } = setupGate();
     const seal = JSON.parse(readFileSync(gate.seal_path, "utf8"));
 
@@ -595,14 +774,29 @@ describe("alh gate verify", () => {
       repo,
     ]);
     expect(valid.valid).toBe(true);
+    expect(valid).toMatchObject({
+      valid: true,
+      version: 2,
+      integrity_ok: true,
+      passed: true,
+      result: "pass",
+    });
     expect(Object.keys(valid.checks).sort()).toEqual([
       "cache_key",
       "env",
       "log",
+      "pinned",
       "test_files",
       "tree",
     ]);
-    for (const name of ["tree", "test_files", "env", "cache_key", "log"] as const) {
+    for (const name of [
+      "tree",
+      "test_files",
+      "env",
+      "cache_key",
+      "log",
+      "pinned",
+    ] as const) {
       expect(valid.checks[name].ok).toBe(true);
       expect(typeof valid.checks[name].expected).toBe("string");
       expect(typeof valid.checks[name].actual).toBe("string");
@@ -614,6 +808,8 @@ describe("alh gate verify", () => {
     expect(valid.checks.cache_key.expected).toBe(seal.cache_key);
     expect(valid.checks.log.expected).toBe(seal.log_sha256);
     expect(valid.checks.log.actual).toBe(sha256File(gate.log_path));
+    expect(valid.checks.pinned.expected).toBe(seal.tree_hash);
+    expect(valid.checks.pinned.actual).toBe(seal.tree_hash);
 
     const originalLog = readFileSync(gate.log_path);
     writeFileSync(
@@ -631,10 +827,14 @@ describe("alh gate verify", () => {
       repo,
     ]);
     expect(badLog.valid).toBe(false);
+    expect(badLog.integrity_ok).toBe(false);
+    expect(badLog.version).toBe(2);
+    expect(badLog.result).toBe("pass");
     expect(badLog.checks.log.ok).toBe(false);
     expect(badLog.checks.log.expected).toBe(seal.log_sha256);
     expect(badLog.checks.log.actual).not.toBe(seal.log_sha256);
     expect(badLog.checks.tree.ok).toBe(true);
+    expect(badLog.checks.pinned.ok).toBe(true);
     writeFileSync(gate.log_path, originalLog);
 
     const envSealPath = path.join(repoRoot, "env-seal.json");
@@ -653,11 +853,13 @@ describe("alh gate verify", () => {
       repo,
     ]);
     expect(badEnv.valid).toBe(false);
+    expect(badEnv.integrity_ok).toBe(false);
     expect(badEnv.checks.env.ok).toBe(false);
     expect(badEnv.checks.cache_key.ok).toBe(false);
     expect(badEnv.checks.tree.ok).toBe(true);
     expect(badEnv.checks.test_files.ok).toBe(true);
     expect(badEnv.checks.log.ok).toBe(true);
+    expect(badEnv.checks.pinned.ok).toBe(true);
 
     const testsSealPath = path.join(repoRoot, "tests-seal.json");
     writeFileSync(
@@ -675,9 +877,258 @@ describe("alh gate verify", () => {
       repo,
     ]);
     expect(badTests.valid).toBe(false);
+    expect(badTests.integrity_ok).toBe(false);
     expect(badTests.checks.test_files.ok).toBe(false);
     expect(badTests.checks.cache_key.ok).toBe(false);
     expect(badTests.checks.tree.ok).toBe(true);
+    expect(badTests.checks.pinned.ok).toBe(true);
+
+    const cacheSealPath = path.join(repoRoot, "cache-seal.json");
+    writeFileSync(
+      cacheSealPath,
+      `${JSON.stringify({ ...seal, cache_key: "f".repeat(64) }, null, 2)}\n`,
+    );
+    const badCache = runJson([
+      "gate",
+      "verify",
+      "--seal",
+      cacheSealPath,
+      "--log",
+      gate.log_path,
+      "--cwd",
+      repo,
+    ]);
+    expect(badCache.valid).toBe(false);
+    expect(badCache.integrity_ok).toBe(false);
+    expect(badCache.passed).toBe(true);
+    expect(badCache.result).toBe("pass");
+    expect(badCache.checks.cache_key.ok).toBe(false);
+    expect(badCache.checks.tree.ok).toBe(true);
+    expect(badCache.checks.test_files.ok).toBe(true);
+    expect(badCache.checks.env.ok).toBe(true);
+    expect(badCache.checks.log.ok).toBe(true);
+    expect(badCache.checks.pinned.ok).toBe(true);
+  });
+
+  test("reports an authentic fail seal as intact but not valid", () => {
+    const { repo } = initRepo();
+    writeFile(repo, "tests/app.test.ts", "test\n");
+    startRun(repo, "run-1", "failed verify");
+    const failed = runJson([
+      "gate",
+      "run",
+      "--run",
+      "run-1",
+      "--command-id",
+      "unit.fail",
+      "--cwd",
+      repo,
+      "--",
+      "sh",
+      "-c",
+      "exit 7",
+    ]);
+    expect(failed.outcome).toBe("fail");
+    expect(failed.seal.exit_code).toBe(7);
+
+    const verify = runJson([
+      "gate",
+      "verify",
+      "--seal",
+      failed.seal_path,
+      "--log",
+      failed.log_path,
+      "--cwd",
+      repo,
+    ]);
+    expect(verify).toMatchObject({
+      valid: false,
+      version: 2,
+      integrity_ok: true,
+      passed: false,
+      result: "fail",
+    });
+    for (const name of [
+      "tree",
+      "test_files",
+      "env",
+      "cache_key",
+      "log",
+      "pinned",
+    ] as const) {
+      expect(verify.checks[name].ok).toBe(true);
+    }
+  });
+
+  test("fails integrity when the pinned gate ref is missing or points elsewhere", () => {
+    const { repo, gate } = setupGate();
+    const seal = JSON.parse(readFileSync(gate.seal_path, "utf8"));
+    const ref = `refs/alh/gates/${seal.tree_hash}`;
+
+    git(repo, "update-ref", "-d", ref);
+    const missing = runJson([
+      "gate",
+      "verify",
+      "--seal",
+      gate.seal_path,
+      "--log",
+      gate.log_path,
+      "--cwd",
+      repo,
+    ]);
+    expect(missing.valid).toBe(false);
+    expect(missing.integrity_ok).toBe(false);
+    expect(missing.checks.pinned).toEqual({
+      ok: false,
+      expected: seal.tree_hash,
+      actual: "",
+    });
+    expect(missing.checks.tree.ok).toBe(true);
+
+    git(repo, "update-ref", ref, "HEAD");
+    const moved = runJson([
+      "gate",
+      "verify",
+      "--seal",
+      gate.seal_path,
+      "--log",
+      gate.log_path,
+      "--cwd",
+      repo,
+    ]);
+    expect(moved.valid).toBe(false);
+    expect(moved.integrity_ok).toBe(false);
+    expect(moved.checks.pinned.ok).toBe(false);
+    expect(moved.checks.pinned.expected).toBe(seal.tree_hash);
+    expect(moved.checks.pinned.actual).not.toBe(seal.tree_hash);
+    expect(moved.checks.pinned.actual).toMatch(/^[0-9a-f]{40}$/);
+    expect(moved.checks.tree.ok).toBe(true);
+  });
+
+  test("inspects v1 legacy seals read-only with legacy true and valid false", () => {
+    const { root: repoRoot, repo, gate } = setupGate();
+    const v2 = JSON.parse(readFileSync(gate.seal_path, "utf8"));
+    const v1 = {
+      version: 1,
+      command_id: v2.command_id,
+      tree_hash: v2.tree_hash,
+      test_files_hash: v2.test_files_hash,
+      env_hash: v2.env_hash,
+      cache_key: v2.cache_key,
+      log_sha256: v2.log_sha256,
+      result: v2.result,
+      created_at: v2.created_at,
+    };
+    const v1Path = path.join(repoRoot, "legacy-v1.json");
+    writeFileSync(v1Path, `${JSON.stringify(v1, null, 2)}\n`);
+
+    const result = runJson([
+      "gate",
+      "verify",
+      "--seal",
+      v1Path,
+      "--log",
+      gate.log_path,
+      "--cwd",
+      repo,
+    ]);
+    expect(result.valid).toBe(false);
+    expect(result.legacy).toBe(true);
+    expect(result.version).toBe(1);
+    expect(result.passed).toBe(true);
+    expect(result.result).toBe("pass");
+    expect(typeof result.integrity_ok).toBe("boolean");
+    expect(Object.keys(result.checks).sort()).toEqual([
+      "cache_key",
+      "env",
+      "log",
+      "pinned",
+      "test_files",
+      "tree",
+    ]);
+    for (const name of [
+      "tree",
+      "test_files",
+      "env",
+      "cache_key",
+      "log",
+      "pinned",
+    ] as const) {
+      expect(typeof result.checks[name].ok).toBe("boolean");
+      expect(typeof result.checks[name].expected).toBe("string");
+      expect(typeof result.checks[name].actual).toBe("string");
+    }
+  });
+
+  test("recomputes env from seal env_allow without an allow flag", () => {
+    const { repo } = initRepo();
+    writeFile(repo, "tests/app.test.ts", "test\n");
+    startRun(repo, "run-1", "verify env");
+    const gate = runJson(
+      [
+        "gate",
+        "run",
+        "--run",
+        "run-1",
+        "--command-id",
+        "env.verify",
+        "--allow-env",
+        "ALH_CLI_ALLOWED",
+        "--cwd",
+        repo,
+        "--",
+        "sh",
+        "-c",
+        'test "$ALH_CLI_ALLOWED" = "value-one"',
+      ],
+      { env: { ALH_CLI_ALLOWED: "value-one", ALH_GATE_ENV_ALLOW: "" } },
+    );
+    expect(gate.outcome).toBe("pass");
+    expect(gate.seal.env_allow).toContain("ALH_CLI_ALLOWED");
+
+    const verifyArgs = [
+      "gate",
+      "verify",
+      "--seal",
+      gate.seal_path,
+      "--log",
+      gate.log_path,
+      "--cwd",
+      repo,
+    ];
+    const valid = runJson(verifyArgs, {
+      env: { ALH_CLI_ALLOWED: "value-one", ALH_GATE_ENV_ALLOW: "" },
+    });
+    expect(valid.valid).toBe(true);
+    expect(valid.integrity_ok).toBe(true);
+    expect(valid.checks.env.ok).toBe(true);
+
+    const ignoredExtra = runJson(verifyArgs, {
+      env: {
+        ALH_CLI_ALLOWED: "value-one",
+        ALH_CLI_SECRET_TOKEN: "ignored-secret",
+        ALH_GATE_ENV_ALLOW: "",
+      },
+    });
+    expect(ignoredExtra.valid).toBe(true);
+    expect(ignoredExtra.checks.env.ok).toBe(true);
+
+    const changed = runJson(verifyArgs, {
+      env: { ALH_CLI_ALLOWED: "value-two", ALH_GATE_ENV_ALLOW: "" },
+    });
+    expect(changed.valid).toBe(false);
+    expect(changed.integrity_ok).toBe(false);
+    expect(changed.passed).toBe(true);
+    expect(changed.checks.env.ok).toBe(false);
+    expect(changed.checks.tree.ok).toBe(true);
+    expect(changed.checks.test_files.ok).toBe(true);
+    expect(changed.checks.log.ok).toBe(true);
+    expect(changed.checks.pinned.ok).toBe(true);
+
+    const missing = runJson(verifyArgs, { env: { ALH_GATE_ENV_ALLOW: "" } });
+    expect(missing.valid).toBe(false);
+    expect(missing.integrity_ok).toBe(false);
+    expect(missing.checks.env.ok).toBe(false);
   });
 
   test("errors on missing or malformed seal, unreadable log, or non-repo worktree", () => {
@@ -701,10 +1152,17 @@ describe("alh gate verify", () => {
     );
 
     const wrongVersion = path.join(repoRoot, "wrong-version.json");
-    writeFileSync(wrongVersion, JSON.stringify({ ...seal, version: 2 }));
+    writeFileSync(wrongVersion, JSON.stringify({ ...seal, version: 3 }));
     expectError(
       ["gate", "verify", "--seal", wrongVersion, "--log", gate.log_path, "--cwd", repo],
       /version|seal/i,
+    );
+
+    const badTreeHash = path.join(repoRoot, "bad-tree-hash.json");
+    writeFileSync(badTreeHash, JSON.stringify({ ...seal, tree_hash: "not-a-tree-hash" }));
+    expectError(
+      ["gate", "verify", "--seal", badTreeHash, "--log", gate.log_path, "--cwd", repo],
+      /tree_hash|seal/i,
     );
 
     const invalidResult = path.join(repoRoot, "invalid-result.json");

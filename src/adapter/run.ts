@@ -353,6 +353,7 @@ export function runRole(
   const env: Record<string, string | undefined> = {
     ...process.env,
     [CONFIG_MECHANISM]: JSON.stringify(input.agentConfig),
+    OPENCODE_DISABLE_PROJECT_CONFIG: "1",
   };
 
   const startedAt = performance.now();

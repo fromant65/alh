@@ -283,6 +283,7 @@ describe("runRole", () => {
     expect(call.options.timeoutMs).toBeUndefined();
     expect(call.hasTimeoutOption).toBe(false);
     expect(call.options.env.OPENCODE_CONFIG_CONTENT).toBe(JSON.stringify(AUDIT_CONFIG));
+    expect(call.options.env.OPENCODE_DISABLE_PROJECT_CONFIG).toBe("1");
   });
 
   test("forwards an explicit timeoutMs to the runner", () => {

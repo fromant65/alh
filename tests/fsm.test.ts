@@ -35,6 +35,7 @@ const SPEC_STATES: readonly FsmState[] = [
   "AWAIT_USER",
   "PLAN",
   "DESIGN",
+  "ADVISORY",
   "DISPATCH",
   "REPRODUCE",
   "BUILD",
@@ -171,6 +172,7 @@ const EXPECTED_ROW_IDS: readonly string[] = [
   // §3.4 Dispatch, reproduce, build (D-03 split into D-03a/D-03b; D-08 split into D-08a/D-08b)
   "D-02",
   "D-01",
+  "D-18",
   "D-03a",
   "D-03b",
   "D-04",
@@ -188,6 +190,9 @@ const EXPECTED_ROW_IDS: readonly string[] = [
   "D-15",
   "D-16",
   "D-17",
+  "A-01",
+  "A-02",
+  "A-03",
   // §3.5 Gate, verify, repair (G-01 split into G-01a/G-01b)
   "G-01a",
   "G-01b",
@@ -390,7 +395,7 @@ describe("table validation", () => {
     expect(() => validateTable(TABLE)).not.toThrow();
   });
 
-  test("the table has exactly the 95 slice rows in spec order", () => {
+  test("the table has exactly the 99 slice rows in spec order", () => {
     expect(TABLE.map((row) => row.id).join(",")).toBe(EXPECTED_ROW_IDS.join(","));
   });
 
@@ -863,6 +868,13 @@ describe("the table rows", () => {
       to: "BUILD",
     },
     {
+      id: "D-18",
+      from: "DISPATCH",
+      event: "task_ready",
+      ctx: context({ task: taskBlock({ role: "researcher" }) }),
+      to: "ADVISORY",
+    },
+    {
       id: "D-03a",
       from: "DISPATCH",
       event: "no_task_ready",
@@ -996,6 +1008,27 @@ describe("the table rows", () => {
       event: "safety_trip",
       ctx: context(),
       to: "ABORTED_SAFETY",
+    },
+    {
+      id: "A-01",
+      from: "ADVISORY",
+      event: "worker_handoff",
+      ctx: context({ handoff: handoffBlock({ status: "done", schema_valid: true }) }),
+      to: "DISPATCH",
+    },
+    {
+      id: "A-02",
+      from: "ADVISORY",
+      event: "handoff_invalid",
+      ctx: context({ counters: { ...counters(), handoff_invalid: 1 } }),
+      to: "ADVISORY",
+    },
+    {
+      id: "A-03",
+      from: "ADVISORY",
+      event: "handoff_invalid",
+      ctx: context({ counters: { ...counters(), handoff_invalid: 2 } }),
+      to: "ESCALATE",
     },
     // §3.5 Gate, verify, repair. G-01a is the orchestrated branch, G-01b Direct.
     {
@@ -1358,6 +1391,14 @@ describe("the table rows", () => {
     expect(d02).toBeLessThan(d01);
   });
 
+  test("D-18 is ordered directly after D-01 in the table", () => {
+    const d01 = TABLE.findIndex((row) => row.id === "D-01");
+    const d18 = TABLE.findIndex((row) => row.id === "D-18");
+
+    expect(d01).toBeGreaterThanOrEqual(0);
+    expect(d18).toBe(d01 + 1);
+  });
+
   test("D-01 and D-02 route unreproduced bugfixes to REPRODUCE and everything else to BUILD", () => {
     const routes = [
       { task: taskBlock({ class: "bugfix", reproduced: false }), id: "D-02", to: "REPRODUCE" },
@@ -1374,6 +1415,112 @@ describe("the table rows", () => {
     }
   });
 
+  test("D-18 routes researcher and architect tasks to ADVISORY", () => {
+    for (const role of ["researcher", "architect"] as const) {
+      const result = step(TABLE, "DISPATCH", "task_ready", context({ task: taskBlock({ role }) }));
+
+      expect(result.row.id).toBe("D-18");
+      expect(result.to).toBe("ADVISORY");
+    }
+  });
+
+  test("D-01, D-02 and D-18 are mutually exclusive for builder and advisory tasks", () => {
+    const routes = [
+      {
+        task: taskBlock({ role: "builder", class: "feature" }),
+        id: "D-01",
+        to: "BUILD",
+      },
+      {
+        task: taskBlock({ role: "builder", class: "bugfix", reproduced: false }),
+        id: "D-02",
+        to: "REPRODUCE",
+      },
+      {
+        task: taskBlock({ role: "builder", class: "bugfix" }),
+        id: "D-02",
+        to: "REPRODUCE",
+      },
+      {
+        task: taskBlock({ role: "builder", class: "bugfix", reproduced: true }),
+        id: "D-01",
+        to: "BUILD",
+      },
+      {
+        task: taskBlock({ class: "feature" }),
+        id: "D-01",
+        to: "BUILD",
+      },
+      {
+        task: taskBlock({ role: "researcher", class: "bugfix" }),
+        id: "D-18",
+        to: "ADVISORY",
+      },
+      {
+        task: taskBlock({ role: "architect", class: "bugfix", reproduced: false }),
+        id: "D-18",
+        to: "ADVISORY",
+      },
+    ] as const;
+
+    for (const c of routes) {
+      const result = step(TABLE, "DISPATCH", "task_ready", context({ task: c.task }));
+      expect(result.row.id).toBe(c.id);
+      expect(result.to).toBe(c.to);
+    }
+  });
+
+  test("A-01 sends a done, valid advisory handoff back to DISPATCH", () => {
+    const result = step(
+      TABLE,
+      "ADVISORY",
+      "worker_handoff",
+      context({ handoff: handoffBlock({ status: "done", schema_valid: true }) }),
+    );
+
+    expect(result.row.id).toBe("A-01");
+    expect(result.to).toBe("DISPATCH");
+    expect(() => step(TABLE, "ADVISORY", "worker_handoff", context())).toThrow(NoTransitionError);
+  });
+
+  test("A-02 retries advisory handoff_invalid while the counter is below two", () => {
+    for (const handoff_invalid of [0, 1]) {
+      const result = step(
+        TABLE,
+        "ADVISORY",
+        "handoff_invalid",
+        context({ counters: { ...counters(), handoff_invalid } }),
+      );
+
+      expect(result.row.id).toBe("A-02");
+      expect(result.to).toBe("ADVISORY");
+    }
+  });
+
+  test("A-03 escalates advisory handoff_invalid when the counter reaches two", () => {
+    for (const handoff_invalid of [2, 3]) {
+      const result = step(
+        TABLE,
+        "ADVISORY",
+        "handoff_invalid",
+        context({ counters: { ...counters(), handoff_invalid } }),
+      );
+
+      expect(result.row.id).toBe("A-03");
+      expect(result.to).toBe("ESCALATE");
+    }
+  });
+
+  test("ADVISORY has only the A-01..A-03 specific rows", () => {
+    const specific = TABLE.filter(
+      (row) =>
+        row.tier === "specific" &&
+        (row.from as readonly FsmState[]).includes("ADVISORY"),
+    );
+
+    expect(specific.map((row) => row.id)).toEqual(["A-01", "A-02", "A-03"]);
+  });
+
   test("I-01b closes DONE when integrate.tasks_remaining is omitted", () => {
     const result = step(
       TABLE,
@@ -1388,7 +1535,7 @@ describe("the table rows", () => {
 
   test("Z-01 covers every non-terminal state except the specific BUILD safety row", () => {
     const nonTerminal = FSM_STATES.filter((state) => !TERMINAL_STATES.includes(state));
-    expect(nonTerminal.length).toBe(22);
+    expect(nonTerminal.length).toBe(23);
     for (const state of nonTerminal) {
       const expected = state === "BUILD" ? "D-17" : "Z-01";
       expect(step(TABLE, state, "safety_trip", context()).row.id).toBe(expected);
@@ -1397,7 +1544,7 @@ describe("the table rows", () => {
 
   test("Z-02 covers every non-terminal state except the specific abort rows", () => {
     const nonTerminal = FSM_STATES.filter((state) => !TERMINAL_STATES.includes(state));
-    expect(nonTerminal.length).toBe(22);
+    expect(nonTerminal.length).toBe(23);
     for (const state of nonTerminal) {
       const expected =
         state === "INTAKE"
@@ -1533,6 +1680,66 @@ describe("guards", () => {
     expect(
       GUARDS.task_bugfix_unreproduced(context({ task: taskBlock({ class: "bugfix" }) })),
     ).toBe(true);
+  });
+
+  test("task_ready excludes advisory roles while builder and verifier keep working", () => {
+    for (const role of ["researcher", "architect"] as const) {
+      expect(
+        GUARDS.task_ready(context({ task: taskBlock({ role, class: "feature" }) })),
+      ).toBe(false);
+      expect(
+        GUARDS.task_ready(context({ task: taskBlock({ role, class: "bugfix", reproduced: true }) })),
+      ).toBe(false);
+    }
+    expect(GUARDS.task_ready(context({ task: taskBlock({ role: "builder" }) }))).toBe(true);
+    expect(GUARDS.task_ready(context({ task: taskBlock({ role: "verifier" }) }))).toBe(true);
+  });
+
+  test("task_bugfix_unreproduced never treats advisory roles as unreproduced bugfixes", () => {
+    for (const role of ["researcher", "architect"] as const) {
+      expect(
+        GUARDS.task_bugfix_unreproduced(context({ task: taskBlock({ role, class: "bugfix" }) })),
+      ).toBe(false);
+      expect(
+        GUARDS.task_bugfix_unreproduced(
+          context({ task: taskBlock({ role, class: "bugfix", reproduced: false }) }),
+        ),
+      ).toBe(false);
+    }
+  });
+
+  test("task_advisory_ready requires an advisory role and all ready flags", () => {
+    const advisoryTask = (
+      overrides: Partial<NonNullable<TransitionContext["task"]>> = {},
+      omit?: keyof NonNullable<TransitionContext["task"]>,
+    ) => {
+      const task: Partial<NonNullable<TransitionContext["task"]>> = {
+        role: "researcher",
+        ready: true,
+        deps_ok: true,
+        role_tier_ok: true,
+        profile_ok: true,
+        ...overrides,
+      };
+      if (omit !== undefined) delete task[omit];
+      return context({ task: task as NonNullable<TransitionContext["task"]> });
+    };
+
+    expect(GUARDS.task_advisory_ready(empty)).toBe(false);
+    expect(GUARDS.task_advisory_ready({} as TransitionContext)).toBe(false);
+    expect(GUARDS.task_advisory_ready(context({ task: taskBlock() }))).toBe(false);
+
+    expect(GUARDS.task_advisory_ready(advisoryTask({ role: "researcher" }))).toBe(true);
+    expect(GUARDS.task_advisory_ready(advisoryTask({ role: "architect" }))).toBe(true);
+
+    for (const role of ["builder", "verifier"] as const) {
+      expect(GUARDS.task_advisory_ready(advisoryTask({ role }))).toBe(false);
+    }
+
+    for (const flag of ["ready", "deps_ok", "role_tier_ok", "profile_ok"] as const) {
+      expect(GUARDS.task_advisory_ready(advisoryTask({ [flag]: false }))).toBe(false);
+      expect(GUARDS.task_advisory_ready(advisoryTask({}, flag))).toBe(false);
+    }
   });
 
   test("all_tasks_done", () => {
@@ -1932,6 +2139,7 @@ describe("execution guards", () => {
 
   test("every execution guard fails closed on a missing context", () => {
     const guards: readonly GuardId[] = [
+      "task_advisory_ready",
       "task_bugfix_unreproduced",
       "all_tasks_done_integration_pending",
       "all_tasks_done_no_integration_pending",
@@ -2334,6 +2542,30 @@ describe("split rows are mutually exclusive", () => {
     }
   });
 
+  test("D-01, D-02 and D-18 pick exactly one task_ready route", () => {
+    for (const task of [
+      taskBlock({ class: "bugfix", reproduced: false }),
+      taskBlock({ class: "bugfix" }),
+      taskBlock({ class: "bugfix", reproduced: true }),
+      taskBlock({ class: "feature" }),
+      taskBlock(),
+      taskBlock({ role: "builder", class: "bugfix" }),
+      taskBlock({ role: "builder", class: "feature" }),
+      taskBlock({ role: "researcher" }),
+      taskBlock({ role: "researcher", class: "bugfix" }),
+      taskBlock({ role: "architect", class: "bugfix", reproduced: false }),
+    ]) {
+      const ctx = context({ task });
+      const hits = [
+        GUARDS.task_ready(ctx),
+        GUARDS.task_bugfix_unreproduced(ctx),
+        GUARDS.task_advisory_ready(ctx),
+      ].filter(Boolean);
+
+      expect(hits).toHaveLength(1);
+    }
+  });
+
   test("D-03a, D-03b and D-04 never hold together", () => {
     for (const integration_pending of [true, false, undefined] as const) {
       const ctx = context({
@@ -2509,6 +2741,7 @@ describe("actions", () => {
       "design",
       "replan",
       "dispatch",
+      "advisory",
       "reproduce",
       "gate",
       "verify",
@@ -2531,5 +2764,10 @@ describe("actions", () => {
       expect(ACTIONS[id].kind.length).toBeGreaterThan(0);
       expect(ACTIONS[id].description.length).toBeGreaterThan(0);
     }
+  });
+
+  test("advisory action records a read-only researcher/architect handoff", () => {
+    expect(ACTIONS.advisory.kind).toBe("record");
+    expect(ACTIONS.advisory.description.length).toBeGreaterThan(0);
   });
 });

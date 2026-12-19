@@ -20,6 +20,10 @@ export const ACTIONS: Record<ActionId, ActionDescriptor> = {
   design: { kind: "record", description: "Create the design task and record the ADR." },
   replan: { kind: "record", description: "Build the plan delta and replace the task graph." },
   dispatch: { kind: "record", description: "Select the next ready task and lease a worker." },
+  advisory: {
+    kind: "record",
+    description: "Run a read-only researcher/architect task and persist its handoff.",
+  },
   reproduce: {
     kind: "record",
     description: "Create the reproduction task and record its base-commit test evidence.",

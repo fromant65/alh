@@ -2,13 +2,14 @@ import type { FsmState, TransitionRow } from "./types";
 
 /**
  * Transition table, slice 0.4c: the Direct path plus the Bugfix reproduce
- * rows (D-02, D-06..D-08) and the Feature dispatch/integrate branches. It
+ * rows (D-02, D-06..D-08), the Feature dispatch/integrate branches and the
+ * dedicated ADVISORY path (D-18, A-01..A-03) for read-only plan tasks. It
  * covers the happy path, global abort/safety/pause/override/transition-limit,
  * terminal close, the 0.4b1 control rows (triage repair, profile switch,
  * clarify, plan, design, replan), the 0.4b2 execution rows (dispatch/build
  * failures, gate, verify, repair, landing, blocked routing,
- * schema/infra/human/pause) and the 0.4c reproduce/feature rows. Ids match
- * docs/fsm-spec.md §3.
+ * schema/infra/human/pause) and the 0.4c reproduce/feature/advisory rows.
+ * The table has 99 rows. Ids match docs/fsm-spec.md §3.
  *
  * Multi-target spec rows are split into one target per row with a distinct
  * guard and a suffixed id (T-05a/T-05b, C-07a/C-07b, P-04a/P-04b, D-03a/D-03b,
@@ -16,7 +17,10 @@ import type { FsmState, TransitionRow } from "./types";
  * Z-04a/Z-04b). P-02 is ordered before P-01: `plan_dispatch_ready` excludes
  * design-required plans, so a design-required plan goes to DESIGN and never
  * straight to DISPATCH. D-02 is ordered before D-01: `task_ready` excludes
- * unreproduced bugfixes so they go to REPRODUCE instead of BUILD.
+ * unreproduced bugfixes so they go to REPRODUCE instead of BUILD. D-18 is
+ * ordered right after D-01: `task_ready` excludes advisory roles and
+ * `task_advisory_ready` requires them, so D-01, D-02 and D-18 are mutually
+ * exclusive.
  *
  * Specific rows are evaluated first. Global rows (Z-01..Z-05) are fallbacks:
  * they only run when no specific guard holds, so specific user_abort rows
@@ -347,6 +351,15 @@ export const TABLE = [
     to: "BUILD",
   },
   {
+    id: "D-18",
+    tier: "specific",
+    from: ["DISPATCH"],
+    event: ["task_ready"],
+    guard: "task_advisory_ready",
+    action: "advisory",
+    to: "ADVISORY",
+  },
+  {
     id: "D-03a",
     tier: "specific",
     from: ["DISPATCH"],
@@ -501,6 +514,35 @@ export const TABLE = [
     guard: "always",
     action: "abort_safety",
     to: "ABORTED_SAFETY",
+  },
+  // Advisory path: read-only researcher/architect tasks return to DISPATCH on
+  // a valid handoff, retry invalid handoffs below two, and escalate at two.
+  {
+    id: "A-01",
+    tier: "specific",
+    from: ["ADVISORY"],
+    event: ["worker_handoff"],
+    guard: "handoff_done_valid",
+    action: "advisory",
+    to: "DISPATCH",
+  },
+  {
+    id: "A-02",
+    tier: "specific",
+    from: ["ADVISORY"],
+    event: ["handoff_invalid"],
+    guard: "handoff_invalid_lt_2",
+    action: "advisory",
+    to: "ADVISORY",
+  },
+  {
+    id: "A-03",
+    tier: "specific",
+    from: ["ADVISORY"],
+    event: ["handoff_invalid"],
+    guard: "handoff_invalid_gte_2",
+    action: "escalate",
+    to: "ESCALATE",
   },
 
   // §3.5 Gate, verify, repair. G-01 is split: orchestrated runs pass through

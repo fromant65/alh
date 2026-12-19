@@ -16,6 +16,7 @@ export const FSM_STATES = [
   "AWAIT_USER",
   "PLAN",
   "DESIGN",
+  "ADVISORY",
   "DISPATCH",
   "REPRODUCE",
   "BUILD",
@@ -215,7 +216,9 @@ export type GuardId =
   | "reproduce_attempts_lt_2"
   | "reproduce_attempts_gte_2_ambiguous"
   | "reproduce_attempts_gte_2_not_ambiguous"
-  | "integrate_ok_tasks_remaining";
+  | "integrate_ok_tasks_remaining"
+  // Advisory path
+  | "task_advisory_ready";
 
 /** Actions implemented in this slice. Descriptors live in actions.ts. */
 export type ActionId =
@@ -228,6 +231,7 @@ export type ActionId =
   | "design"
   | "replan"
   | "dispatch"
+  | "advisory"
   | "reproduce"
   | "gate"
   | "verify"
@@ -307,6 +311,7 @@ export interface TransitionContext {
     deps_ok: boolean;
     role_tier_ok: boolean;
     profile_ok: boolean;
+    role?: "builder" | "researcher" | "architect" | "verifier";
     class?: "bugfix" | "feature" | "refactor" | "research" | "review";
     reproduced?: boolean;
   };

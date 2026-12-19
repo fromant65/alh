@@ -24,9 +24,19 @@ function infraRetryOk(ctx: TransitionContext): boolean {
   return ctx.infra?.retry_ok === true && counter(ctx, "infra_retry") < 3;
 }
 
+/** Advisory roles are read-only plan workers and never enter the build path. */
+function isAdvisoryRole(ctx: TransitionContext): boolean {
+  const role = ctx.task?.role;
+  return role === "researcher" || role === "architect";
+}
+
 /** Bugfix tasks must reproduce before the build dispatch (D-02 vs D-01). */
 function unreproducedBugfix(ctx: TransitionContext): boolean {
-  return ctx.task?.class === "bugfix" && ctx.task.reproduced !== true;
+  return (
+    !isAdvisoryRole(ctx) &&
+    ctx.task?.class === "bugfix" &&
+    ctx.task.reproduced !== true
+  );
 }
 
 /**
@@ -43,11 +53,19 @@ export const GUARDS: Record<GuardId, (ctx: TransitionContext) => boolean> = {
   plan_valid: (ctx) => ctx.plan?.valid === true && ctx.plan.deps_ok === true,
 
   task_ready: (ctx) =>
+    !isAdvisoryRole(ctx) &&
     ctx.task?.ready === true &&
     ctx.task.deps_ok === true &&
     ctx.task.role_tier_ok === true &&
     ctx.task.profile_ok === true &&
     !unreproducedBugfix(ctx),
+
+  task_advisory_ready: (ctx) =>
+    isAdvisoryRole(ctx) &&
+    ctx.task?.ready === true &&
+    ctx.task.deps_ok === true &&
+    ctx.task.role_tier_ok === true &&
+    ctx.task.profile_ok === true,
 
   all_tasks_done: (ctx) => ctx.plan?.all_tasks_done === true,
 

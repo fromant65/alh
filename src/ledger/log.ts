@@ -1,28 +1,13 @@
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import * as path from "node:path";
 import {
-  DECISION_KINDS,
-  FSM_STATES,
   GATE_RESULTS,
-  HANDOFF_STATUSES,
   LEDGER_VERSION,
-  ROLES,
-  RUN_MODES,
+  PUBLISH_METHODS,
   RUN_OUTCOMES,
-  TRANSITION_ACTORS,
-  VERIFY_VERDICTS,
-  type FsmState,
-  type GateResult,
-  type HandoffStatus,
   type LedgerEvent,
   type NewEvent,
-  type Role,
-  type RunMode,
-  type RunOutcome,
-  type VerifyVerdict,
 } from "./events";
-import { FSM_EVENTS } from "../fsm/types";
-import { replay } from "./replay";
 import { runLogPath } from "../store/paths";
 
 export class LedgerCorruptError extends Error {
@@ -48,6 +33,10 @@ function fieldString(raw: Record<string, unknown>, key: string, lineNo: number):
   if (typeof value !== "string") fail(lineNo, `'${key}' must be a string`);
   if (value.length === 0) fail(lineNo, `'${key}' must not be empty`);
   return value;
+}
+
+function optionalFieldString(raw: Record<string, unknown>, key: string, lineNo: number): void {
+  if (raw[key] !== undefined) fieldString(raw, key, lineNo);
 }
 
 function fieldInt(
@@ -76,16 +65,6 @@ function fieldEnum<T extends string>(
   return value as T;
 }
 
-function fieldNullableEnum<T extends string>(
-  raw: Record<string, unknown>,
-  key: string,
-  allowed: readonly T[],
-  lineNo: number,
-): T | null {
-  if (raw[key] === null) return null;
-  return fieldEnum(raw, key, allowed, lineNo);
-}
-
 /** Validate and decode one JSONL line. Never trusts the file on disk. */
 export function parseEventLine(line: string, lineNo: number): LedgerEvent {
   let raw: unknown;
@@ -104,63 +83,31 @@ export function parseEventLine(line: string, lineNo: number): LedgerEvent {
   const type = fieldString(raw, "type", lineNo);
   switch (type) {
     case "run_started":
-      fieldEnum(raw, "mode", RUN_MODES, lineNo);
       fieldString(raw, "goal", lineNo);
-      fieldInt(raw, "constraint_epoch", lineNo, 0);
-      break;
-    case "state_entered":
-      fieldEnum(raw, "state", FSM_STATES, lineNo);
-      fieldNullableEnum(raw, "from", FSM_STATES, lineNo);
-      if (raw["event"] !== undefined) fieldEnum(raw, "event", FSM_EVENTS, lineNo);
-      if (raw["guard"] !== undefined) fieldString(raw, "guard", lineNo);
-      if (raw["actor"] !== undefined) fieldEnum(raw, "actor", TRANSITION_ACTORS, lineNo);
-      if (raw["task_id"] !== undefined) fieldString(raw, "task_id", lineNo);
-      break;
-    case "task_dispatched":
-      fieldString(raw, "task_id", lineNo);
-      fieldEnum(raw, "role", ROLES, lineNo);
-      fieldInt(raw, "attempt", lineNo, 0);
-      break;
-    case "reproduce_dispatched":
-      fieldString(raw, "task_id", lineNo);
-      fieldInt(raw, "attempt", lineNo, 1);
-      break;
-    case "reproduce_sealed":
-      fieldString(raw, "task_id", lineNo);
-      fieldInt(raw, "attempt", lineNo, 1);
-      fieldString(raw, "command_id", lineNo);
-      fieldString(raw, "tree_hash", lineNo);
-      fieldEnum(raw, "result", GATE_RESULTS, lineNo);
-      break;
-    case "verify_dispatched":
-      fieldString(raw, "task_id", lineNo);
-      fieldInt(raw, "attempt", lineNo, 1);
-      break;
-    case "verify_verdict":
-      fieldString(raw, "task_id", lineNo);
-      fieldEnum(raw, "verdict", VERIFY_VERDICTS, lineNo);
-      fieldString(raw, "handoff_ref", lineNo);
-      break;
-    case "handoff_received":
-      fieldString(raw, "task_id", lineNo);
-      fieldEnum(raw, "status", HANDOFF_STATUSES, lineNo);
       break;
     case "gate_sealed":
-      fieldString(raw, "task_id", lineNo);
+      optionalFieldString(raw, "task_id", lineNo);
       fieldString(raw, "command_id", lineNo);
       fieldString(raw, "tree_hash", lineNo);
       fieldEnum(raw, "result", GATE_RESULTS, lineNo);
+      optionalFieldString(raw, "seal_ref", lineNo);
+      optionalFieldString(raw, "log_ref", lineNo);
+      break;
+    case "landed":
+      fieldString(raw, "task_id", lineNo);
+      fieldString(raw, "base_commit", lineNo);
+      fieldString(raw, "tree_hash", lineNo);
+      fieldString(raw, "landed_commit", lineNo);
+      fieldString(raw, "integration_ref", lineNo);
+      break;
+    case "published":
+      fieldString(raw, "target_branch", lineNo);
+      fieldString(raw, "landed_commit", lineNo);
+      fieldString(raw, "published_commit", lineNo);
+      fieldEnum(raw, "method", PUBLISH_METHODS, lineNo);
       break;
     case "run_finished":
       fieldEnum(raw, "outcome", RUN_OUTCOMES, lineNo);
-      break;
-    case "constraint_epoch_changed":
-      fieldInt(raw, "constraint_epoch", lineNo, 0);
-      break;
-    case "decision":
-      fieldEnum(raw, "kind", DECISION_KINDS, lineNo);
-      fieldString(raw, "decision_ref", lineNo);
-      fieldInt(raw, "conversation_seq", lineNo, 0);
       break;
     default:
       fail(lineNo, `unknown event type: ${type}`);
@@ -190,13 +137,20 @@ export function readEvents(file: string): LedgerEvent[] {
       if (i === lines.length - 1) continue;
       throw new LedgerCorruptError(lineNo, "blank line");
     }
-    events.push(parseEventLine(line, lineNo));
+    const event = parseEventLine(line, lineNo);
+    if (event.seq !== events.length) {
+      throw new LedgerCorruptError(
+        lineNo,
+        `expected seq ${events.length}, got ${event.seq}`,
+      );
+    }
+    events.push(event);
   }
   return events;
 }
 
 /**
- * Append-only writer for one run. Validates the candidate log before writing,
+ * Append-only writer for one run. Validates the candidate event before writing,
  * so an invalid event never reaches disk.
  */
 export class RunLog {
@@ -212,9 +166,7 @@ export class RunLog {
 
   static open(root: string, runId: string): RunLog {
     const file = runLogPath(root, runId);
-    const events = readEvents(file);
-    replay(runId, events);
-    return new RunLog(file, runId, events);
+    return new RunLog(file, runId, readEvents(file));
   }
 
   all(): readonly LedgerEvent[] {
@@ -227,34 +179,24 @@ export class RunLog {
 
   append(input: NewEvent): LedgerEvent {
     const event = {
+      ...input,
       v: LEDGER_VERSION,
       seq: this.#events.length,
       ts: new Date().toISOString(),
       run_id: this.runId,
-      ...input,
     } as LedgerEvent;
-
-    replay(this.runId, [...this.#events, event]);
+    const line = JSON.stringify(event);
+    const parsed = parseEventLine(line, this.#events.length + 1);
 
     mkdirSync(path.dirname(this.file), { recursive: true });
     const fd = openSync(this.file, "a");
     try {
-      writeSync(fd, `${JSON.stringify(event)}\n`);
+      writeSync(fd, `${line}\n`);
       fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
-    this.#events.push(event);
-    return event;
+    this.#events.push(parsed);
+    return parsed;
   }
 }
-
-export type {
-  FsmState,
-  GateResult,
-  HandoffStatus,
-  Role,
-  RunMode,
-  RunOutcome,
-  VerifyVerdict,
-};

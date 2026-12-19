@@ -1,11 +1,24 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { LEDGER_EVENT_TYPES } from "../src/ledger/events";
+import {
+  GATE_RESULTS,
+  LEDGER_EVENT_TYPES,
+  LEDGER_VERSION,
+  PUBLISH_METHODS,
+  RUN_OUTCOMES,
+  type NewEvent,
+} from "../src/ledger/events";
 import { LedgerCorruptError, RunLog, parseEventLine, readEvents } from "../src/ledger/log";
-import { LedgerInvariantError, replay } from "../src/ledger/replay";
 import { NotAGitRepoError, runLogPath, storeRoot } from "../src/store/paths";
 
 const tempDirs: string[] = [];
@@ -28,10 +41,44 @@ afterEach(() => {
   }
 });
 
-function startedLog(repo: string, runId = "run-1"): RunLog {
-  const log = RunLog.open(storeRoot(repo), runId);
-  log.append({ type: "run_started", mode: "direct", goal: "fix login", constraint_epoch: 0 });
-  return log;
+const TS = "2026-01-01T00:00:00.000Z";
+
+function baseRecord(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    v: 2,
+    seq: 0,
+    ts: TS,
+    run_id: "run-1",
+    ...overrides,
+  };
+}
+
+function expectParseCorrupt(line: string, lineNo = 2): LedgerCorruptError {
+  let caught: unknown;
+  try {
+    parseEventLine(line, lineNo);
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(LedgerCorruptError);
+  const error = caught as LedgerCorruptError;
+  expect(error.line).toBe(lineNo);
+  expect(error.message).toContain(`line ${lineNo}`);
+  return error;
+}
+
+function expectReadCorrupt(file: string, line: number): LedgerCorruptError {
+  let caught: unknown;
+  try {
+    readEvents(file);
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(LedgerCorruptError);
+  const error = caught as LedgerCorruptError;
+  expect(error.line).toBe(line);
+  expect(error.message).toContain(`line ${line}`);
+  return error;
 }
 
 describe("store paths", () => {
@@ -49,693 +96,406 @@ describe("store paths", () => {
   });
 });
 
-describe("ledger append and replay", () => {
-  test("roundtrip: reopen and fold the same state", () => {
-    const repo = tempRepo();
-    const log = startedLog(repo);
-    log.append({ type: "state_entered", state: "TRIAGE", from: null });
-    log.append({ type: "task_dispatched", task_id: "T-1", role: "builder", attempt: 1 });
-    log.append({ type: "handoff_received", task_id: "T-1", status: "done" });
-    log.append({
-      type: "gate_sealed",
-      task_id: "T-1",
-      command_id: "test.unit",
-      tree_hash: "abc123",
-      result: "pass",
-    });
-    log.append({ type: "run_finished", outcome: "done" });
-
-    const reopened = RunLog.open(storeRoot(repo), "run-1");
-    const state = replay("run-1", reopened.all());
-
-    expect(state.started).toBe(true);
-    expect(state.mode).toBe("direct");
-    expect(state.goal).toBe("fix login");
-    expect(state.state).toBe("TRIAGE");
-    expect(state.tasks["T-1"]?.status).toBe("done");
-    expect(state.tasks["T-1"]?.gate).toEqual({
-      command_id: "test.unit",
-      tree_hash: "abc123",
-      result: "pass",
-    });
-    expect(state.outcome).toBe("done");
-    expect(state.last_seq).toBe(5);
-    expect(reopened.nextSeq).toBe(6);
-  });
-
-  test("replay is deterministic", () => {
-    const repo = tempRepo();
-    const log = startedLog(repo);
-    log.append({ type: "state_entered", state: "TRIAGE", from: null });
-    log.append({ type: "run_finished", outcome: "done" });
-
-    const file = log.file;
-    expect(replay("run-1", readEvents(file))).toEqual(replay("run-1", readEvents(file)));
-  });
-
-  test("invalid transition is rejected and not written", () => {
-    const repo = tempRepo();
-    const log = startedLog(repo);
-    const before = log.all().length;
-
-    expect(() => log.append({ type: "state_entered", state: "PLAN", from: "TRIAGE" })).toThrow(
-      LedgerInvariantError,
-    );
-    expect(log.all().length).toBe(before);
-  });
-
-  test("events after run_finished are rejected", () => {
-    const repo = tempRepo();
-    const log = startedLog(repo);
-    log.append({ type: "state_entered", state: "TRIAGE", from: null });
-    log.append({ type: "run_finished", outcome: "done" });
-
-    expect(() => log.append({ type: "state_entered", state: "PLAN", from: "TRIAGE" })).toThrow(
-      /after run_finished/,
-    );
-  });
-
-  test("handoff for an unknown task is rejected", () => {
-    const repo = tempRepo();
-    const log = startedLog(repo);
-    expect(() => log.append({ type: "handoff_received", task_id: "T-9", status: "done" })).toThrow(
-      /unknown task/,
-    );
+describe("ledger v2 schema", () => {
+  test("exports the native v2 version, event types and enums", () => {
+    expect(LEDGER_VERSION).toBe(2);
+    expect([...LEDGER_EVENT_TYPES]).toEqual([
+      "run_started",
+      "gate_sealed",
+      "landed",
+      "published",
+      "run_finished",
+    ]);
+    expect([...GATE_RESULTS]).toEqual(["pass", "fail", "invalid"]);
+    expect([...RUN_OUTCOMES]).toEqual(["done", "failed", "aborted"]);
+    expect([...PUBLISH_METHODS]).toEqual(["update-ref", "ff-merge", "merge"]);
   });
 });
 
-describe("ledger corruption", () => {
-  test("invalid JSON fails with its line number", () => {
+describe("RunLog", () => {
+  test("appends all five event types with a v2 envelope and round-trips", () => {
     const repo = tempRepo();
-    const log = startedLog(repo);
+    const log = RunLog.open(storeRoot(repo), "run-1");
+    const appended = [
+      log.append({ type: "run_started", goal: "ship native ledger" }),
+      log.append({
+        type: "gate_sealed",
+        task_id: "T-1",
+        command_id: "gate.dev",
+        tree_hash: "tree-abc",
+        result: "pass",
+        seal_ref: "artifact://seal",
+        log_ref: "artifact://log",
+      }),
+      log.append({
+        type: "landed",
+        task_id: "T-1",
+        base_commit: "base123",
+        tree_hash: "tree-abc",
+        landed_commit: "landed123",
+        integration_ref: "refs/heads/integration",
+      }),
+      log.append({
+        type: "published",
+        target_branch: "main",
+        landed_commit: "landed123",
+        published_commit: "published123",
+        method: "ff-merge",
+      }),
+      log.append({ type: "run_finished", outcome: "done" }),
+    ];
+
+    expect(appended.map((event) => event.type)).toEqual([...LEDGER_EVENT_TYPES]);
+    expect(appended.map((event) => event.seq)).toEqual([0, 1, 2, 3, 4]);
+    for (const event of appended) {
+      expect(event.v).toBe(2);
+      expect(event.run_id).toBe("run-1");
+      expect(event.ts).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+      expect(new Date(event.ts).toISOString()).toBe(event.ts);
+    }
+    expect(log.all()).toEqual(appended);
+    expect(log.nextSeq).toBe(5);
+    expect(readEvents(log.file)).toEqual(appended);
+
+    const raw = readFileSync(log.file, "utf8");
+    expect(raw.endsWith("\n")).toBe(true);
+    const lines = raw.slice(0, -1).split("\n");
+    expect(lines).toHaveLength(5);
+    for (const line of lines) {
+      expect(() => JSON.parse(line)).not.toThrow();
+    }
+  });
+
+  test("reopening an existing log validates it and continues seq", () => {
+    const repo = tempRepo();
+    const first = RunLog.open(storeRoot(repo), "run-1");
+    first.append({ type: "run_started", goal: "g" });
+    first.append({ type: "gate_sealed", command_id: "c", tree_hash: "t", result: "fail" });
+
+    const reopened = RunLog.open(storeRoot(repo), "run-1");
+    expect(reopened.all()).toEqual(first.all());
+    expect(reopened.nextSeq).toBe(2);
+
+    const next = reopened.append({ type: "run_finished", outcome: "aborted" });
+    expect(next.seq).toBe(2);
+    expect(readEvents(reopened.file).map((event) => event.seq)).toEqual([0, 1, 2]);
+  });
+
+  test("rejects a corrupt existing log on open", () => {
+    const repo = tempRepo();
+    const log = RunLog.open(storeRoot(repo), "run-1");
+    log.append({ type: "run_started", goal: "g" });
     appendFileSync(log.file, "{not json}\n");
 
-    expect(() => readEvents(log.file)).toThrow(LedgerCorruptError);
-    try {
-      readEvents(log.file);
-    } catch (error) {
-      expect((error as LedgerCorruptError).line).toBe(2);
-    }
+    expect(() => RunLog.open(storeRoot(repo), "run-1")).toThrow(LedgerCorruptError);
   });
 
-  test("unknown event type is fatal", () => {
+  test("validates before writing and never appends an invalid event", () => {
     const repo = tempRepo();
-    const log = startedLog(repo);
-    const bogus = JSON.stringify({
-      v: 1,
-      seq: 1,
-      ts: "2026-01-01T00:00:00.000Z",
-      run_id: "run-1",
-      type: "bogus",
-    });
-    appendFileSync(log.file, `${bogus}\n`);
+    const log = RunLog.open(storeRoot(repo), "run-1");
 
-    expect(() => readEvents(log.file)).toThrow(/unknown event type/);
-  });
-
-  test("a seq gap is fatal", () => {
-    const repo = tempRepo();
-    const file = path.join(storeRoot(repo), "runs", "run-1", "events.jsonl");
-    mkdirSync(path.dirname(file), { recursive: true });
-    const line = (seq: number, rest: Record<string, unknown>) =>
-      JSON.stringify({
-        v: 1,
-        seq,
-        ts: "2026-01-01T00:00:00.000Z",
-        run_id: "run-1",
-        ...rest,
-      });
-    writeFileSync(
-      file,
-      [
-        line(0, { type: "run_started", mode: "direct", goal: "g", constraint_epoch: 0 }),
-        line(2, { type: "run_finished", outcome: "done" }),
-      ].join("\n") + "\n",
-    );
-
-    expect(() => replay("run-1", readEvents(file))).toThrow(/expected seq 1/);
-  });
-});
-
-describe("ledger decision events", () => {
-  test("A5: decision events parse and replay into state.decisions in order", () => {
-    const repo = tempRepo();
-    const log = startedLog(repo);
-    log.append({ type: "state_entered", state: "TRIAGE", from: null });
-    log.append({
-      type: "decision",
-      kind: "triage",
-      decision_ref: "artifact://sha256/aaa",
-      conversation_seq: 2,
-    });
-    log.append({
-      type: "decision",
-      kind: "plan",
-      decision_ref: "artifact://sha256/bbb",
-      conversation_seq: 4,
-    });
-
-    const reopened = RunLog.open(storeRoot(repo), "run-1");
-    const state = replay("run-1", reopened.all());
-    expect(state.decisions).toEqual([
-      { kind: "triage", ref: "artifact://sha256/aaa", conversation_seq: 2 },
-      { kind: "plan", ref: "artifact://sha256/bbb", conversation_seq: 4 },
-    ]);
-    expect(state.last_seq).toBe(3);
-  });
-
-  test("A5: old logs without decision events replay with an empty decisions list", () => {
-    const repo = tempRepo();
-    const log = startedLog(repo);
-    log.append({ type: "state_entered", state: "TRIAGE", from: null });
-
-    const state = replay("run-1", readEvents(log.file));
-    expect(state.decisions).toEqual([]);
-  });
-
-  test("A5: parseEventLine validates decision kind, ref, and conversation_seq", () => {
-    const base = {
-      v: 1,
-      seq: 1,
-      ts: "2026-01-01T00:00:00.000Z",
-      run_id: "run-1",
-      type: "decision",
-      kind: "triage",
-      decision_ref: "artifact://sha256/abc",
-      conversation_seq: 2,
-    };
-    const cases: Array<Record<string, unknown>> = [
-      { ...base, kind: "bogus" },
-      { ...base, decision_ref: "" },
-      { ...base, decision_ref: 42 },
-      { ...base, conversation_seq: -1 },
-      { ...base, conversation_seq: 1.5 },
-      { ...base, conversation_seq: "2" },
-    ];
-    for (const bad of cases) {
-      expect(() => parseEventLine(JSON.stringify(bad), 2)).toThrow(LedgerCorruptError);
-    }
-    expect(parseEventLine(JSON.stringify(base), 2)).toMatchObject({
-      type: "decision",
-      kind: "triage",
-    });
-  });
-});
-
-describe("ledger transition metadata (D-17)", () => {
-  test("A3: state_entered metadata roundtrips and replay exposes last_transition", () => {
-    const repo = tempRepo();
-    const log = startedLog(repo);
-    log.append({ type: "state_entered", state: "INTAKE", from: null });
-    log.append({
-      type: "state_entered",
-      state: "TRIAGE",
-      from: "INTAKE",
-      event: "run_start",
-      guard: "always",
-      actor: "driver",
-    });
-    log.append({
-      type: "state_entered",
-      state: "PROFILE",
-      from: "TRIAGE",
-      event: "triage_decision",
-      guard: "decision_schema_valid",
-      actor: "driver",
-      task_id: "T-1",
-    });
-
-    const reopened = RunLog.open(storeRoot(repo), "run-1");
-    const events = readEvents(reopened.file);
-    expect(events[2]).toMatchObject({
-      type: "state_entered",
-      state: "TRIAGE",
-      from: "INTAKE",
-      event: "run_start",
-      guard: "always",
-      actor: "driver",
-    });
-    expect(events[3]).toMatchObject({
-      type: "state_entered",
-      state: "PROFILE",
-      from: "TRIAGE",
-      event: "triage_decision",
-      guard: "decision_schema_valid",
-      actor: "driver",
-      task_id: "T-1",
-    });
-
-    const state = replay("run-1", reopened.all());
-    expect(state.state).toBe("PROFILE");
-    expect(state.last_transition).toEqual({
-      from: "TRIAGE",
-      to: "PROFILE",
-      event: "triage_decision",
-      guard: "decision_schema_valid",
-      actor: "driver",
-      task_id: "T-1",
-    });
-    expect(replay("run-1", reopened.all().slice(0, 2)).last_transition).toEqual({
-      from: null,
-      to: "INTAKE",
-    });
-    expect(replay("run-1", []).last_transition).toBeNull();
-  });
-
-  test("A3: legacy state_entered events without metadata replay as {from,to} only", () => {
-    const repo = tempRepo();
-    const log = startedLog(repo);
-    log.append({ type: "state_entered", state: "INTAKE", from: null });
-    log.append({ type: "state_entered", state: "TRIAGE", from: "INTAKE" });
-
-    const state = replay("run-1", readEvents(log.file));
-    expect(state.state).toBe("TRIAGE");
-    expect(state.last_transition).toEqual({ from: "INTAKE", to: "TRIAGE" });
-    expect(Object.keys(state.last_transition ?? {}).sort()).toEqual(["from", "to"]);
-  });
-
-  test("A3: parseEventLine validates optional transition metadata", () => {
-    const base = {
-      v: 1,
-      seq: 1,
-      ts: "2026-01-01T00:00:00.000Z",
-      run_id: "run-1",
-      type: "state_entered",
-      state: "PROFILE",
-      from: "TRIAGE",
-      event: "triage_decision",
-      guard: "decision_schema_valid",
-      actor: "driver",
-      task_id: "T-1",
-    };
-
-    expect(parseEventLine(JSON.stringify(base), 2)).toMatchObject(base);
-
-    const legacy = {
-      v: 1,
-      seq: 1,
-      ts: "2026-01-01T00:00:00.000Z",
-      run_id: "run-1",
-      type: "state_entered",
-      state: "TRIAGE",
-      from: "INTAKE",
-    };
-    expect(parseEventLine(JSON.stringify(legacy), 2)).toMatchObject(legacy);
-
-    const cases: Array<Record<string, unknown>> = [
-      { ...base, event: "not_an_event" },
-      { ...base, event: 42 },
-      { ...base, event: null },
-      { ...base, guard: "" },
-      { ...base, guard: 42 },
-      { ...base, guard: null },
-      { ...base, actor: "human" },
-      { ...base, actor: 42 },
-      { ...base, actor: null },
-      { ...base, task_id: "" },
-      { ...base, task_id: 42 },
-      { ...base, task_id: null },
-    ];
-    for (const bad of cases) {
-      expect(() => parseEventLine(JSON.stringify(bad), 2)).toThrow(LedgerCorruptError);
-    }
-  });
-});
-
-describe("feature ledger events", () => {
-  test("A3: re-dispatch with a higher attempt updates attempt and status; non-higher attempt is rejected", () => {
-    const repo = tempRepo();
-    const log = startedLog(repo);
-    log.append({ type: "task_dispatched", task_id: "T-1", role: "builder", attempt: 1 });
-    log.append({ type: "handoff_received", task_id: "T-1", status: "done" });
-    log.append({
-      type: "gate_sealed",
-      task_id: "T-1",
-      command_id: "test.unit",
-      tree_hash: "abc123",
-      result: "fail",
-    });
-    log.append({ type: "task_dispatched", task_id: "T-1", role: "builder", attempt: 2 });
-
-    const state = replay("run-1", readEvents(log.file));
-    expect(state.tasks["T-1"]).toMatchObject({
-      task_id: "T-1",
-      role: "builder",
-      attempt: 2,
-      status: "dispatched",
-    });
-
-    const before = log.all().length;
-    expect(() =>
-      log.append({ type: "task_dispatched", task_id: "T-1", role: "builder", attempt: 2 }),
-    ).toThrow(LedgerInvariantError);
-    expect(() =>
-      log.append({ type: "task_dispatched", task_id: "T-1", role: "builder", attempt: 1 }),
-    ).toThrow(LedgerInvariantError);
-    expect(log.all().length).toBe(before);
-
-    log.append({ type: "task_dispatched", task_id: "T-1", role: "builder", attempt: 3 });
-    const updated = replay("run-1", readEvents(log.file));
-    expect(updated.tasks["T-1"]).toMatchObject({
-      task_id: "T-1",
-      role: "builder",
-      attempt: 3,
-      status: "dispatched",
-    });
-  });
-
-  test("A2: role-changing re-dispatch is rejected while same-role higher attempt succeeds", () => {
-    const repo = tempRepo();
-    const log = startedLog(repo);
-    log.append({ type: "task_dispatched", task_id: "T-1", role: "builder", attempt: 1 });
-
-    const before = log.all().length;
-    let thrown: unknown;
-    try {
-      log.append({ type: "task_dispatched", task_id: "T-1", role: "verifier", attempt: 2 });
-    } catch (error) {
-      thrown = error;
-    }
-    expect(thrown).toBeInstanceOf(LedgerInvariantError);
-    expect((thrown as Error).message).toMatch(/role/i);
-    expect((thrown as Error).message).toContain("builder");
-    expect((thrown as Error).message).toContain("verifier");
-    expect(log.all().length).toBe(before);
-    expect(replay("run-1", readEvents(log.file)).tasks["T-1"]).toMatchObject({
-      role: "builder",
-      attempt: 1,
-      status: "dispatched",
-    });
-
-    log.append({ type: "task_dispatched", task_id: "T-1", role: "builder", attempt: 2 });
-    const state = replay("run-1", readEvents(log.file));
-    expect(state.tasks["T-1"]).toMatchObject({
-      task_id: "T-1",
-      role: "builder",
-      attempt: 2,
-      status: "dispatched",
-    });
-  });
-
-  test("A2: verify_dispatched and verify_verdict parse, replay, and reject unknown tasks", () => {
-    const repo = tempRepo();
-    const log = startedLog(repo);
-    log.append({ type: "task_dispatched", task_id: "T-1", role: "builder", attempt: 1 });
-    log.append({ type: "verify_dispatched", task_id: "T-1", attempt: 1 });
-    log.append({
-      type: "verify_verdict",
-      task_id: "T-1",
-      verdict: "pass",
-      handoff_ref: `artifact://sha256/${"a".repeat(64)}`,
-    });
-
-    expect(() => log.append({ type: "verify_dispatched", task_id: "T-9", attempt: 1 })).toThrow(
-      LedgerInvariantError,
-    );
+    expect(() => log.append({ type: "run_started", goal: "" })).toThrow(LedgerCorruptError);
     expect(() =>
       log.append({
-        type: "verify_verdict",
-        task_id: "T-9",
-        verdict: "fail",
-        handoff_ref: `artifact://sha256/${"b".repeat(64)}`,
-      }),
-    ).toThrow(LedgerInvariantError);
+        type: "gate_sealed",
+        command_id: "c",
+        tree_hash: "t",
+        result: "bogus",
+      } as unknown as NewEvent),
+    ).toThrow(LedgerCorruptError);
 
-    const reopened = RunLog.open(storeRoot(repo), "run-1");
-    const state = replay("run-1", reopened.all());
-    expect(state.tasks["T-1"]).toMatchObject({
-      task_id: "T-1",
-      role: "builder",
-      attempt: 1,
-      status: "dispatched",
-    });
-    expect(state.last_seq).toBe(3);
-  });
-
-  test("A2: parseEventLine strictly validates verify event fields", () => {
-    const baseDispatched = {
-      v: 1,
-      seq: 1,
-      ts: "2026-01-01T00:00:00.000Z",
-      run_id: "run-1",
-      type: "verify_dispatched",
-      task_id: "T-1",
-      attempt: 1,
-    };
-    expect(parseEventLine(JSON.stringify(baseDispatched), 2)).toMatchObject(baseDispatched);
-    const badDispatched: Array<Record<string, unknown>> = [
-      { ...baseDispatched, task_id: "" },
-      { ...baseDispatched, task_id: 42 },
-      { ...baseDispatched, task_id: null },
-      { ...baseDispatched, attempt: 0 },
-      { ...baseDispatched, attempt: -1 },
-      { ...baseDispatched, attempt: 1.5 },
-      { ...baseDispatched, attempt: "1" },
-    ];
-    for (const bad of badDispatched) {
-      expect(() => parseEventLine(JSON.stringify(bad), 2)).toThrow(LedgerCorruptError);
-    }
-
-    const baseVerdict = {
-      v: 1,
-      seq: 1,
-      ts: "2026-01-01T00:00:00.000Z",
-      run_id: "run-1",
-      type: "verify_verdict",
-      task_id: "T-1",
-      verdict: "fail",
-      handoff_ref: `artifact://sha256/${"c".repeat(64)}`,
-    };
-    expect(parseEventLine(JSON.stringify(baseVerdict), 2)).toMatchObject(baseVerdict);
-    const badVerdict: Array<Record<string, unknown>> = [
-      { ...baseVerdict, task_id: "" },
-      { ...baseVerdict, task_id: 42 },
-      { ...baseVerdict, verdict: "bogus" },
-      { ...baseVerdict, verdict: 42 },
-      { ...baseVerdict, verdict: null },
-      { ...baseVerdict, handoff_ref: "" },
-      { ...baseVerdict, handoff_ref: 42 },
-      { ...baseVerdict, handoff_ref: null },
-    ];
-    for (const bad of badVerdict) {
-      expect(() => parseEventLine(JSON.stringify(bad), 2)).toThrow(LedgerCorruptError);
-    }
+    expect(log.all()).toEqual([]);
+    expect(log.nextSeq).toBe(0);
+    expect(existsSync(log.file)).toBe(false);
   });
 });
 
-describe("reproduce ledger events", () => {
-  test("A5: reproduce_dispatched and reproduce_sealed roundtrip before task_dispatched without mutating tasks", () => {
-    const repo = tempRepo();
-    const log = RunLog.open(storeRoot(repo), "run-bugfix");
-    log.append({ type: "run_started", mode: "bugfix", goal: "fix bug", constraint_epoch: 0 });
-    log.append({ type: "state_entered", state: "DISPATCH", from: null });
-    const dispatched = log.append({
-      type: "reproduce_dispatched",
-      task_id: "T-1",
-      attempt: 1,
-    });
-    const sealed = log.append({
-      type: "reproduce_sealed",
-      task_id: "T-1",
-      attempt: 1,
-      command_id: "test.unit",
-      tree_hash: "abc123",
-      result: "fail",
-    });
-    expect(dispatched).toMatchObject({
-      type: "reproduce_dispatched",
-      task_id: "T-1",
-      attempt: 1,
-    });
-    expect(sealed).toMatchObject({
-      type: "reproduce_sealed",
-      task_id: "T-1",
-      attempt: 1,
-      command_id: "test.unit",
-      tree_hash: "abc123",
-      result: "fail",
-    });
-
-    const beforeDispatch = readEvents(log.file);
-    const preState = replay("run-bugfix", beforeDispatch);
-    expect(preState.tasks).toEqual({});
-    expect(preState.state).toBe("DISPATCH");
-    expect(preState.last_seq).toBe(3);
-
-    log.append({ type: "task_dispatched", task_id: "T-1", role: "builder", attempt: 1 });
-    const reopened = RunLog.open(storeRoot(repo), "run-bugfix");
-    const events = readEvents(reopened.file);
-    expect(events.map((event) => event.type)).toEqual([
-      "run_started",
-      "state_entered",
-      "reproduce_dispatched",
-      "reproduce_sealed",
-      "task_dispatched",
-    ]);
-    expect(events[2]).toMatchObject({
-      type: "reproduce_dispatched",
-      task_id: "T-1",
-      attempt: 1,
-    });
-    expect(events[3]).toMatchObject({
-      type: "reproduce_sealed",
-      task_id: "T-1",
-      attempt: 1,
-      command_id: "test.unit",
-      tree_hash: "abc123",
-      result: "fail",
-    });
-    const state = replay("run-bugfix", reopened.all());
-    expect(state.mode).toBe("bugfix");
-    expect(state.tasks["T-1"]).toMatchObject({
-      task_id: "T-1",
-      role: "builder",
-      attempt: 1,
-      status: "dispatched",
-    });
-    expect(state.last_seq).toBe(4);
-    expect(LEDGER_EVENT_TYPES).toContain("reproduce_dispatched");
-    expect(LEDGER_EVENT_TYPES).toContain("reproduce_sealed");
+describe("readEvents", () => {
+  test("missing and empty files read as empty ledgers", () => {
+    const dir = tempDir();
+    expect(readEvents(path.join(dir, "missing.jsonl"))).toEqual([]);
+    const empty = path.join(dir, "empty.jsonl");
+    writeFileSync(empty, "");
+    expect(readEvents(empty)).toEqual([]);
   });
 
-  test("A3: constraint_epoch_changed parses, replays into state, and is registered", () => {
-    expect(LEDGER_EVENT_TYPES).toContain("constraint_epoch_changed");
-    const repo = tempRepo();
-    const log = startedLog(repo);
-    log.append({ type: "state_entered", state: "TRIAGE", from: null });
-    const first = log.append({
-      type: "constraint_epoch_changed",
-      constraint_epoch: 1,
-    });
-    expect(first).toMatchObject({
-      type: "constraint_epoch_changed",
-      constraint_epoch: 1,
-    });
-    log.append({ type: "constraint_epoch_changed", constraint_epoch: 2 });
-
-    const events = readEvents(log.file);
-    expect(events.map((event) => event.type)).toEqual([
-      "run_started",
-      "state_entered",
-      "constraint_epoch_changed",
-      "constraint_epoch_changed",
-    ]);
-    expect(events[2]).toMatchObject({
-      type: "constraint_epoch_changed",
-      constraint_epoch: 1,
-    });
-    expect(events[3]).toMatchObject({
-      type: "constraint_epoch_changed",
-      constraint_epoch: 2,
-    });
-    const state = replay("run-1", events);
-    expect(state.constraint_epoch).toBe(2);
-    expect(state.last_seq).toBe(3);
-
-    const reopened = RunLog.open(storeRoot(repo), "run-1");
-    expect(replay("run-1", reopened.all()).constraint_epoch).toBe(2);
-  });
-
-  test("A3: logs without constraint_epoch_changed replay with epoch 0", () => {
-    const repo = tempRepo();
-    const log = startedLog(repo);
-    log.append({ type: "state_entered", state: "TRIAGE", from: null });
-
-    const state = replay("run-1", readEvents(log.file));
-    expect(state.constraint_epoch).toBe(0);
-  });
-
-  test("A3: parseEventLine strictly validates constraint_epoch_changed", () => {
-    const base = {
-      v: 1,
-      seq: 1,
-      ts: "2026-01-01T00:00:00.000Z",
-      run_id: "run-1",
-      type: "constraint_epoch_changed",
-      constraint_epoch: 0,
-    };
-    expect(parseEventLine(JSON.stringify(base), 2)).toMatchObject(base);
-    expect(
-      parseEventLine(JSON.stringify({ ...base, constraint_epoch: 3 }), 2),
-    ).toMatchObject({ constraint_epoch: 3 });
-
-    const badCases: Array<Record<string, unknown>> = [
-      { ...base, constraint_epoch: -1 },
-      { ...base, constraint_epoch: 1.5 },
-      { ...base, constraint_epoch: "1" },
-      { ...base, constraint_epoch: null },
-      { v: 1, seq: 1, ts: "2026-01-01T00:00:00.000Z", run_id: "run-1", type: "constraint_epoch_changed" },
+  test("accepts a trailing final newline", () => {
+    const dir = tempDir();
+    const file = path.join(dir, "events.jsonl");
+    const lines = [
+      JSON.stringify(baseRecord({ type: "run_started", goal: "g" })),
+      JSON.stringify(baseRecord({ seq: 1, type: "run_finished", outcome: "done" })),
     ];
-    for (const bad of badCases) {
-      expect(() => parseEventLine(JSON.stringify(bad), 2)).toThrow(
-        LedgerCorruptError,
+
+    writeFileSync(file, `${lines.join("\n")}\n`);
+    expect(readEvents(file).map((event) => event.type)).toEqual(["run_started", "run_finished"]);
+
+    writeFileSync(file, lines.join("\n"));
+    expect(readEvents(file)).toHaveLength(2);
+  });
+
+  test("rejects an interior blank line with its line number", () => {
+    const dir = tempDir();
+    const file = path.join(dir, "events.jsonl");
+    const lines = [
+      JSON.stringify(baseRecord({ type: "run_started", goal: "g" })),
+      "",
+      JSON.stringify(baseRecord({ seq: 2, type: "run_finished", outcome: "done" })),
+    ];
+    writeFileSync(file, `${lines.join("\n")}\n`);
+
+    expect(expectReadCorrupt(file, 2).message).toMatch(/blank/i);
+  });
+
+  test("rejects seq mismatch and out-of-order events with the line number", () => {
+    const dir = tempDir();
+    const file = path.join(dir, "events.jsonl");
+
+    writeFileSync(
+      file,
+      `${JSON.stringify(baseRecord({ seq: 1, type: "run_started", goal: "g" }))}\n`,
+    );
+    expect(expectReadCorrupt(file, 1).message).toMatch(/seq/);
+
+    writeFileSync(
+      file,
+      `${[
+        JSON.stringify(baseRecord({ type: "run_started", goal: "g" })),
+        JSON.stringify(baseRecord({ seq: 2, type: "run_finished", outcome: "done" })),
+      ].join("\n")}\n`,
+    );
+    expect(expectReadCorrupt(file, 2).message).toMatch(/seq/);
+  });
+});
+
+describe("parseEventLine", () => {
+  test("parses every valid native v2 event payload", () => {
+    const samples: Array<Record<string, unknown>> = [
+      baseRecord({ type: "run_started", goal: "g" }),
+      baseRecord({ type: "gate_sealed", command_id: "c", tree_hash: "t", result: "pass" }),
+      baseRecord({
+        type: "gate_sealed",
+        task_id: "T-1",
+        command_id: "c",
+        tree_hash: "t",
+        result: "invalid",
+        seal_ref: "s",
+        log_ref: "l",
+      }),
+      baseRecord({
+        type: "landed",
+        task_id: "T-1",
+        base_commit: "b",
+        tree_hash: "t",
+        landed_commit: "l",
+        integration_ref: "i",
+      }),
+      baseRecord({
+        type: "published",
+        target_branch: "main",
+        landed_commit: "l",
+        published_commit: "p",
+        method: "update-ref",
+      }),
+      baseRecord({ type: "run_finished", outcome: "done" }),
+    ];
+    for (const sample of samples) {
+      expect(parseEventLine(JSON.stringify(sample), 3)).toMatchObject(sample);
+    }
+
+    for (const result of GATE_RESULTS) {
+      expect(
+        parseEventLine(
+          JSON.stringify(
+            baseRecord({ type: "gate_sealed", command_id: "c", tree_hash: "t", result }),
+          ),
+          1,
+        ),
+      ).toMatchObject({ result });
+    }
+    for (const outcome of RUN_OUTCOMES) {
+      expect(
+        parseEventLine(JSON.stringify(baseRecord({ type: "run_finished", outcome })), 1),
+      ).toMatchObject({ outcome });
+    }
+    for (const method of PUBLISH_METHODS) {
+      expect(
+        parseEventLine(
+          JSON.stringify(
+            baseRecord({
+              type: "published",
+              target_branch: "main",
+              landed_commit: "l",
+              published_commit: "p",
+              method,
+            }),
+          ),
+          1,
+        ),
+      ).toMatchObject({ method });
+    }
+  });
+
+  test("rejects malformed JSON, non-objects, wrong version and unknown type", () => {
+    expect(expectParseCorrupt("{not json}").message).toMatch(/JSON/);
+    expect(expectParseCorrupt("{not json}", 7).line).toBe(7);
+
+    for (const nonObject of [[], "string", 42, null]) {
+      expectParseCorrupt(JSON.stringify(nonObject));
+    }
+
+    const v1 = expectParseCorrupt(
+      JSON.stringify(baseRecord({ v: 1, type: "run_started", goal: "g" })),
+    );
+    expect(v1.message).toMatch(/v/);
+    expect(v1.message).toContain("2");
+    expectParseCorrupt(JSON.stringify(baseRecord({ v: 3, type: "run_started", goal: "g" })));
+    expectParseCorrupt(JSON.stringify(baseRecord({ v: "2", type: "run_started", goal: "g" })));
+
+    expect(
+      expectParseCorrupt(JSON.stringify(baseRecord({ type: "bogus" }))).message,
+    ).toMatch(/unknown event type/);
+    for (const type of [42, null, ""]) {
+      expectParseCorrupt(JSON.stringify(baseRecord({ type })));
+    }
+    expectParseCorrupt(
+      JSON.stringify({ seq: 0, ts: TS, run_id: "run-1", type: "run_started", goal: "g" }),
+    );
+  });
+
+  test("rejects invalid envelope fields", () => {
+    for (const seq of [-1, 1.5, "0", null, undefined]) {
+      expectParseCorrupt(JSON.stringify(baseRecord({ type: "run_started", goal: "g", seq })));
+    }
+    for (const ts of ["", 42, null, undefined]) {
+      expectParseCorrupt(JSON.stringify(baseRecord({ type: "run_started", goal: "g", ts })));
+    }
+    for (const runId of ["", 42, null, undefined]) {
+      expectParseCorrupt(
+        JSON.stringify(baseRecord({ type: "run_started", goal: "g", run_id: runId })),
       );
     }
   });
 
-  test("A5: parseEventLine strictly validates reproduce event fields", () => {
-    const baseDispatched = {
-      v: 1,
-      seq: 1,
-      ts: "2026-01-01T00:00:00.000Z",
-      run_id: "run-1",
-      type: "reproduce_dispatched",
-      task_id: "T-1",
-      attempt: 1,
+  test("rejects missing or empty required fields for every event type", () => {
+    const requiredByType: Record<
+      string,
+      { sample: Record<string, unknown>; required: string[] }
+    > = {
+      run_started: {
+        sample: { type: "run_started", goal: "g" },
+        required: ["goal"],
+      },
+      gate_sealed: {
+        sample: { type: "gate_sealed", command_id: "c", tree_hash: "t", result: "pass" },
+        required: ["command_id", "tree_hash", "result"],
+      },
+      landed: {
+        sample: {
+          type: "landed",
+          task_id: "T-1",
+          base_commit: "b",
+          tree_hash: "t",
+          landed_commit: "l",
+          integration_ref: "i",
+        },
+        required: ["task_id", "base_commit", "tree_hash", "landed_commit", "integration_ref"],
+      },
+      published: {
+        sample: {
+          type: "published",
+          target_branch: "main",
+          landed_commit: "l",
+          published_commit: "p",
+          method: "merge",
+        },
+        required: ["target_branch", "landed_commit", "published_commit", "method"],
+      },
+      run_finished: {
+        sample: { type: "run_finished", outcome: "done" },
+        required: ["outcome"],
+      },
     };
-    expect(parseEventLine(JSON.stringify(baseDispatched), 2)).toMatchObject(
-      baseDispatched,
-    );
-    const badDispatched: Array<Record<string, unknown>> = [
-      { ...baseDispatched, task_id: "" },
-      { ...baseDispatched, task_id: 42 },
-      { ...baseDispatched, task_id: null },
-      { ...baseDispatched, attempt: 0 },
-      { ...baseDispatched, attempt: -1 },
-      { ...baseDispatched, attempt: 1.5 },
-      { ...baseDispatched, attempt: "1" },
-      { ...baseDispatched, attempt: null },
+
+    for (const { sample, required } of Object.values(requiredByType)) {
+      for (const field of required) {
+        const rest: Record<string, unknown> = { ...sample };
+        delete rest[field];
+        expect(expectParseCorrupt(JSON.stringify(baseRecord(rest))).message).toContain(field);
+        expect(
+          expectParseCorrupt(JSON.stringify(baseRecord({ ...sample, [field]: "" }))).message,
+        ).toContain(field);
+        expect(
+          expectParseCorrupt(JSON.stringify(baseRecord({ ...sample, [field]: 42 }))).message,
+        ).toContain(field);
+      }
+    }
+  });
+
+  test("rejects unknown enum values", () => {
+    for (const result of ["ok", "passes", 42, null]) {
+      const error = expectParseCorrupt(
+        JSON.stringify(
+          baseRecord({ type: "gate_sealed", command_id: "c", tree_hash: "t", result }),
+        ),
+      );
+      expect(error.message).toContain("result");
+    }
+    for (const outcome of ["ok", 42, null]) {
+      const error = expectParseCorrupt(JSON.stringify(baseRecord({ type: "run_finished", outcome })));
+      expect(error.message).toContain("outcome");
+    }
+    for (const method of ["rebase", 42, null]) {
+      const error = expectParseCorrupt(
+        JSON.stringify(
+          baseRecord({
+            type: "published",
+            target_branch: "main",
+            landed_commit: "l",
+            published_commit: "p",
+            method,
+          }),
+        ),
+      );
+      expect(error.message).toContain("method");
+    }
+  });
+
+  test("validates optional gate_sealed fields when present", () => {
+    const sample = {
+      type: "gate_sealed",
+      command_id: "c",
+      tree_hash: "t",
+      result: "pass",
+    };
+    const badCases: Array<readonly [string, unknown]> = [
+      ["task_id", 42],
+      ["task_id", ""],
+      ["task_id", null],
+      ["seal_ref", 42],
+      ["seal_ref", ""],
+      ["seal_ref", null],
+      ["log_ref", 42],
+      ["log_ref", ""],
+      ["log_ref", null],
     ];
-    for (const bad of badDispatched) {
-      expect(() => parseEventLine(JSON.stringify(bad), 2)).toThrow(LedgerCorruptError);
+    for (const [field, bad] of badCases) {
+      const error = expectParseCorrupt(JSON.stringify(baseRecord({ ...sample, [field]: bad })));
+      expect(error.message).toContain(field);
     }
 
-    const baseSealed = {
-      v: 1,
-      seq: 1,
-      ts: "2026-01-01T00:00:00.000Z",
-      run_id: "run-1",
-      type: "reproduce_sealed",
-      task_id: "T-1",
-      attempt: 1,
-      command_id: "gate.dev",
-      tree_hash: "abc123",
-      result: "fail",
-    };
-    expect(parseEventLine(JSON.stringify(baseSealed), 2)).toMatchObject(baseSealed);
     expect(
-      parseEventLine(JSON.stringify({ ...baseSealed, result: "pass" }), 2),
-    ).toMatchObject({ result: "pass" });
-    const badSealed: Array<Record<string, unknown>> = [
-      { ...baseSealed, task_id: "" },
-      { ...baseSealed, task_id: 42 },
-      { ...baseSealed, attempt: 0 },
-      { ...baseSealed, attempt: -1 },
-      { ...baseSealed, attempt: 1.5 },
-      { ...baseSealed, attempt: "1" },
-      { ...baseSealed, command_id: "" },
-      { ...baseSealed, command_id: 42 },
-      { ...baseSealed, command_id: null },
-      { ...baseSealed, tree_hash: "" },
-      { ...baseSealed, tree_hash: 42 },
-      { ...baseSealed, tree_hash: null },
-      { ...baseSealed, result: "invalid" },
-      { ...baseSealed, result: "bogus" },
-      { ...baseSealed, result: 42 },
-      { ...baseSealed, result: null },
-    ];
-    for (const bad of badSealed) {
-      expect(() => parseEventLine(JSON.stringify(bad), 2)).toThrow(LedgerCorruptError);
-    }
+      parseEventLine(
+        JSON.stringify(
+          baseRecord({
+            ...sample,
+            task_id: "T-1",
+            seal_ref: "seal",
+            log_ref: "log",
+          }),
+        ),
+        1,
+      ),
+    ).toMatchObject({ task_id: "T-1", seal_ref: "seal", log_ref: "log" });
   });
 });

@@ -1,7 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import * as path from "node:path";
+import { ArtifactStore } from "../artifacts/store";
 import { runGate } from "../gate/run";
+import { uniquePostGateDir } from "./evidence";
 import { ProjectLock } from "./lock";
 
 export class LandingConflictError extends Error {
@@ -33,12 +35,24 @@ export interface LandResult {
     treeHash: string;
     logPath: string;
     sealPath: string;
+    logRef: string;
+    sealRef: string;
   };
 }
 
 const INTEGRATION_BRANCH = "alh/integration";
 const INTEGRATION_REF = `refs/heads/${INTEGRATION_BRANCH}`;
 const GIT_MAX_BUFFER = 256 * 1024 * 1024;
+const LANDING_TASK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/** Strictly validate a landing task id before it can be used in refs or paths. */
+export function assertLandingTaskId(taskId: string): void {
+  if (typeof taskId !== "string" || !LANDING_TASK_ID_RE.test(taskId)) {
+    throw new Error(
+      `invalid landing task id ${JSON.stringify(taskId)} (expected ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$)`,
+    );
+  }
+}
 
 function stderrOf(error: unknown): string {
   if (typeof error !== "object" || error === null) return "";
@@ -175,8 +189,10 @@ export function landTask(input: {
   verifiedTree: string;
   taskId: string;
   message: string;
+  runId?: string;
   postGate?: { command: string[]; commandId: string; timeoutMs?: number };
 }): LandResult {
+  assertLandingTaskId(input.taskId);
   const lock = ProjectLock.acquire({
     lockDir: path.join(input.storeRoot, "locks", input.projectId),
   });
@@ -196,7 +212,6 @@ export function landTask(input: {
       "-m",
       input.message,
     ]);
-    runGit(integration, ["update-ref", `refs/alh/landing/${input.taskId}`, taskCommit]);
 
     const tip = runGit(integration, ["rev-parse", "HEAD"]);
     let reusedGate = false;
@@ -208,6 +223,8 @@ export function landTask(input: {
           treeHash: string;
           logPath: string;
           sealPath: string;
+          logRef: string;
+          sealRef: string;
         }
       | undefined;
 
@@ -250,13 +267,12 @@ export function landTask(input: {
           );
         }
 
-        const logPath = path.join(input.storeRoot, "landing", input.taskId, "post-gate.log");
-        const sealPath = path.join(
-          input.storeRoot,
-          "landing",
-          input.taskId,
-          "post-gate.seal.json",
+        const postGateDir = uniquePostGateDir(
+          path.join(input.storeRoot, "landing", input.taskId),
+          input.runId,
         );
+        const logPath = path.join(postGateDir, "post-gate.log");
+        const sealPath = path.join(postGateDir, "post-gate.seal.json");
         let gateResult: ReturnType<typeof runGate>;
         try {
           gateResult = runGate({
@@ -291,12 +307,35 @@ export function landTask(input: {
           );
         }
 
+        let logRef: string;
+        let sealRef: string;
+        try {
+          const store = ArtifactStore.open(input.storeRoot);
+          logRef = store.putFile(logPath, {
+            kind: "log",
+            producer: "alh-land",
+            task_id: input.taskId,
+            ...(input.runId !== undefined ? { run_id: input.runId } : {}),
+          }).ref;
+          sealRef = store.putFile(sealPath, {
+            kind: "evidence",
+            producer: "alh-land",
+            task_id: input.taskId,
+            ...(input.runId !== undefined ? { run_id: input.runId } : {}),
+          }).ref;
+        } catch (error) {
+          rollbackIntegration(integration, preMergeTip);
+          throw error;
+        }
+
         postGate = {
           commandId: input.postGate.commandId,
           result: "pass",
           treeHash: gateResult.seal.tree_hash,
           logPath,
           sealPath,
+          logRef,
+          sealRef,
         };
         reusedGate = false;
       }
@@ -307,6 +346,7 @@ export function landTask(input: {
     if (treeHash !== expectedTree) {
       throw new Error(`integration tree mismatch: expected ${expectedTree}, got ${treeHash}`);
     }
+    runGit(integration, ["update-ref", `refs/alh/landing/${input.taskId}`, taskCommit]);
 
     const result: LandResult = {
       landedCommit,

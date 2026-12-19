@@ -2,7 +2,9 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import * as path from "node:path";
+import { ArtifactStore } from "../artifacts/store";
 import { runGate } from "../gate/run";
+import { uniquePostGateDir } from "./evidence";
 import { ProjectLock } from "./lock";
 
 export class PublishError extends Error {
@@ -31,6 +33,8 @@ export interface PublishResult {
     treeHash: string;
     logPath: string;
     sealPath: string;
+    logRef: string;
+    sealRef: string;
   };
 }
 
@@ -164,6 +168,7 @@ export function publish(input: {
   projectId: string;
   targetBranch: string;
   landedCommit: string;
+  runId?: string;
   postGate?: { command: string[]; commandId: string; timeoutMs?: number };
 }): PublishResult {
   const lock = ProjectLock.acquire({
@@ -204,6 +209,28 @@ export function publish(input: {
       "--verify",
       `${input.landedCommit}^{commit}`,
     ]);
+
+    const integrationTipResult = spawnGit(input.projectRoot, [
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      `${INTEGRATION_REF}^{commit}`,
+    ]);
+    const integrationTip = text(integrationTipResult.stdout);
+    if (
+      integrationTipResult.error !== undefined ||
+      integrationTipResult.status !== 0 ||
+      integrationTip === ""
+    ) {
+      throw new PublishError(
+        `cannot publish commit ${landedCommit}: integration ref ${INTEGRATION_REF} does not exist`,
+      );
+    }
+    if (!isAncestor(input.projectRoot, landedCommit, integrationTip)) {
+      throw new PublishError(
+        `refusing to publish commit ${landedCommit}: it is not reachable from ${INTEGRATION_REF}`,
+      );
+    }
 
     const targetExists = spawnGit(input.projectRoot, [
       "show-ref",
@@ -322,22 +349,18 @@ export function publish(input: {
 
       const mergedCommit = runGit(worktreePath, ["rev-parse", "HEAD"]);
       const mergedTree = runGit(worktreePath, ["rev-parse", "HEAD^{tree}"]);
-      const logPath = path.join(
-        input.storeRoot,
-        "landing",
-        input.projectId,
-        "publish",
-        targetBranch,
-        "post-gate.log",
+      const postGateDir = uniquePostGateDir(
+        path.join(
+          input.storeRoot,
+          "landing",
+          input.projectId,
+          "publish",
+          targetBranch,
+        ),
+        input.runId,
       );
-      const sealPath = path.join(
-        input.storeRoot,
-        "landing",
-        input.projectId,
-        "publish",
-        targetBranch,
-        "post-gate.seal.json",
-      );
+      const logPath = path.join(postGateDir, "post-gate.log");
+      const sealPath = path.join(postGateDir, "post-gate.seal.json");
 
       let gateResult: ReturnType<typeof runGate>;
       try {
@@ -367,6 +390,26 @@ export function publish(input: {
         );
       }
 
+      let logRef: string;
+      let sealRef: string;
+      try {
+        const store = ArtifactStore.open(input.storeRoot);
+        logRef = store.putFile(logPath, {
+          kind: "log",
+          producer: "alh-publish",
+          ...(input.runId !== undefined ? { run_id: input.runId } : {}),
+        }).ref;
+        sealRef = store.putFile(sealPath, {
+          kind: "evidence",
+          producer: "alh-publish",
+          ...(input.runId !== undefined ? { run_id: input.runId } : {}),
+        }).ref;
+      } catch (error) {
+        throw new PublishError(
+          `could not store post-gate artifacts publishing ${targetBranch}: ${messageOf(error)}`,
+        );
+      }
+
       updateRefCompareAndSwap({
         projectRoot: input.projectRoot,
         targetBranch,
@@ -387,6 +430,8 @@ export function publish(input: {
           treeHash: gateResult.seal.tree_hash,
           logPath,
           sealPath,
+          logRef,
+          sealRef,
         },
       };
     } finally {

@@ -30,6 +30,8 @@ export type NewEvent =
       tree_hash: string;
       landed_commit: string;
       integration_ref: string;
+      post_gate_seal_ref?: string;
+      post_gate_log_ref?: string;
     }
   | {
       type: "published";
@@ -37,6 +39,8 @@ export type NewEvent =
       landed_commit: string;
       published_commit: string;
       method: PublishMethod;
+      post_gate_seal_ref?: string;
+      post_gate_log_ref?: string;
     }
   | { type: "run_finished"; outcome: RunOutcome };
 

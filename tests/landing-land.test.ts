@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { ArtifactStore } from "../src/artifacts/store";
 import { gitTreeHash } from "../src/gate/tree";
 import {
   LandingConflictError,
@@ -72,6 +73,16 @@ function integrationPath(root: string, projectId = "proj-1"): string {
   return path.join(root, "worktrees", projectId, "integration");
 }
 
+function refExists(repo: string, ref: string): boolean {
+  return (
+    spawnSync("git", ["show-ref", "--verify", "--quiet", ref], {
+      cwd: repo,
+      encoding: "utf8",
+      stdio: ["ignore", "ignore", "ignore"],
+    }).status === 0
+  );
+}
+
 function landParams(
   root: string,
   repo: string,
@@ -92,6 +103,7 @@ function landParams(
     message: overrides.message,
   };
   if (overrides.postGate !== undefined) merged.postGate = overrides.postGate;
+  if (overrides.runId !== undefined) merged.runId = overrides.runId;
   return merged;
 }
 
@@ -198,6 +210,7 @@ describe("landTask", () => {
         verifiedTree: tree2,
         taskId: "task-2",
         message: "second task",
+        runId: "run-1",
         postGate: {
           command: ["sh", "-c", "pwd; echo post-gate-ok"],
           commandId: "test.post",
@@ -236,6 +249,23 @@ describe("landTask", () => {
     expect(seal.command_id).toBe("test.post");
     expect(seal.result).toBe("pass");
     expect(seal.tree_hash).toBe(result.treeHash);
+    expect(postGate.logRef).toMatch(/^artifact:\/\/sha256\/[0-9a-f]{64}$/);
+    expect(postGate.sealRef).toMatch(/^artifact:\/\/sha256\/[0-9a-f]{64}$/);
+    const artifactStore = ArtifactStore.open(path.join(root, "store"));
+    const logStat = artifactStore.stat(postGate.logRef);
+    expect(logStat.kind).toBe("log");
+    expect(logStat.producer).toBe("alh-land");
+    expect(logStat.task_id).toBe("task-2");
+    expect(logStat.run_id).toBe("run-1");
+    expect(Buffer.from(artifactStore.get(postGate.logRef)).toString("utf8")).toBe(log);
+    const sealStat = artifactStore.stat(postGate.sealRef);
+    expect(sealStat.kind).toBe("evidence");
+    expect(sealStat.producer).toBe("alh-land");
+    expect(sealStat.task_id).toBe("task-2");
+    expect(sealStat.run_id).toBe("run-1");
+    expect(Buffer.from(artifactStore.get(postGate.sealRef)).toString("utf8")).toBe(
+      readFileSync(postGate.sealPath, "utf8"),
+    );
     const gateRef = `refs/alh/gates/${result.treeHash}`;
     expect(git(repo, "show-ref", "--verify", gateRef)).toBe(`${result.treeHash} ${gateRef}`);
     expect(readFileSync(path.join(integration, "base.txt"), "utf8")).toBe("from task 1\n");
@@ -267,6 +297,7 @@ describe("landTask", () => {
     expect(git(integration, "rev-parse", "HEAD")).toBe(result1.landedCommit);
     expect(git(integration, "rev-parse", "HEAD^{tree}")).toBe(tree1);
     expect(git(integration, "status", "--porcelain")).toBe("");
+    expect(refExists(repo, "refs/alh/landing/task-2")).toBe(false);
     expect(mainState(repo)).toEqual(before);
     expect(existsSync(path.join(root, "store", "locks", "proj-1"))).toBe(false);
   });
@@ -311,6 +342,7 @@ describe("landTask", () => {
     expect(git(integration, "rev-parse", "HEAD^{tree}")).toBe(tree1);
     expect(git(integration, "status", "--porcelain")).toBe("");
     expect(existsSync(path.join(integration, "second.txt"))).toBe(false);
+    expect(refExists(repo, "refs/alh/landing/task-2")).toBe(false);
     expect(mainState(repo)).toEqual(before);
     expect(existsSync(path.join(root, "store", "locks", "proj-1"))).toBe(false);
   });
@@ -350,6 +382,7 @@ describe("landTask", () => {
     expect(git(integration, "rev-parse", "HEAD")).toBe(result1.landedCommit);
     expect(git(integration, "status", "--porcelain")).toBe("");
     expect(existsSync(path.join(integration, "stray.txt"))).toBe(false);
+    expect(refExists(repo, "refs/alh/landing/task-2")).toBe(false);
     expect(mainState(repo)).toEqual(before);
     expect(existsSync(path.join(root, "store", "locks", "proj-1"))).toBe(false);
   });
@@ -386,6 +419,7 @@ describe("landTask", () => {
     expect(git(integration, "rev-parse", "HEAD^{tree}")).toBe(tree1);
     expect(git(integration, "status", "--porcelain")).toBe("");
     expect(readFileSync(path.join(integration, "base.txt"), "utf8")).toBe("from task 1\n");
+    expect(refExists(repo, "refs/alh/landing/task-2")).toBe(false);
     expect(mainState(repo)).toEqual(before);
     expect(existsSync(path.join(root, "store", "locks", "proj-1"))).toBe(false);
   });
@@ -438,6 +472,143 @@ describe("landTask", () => {
       ),
     ).toThrow(/worktree/i);
 
+    expect(mainState(repo)).toEqual(before);
+    expect(existsSync(path.join(root, "store", "locks", "proj-1"))).toBe(false);
+  });
+
+  test("rejects invalid task ids before any git or store mutation", () => {
+    const root = tempRoot();
+    const { repo, base } = initRepo(root);
+    const task = addTaskWorktree(root, repo, "task-1", base);
+    writeFile(task, "feature.txt", "hello\n");
+    const tree = gitTreeHash(task);
+    const before = mainState(repo);
+
+    for (const taskId of [
+      "../escape",
+      "a/b",
+      ".hidden",
+      "-dash",
+      "_under",
+      "",
+      "a".repeat(65),
+    ]) {
+      expect(() =>
+        landTask(
+          landParams(root, repo, {
+            baseCommit: base,
+            verifiedTree: tree,
+            taskId,
+            message: "bad task",
+          }),
+        ),
+      ).toThrow(/task id/i);
+      expect(existsSync(integrationPath(root))).toBe(false);
+      expect(existsSync(path.join(root, "store", "locks", "proj-1"))).toBe(false);
+      expect(existsSync(path.join(root, "escape"))).toBe(false);
+      expect(refExists(repo, "refs/heads/alh/integration")).toBe(false);
+    }
+    expect(mainState(repo)).toEqual(before);
+  });
+
+  test("uses unique post-gate paths and keeps the landing ref unchanged on failure", () => {
+    const root = tempRoot();
+    const { repo, base, result1, integration } = setupFirstTask(root);
+    const task2 = addTaskWorktree(root, repo, "task-0", base);
+    writeFile(task2, "second.txt", "two\n");
+    const tree2 = gitTreeHash(task2);
+    const before = mainState(repo);
+
+    let caught: unknown;
+    try {
+      landTask(
+        landParams(root, repo, {
+          baseCommit: base,
+          verifiedTree: tree2,
+          taskId: "task-1",
+          message: "retry task 1",
+          runId: "run-1",
+          postGate: {
+            command: ["sh", "-c", "echo first-post-gate-boom; exit 4"],
+            commandId: "test.post",
+          },
+        }),
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(PostGateFailedError);
+    const firstLogPath = (caught as PostGateFailedError).logPath;
+    expect(existsSync(firstLogPath)).toBe(true);
+    expect(readFileSync(firstLogPath, "utf8")).toContain("first-post-gate-boom");
+    expect(git(repo, "rev-parse", "refs/alh/landing/task-1")).toBe(result1.landedCommit);
+    expect(git(repo, "rev-parse", "refs/heads/alh/integration")).toBe(result1.landedCommit);
+    expect(git(integration, "rev-parse", "HEAD")).toBe(result1.landedCommit);
+    expect(mainState(repo)).toEqual(before);
+
+    const result = landTask(
+      landParams(root, repo, {
+        baseCommit: base,
+        verifiedTree: tree2,
+        taskId: "task-1",
+        message: "retry task 1",
+        runId: "run-1",
+        postGate: {
+          command: ["sh", "-c", "echo second-post-gate-ok"],
+          commandId: "test.post",
+        },
+      }),
+    );
+    const postGate = result.postGate;
+    if (postGate === undefined) throw new Error("expected postGate details");
+    expect(postGate.logPath).not.toBe(firstLogPath);
+    expect(path.dirname(postGate.logPath)).not.toBe(path.dirname(firstLogPath));
+    expect(existsSync(firstLogPath)).toBe(true);
+    expect(readFileSync(firstLogPath, "utf8")).toContain("first-post-gate-boom");
+    expect(readFileSync(postGate.logPath, "utf8")).toContain("second-post-gate-ok");
+    const landedTaskCommit = git(repo, "rev-parse", `${result.landedCommit}^2`);
+    expect(landedTaskCommit).not.toBe(result1.landedCommit);
+    expect(git(repo, "rev-parse", "refs/alh/landing/task-1")).toBe(landedTaskCommit);
+    const artifactStore = ArtifactStore.open(path.join(root, "store"));
+    expect(artifactStore.has(postGate.logRef)).toBe(true);
+    expect(artifactStore.has(postGate.sealRef)).toBe(true);
+  });
+
+  test("rolls back the integration merge when post-gate artifact persistence fails", () => {
+    const root = tempRoot();
+    const { repo, base, result1, integration } = setupFirstTask(root);
+    const task2 = addTaskWorktree(root, repo, "task-2", base);
+    writeFile(task2, "second.txt", "two\n");
+    const tree2 = gitTreeHash(task2);
+    const before = mainState(repo);
+
+    const spy = spyOn(ArtifactStore.prototype, "putFile").mockImplementation(() => {
+      throw new Error("artifact store unavailable");
+    });
+    try {
+      expect(() =>
+        landTask(
+          landParams(root, repo, {
+            baseCommit: base,
+            verifiedTree: tree2,
+            taskId: "task-2",
+            message: "second task",
+            runId: "run-1",
+            postGate: {
+              command: ["sh", "-c", "true"],
+              commandId: "test.post",
+            },
+          }),
+        ),
+      ).toThrow(/artifact store unavailable/i);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(git(repo, "rev-parse", "refs/heads/alh/integration")).toBe(result1.landedCommit);
+    expect(git(integration, "rev-parse", "HEAD")).toBe(result1.landedCommit);
+    expect(git(integration, "status", "--porcelain")).toBe("");
+    expect(refExists(repo, "refs/alh/landing/task-2")).toBe(false);
     expect(mainState(repo)).toEqual(before);
     expect(existsSync(path.join(root, "store", "locks", "proj-1"))).toBe(false);
   });

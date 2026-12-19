@@ -103,12 +103,16 @@ export function parseEventLine(line: string, lineNo: number): LedgerEvent {
       fieldString(raw, "tree_hash", lineNo);
       fieldString(raw, "landed_commit", lineNo);
       fieldString(raw, "integration_ref", lineNo);
+      optionalFieldString(raw, "post_gate_seal_ref", lineNo);
+      optionalFieldString(raw, "post_gate_log_ref", lineNo);
       break;
     case "published":
       fieldString(raw, "target_branch", lineNo);
       fieldString(raw, "landed_commit", lineNo);
       fieldString(raw, "published_commit", lineNo);
       fieldEnum(raw, "method", PUBLISH_METHODS, lineNo);
+      optionalFieldString(raw, "post_gate_seal_ref", lineNo);
+      optionalFieldString(raw, "post_gate_log_ref", lineNo);
       break;
     case "run_finished":
       fieldEnum(raw, "outcome", RUN_OUTCOMES, lineNo);

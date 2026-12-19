@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import * as path from "node:path";
-import { readGateSeal } from "../gate/seal";
-import { landTask } from "../landing/land";
+import { verifyLandSealEvidence, verifyPublishChain } from "../landing/evidence";
+import { assertLandingTaskId, landTask } from "../landing/land";
 import { publish } from "../landing/publish";
 import { RunLog } from "../ledger/log";
 import { projectId, storeRoot } from "../store/paths";
@@ -77,6 +77,7 @@ export function landCommand(args: readonly string[]): number {
   ]);
   const runId = requireRunId(flags);
   const taskId = requireFlag(flags, "--task");
+  assertLandingTaskId(taskId);
   const baseCommit = requireFlag(flags, "--base");
   const sealFlag = requireFlag(flags, "--seal");
   const message = requireFlag(flags, "--message");
@@ -87,12 +88,12 @@ export function landCommand(args: readonly string[]): number {
 
   return log.withExclusive((locked) => {
     assertActiveRun(locked);
-    const seal = readGateSeal(resolveFromCwd(cwd, sealFlag));
-    if (seal.result !== "pass") {
-      throw new Error(
-        `refusing to land: seal result is ${JSON.stringify(seal.result)} (expected "pass")`,
-      );
-    }
+    const seal = verifyLandSealEvidence({
+      projectRoot: cwd,
+      storeRoot: root,
+      sealPath: resolveFromCwd(cwd, sealFlag),
+      events: locked.all(),
+    });
 
     const result = landTask({
       projectRoot: cwd,
@@ -103,6 +104,7 @@ export function landCommand(args: readonly string[]): number {
       verifiedTree: seal.tree_hash,
       taskId,
       message,
+      runId,
       ...(postGate !== undefined ? { postGate } : {}),
     });
 
@@ -113,6 +115,12 @@ export function landCommand(args: readonly string[]): number {
       tree_hash: result.treeHash,
       landed_commit: result.landedCommit,
       integration_ref: result.integrationRef,
+      ...(result.postGate !== undefined
+        ? {
+            post_gate_seal_ref: result.postGate.sealRef,
+            post_gate_log_ref: result.postGate.logRef,
+          }
+        : {}),
     });
     writeJson(result);
     return 0;
@@ -131,7 +139,7 @@ export function publishCommand(args: readonly string[]): number {
   ]);
   const runId = requireRunId(flags);
   const targetBranch = requireFlag(flags, "--to");
-  const landedCommit = requireFlag(flags, "--commit");
+  const commitFlag = requireFlag(flags, "--commit");
   const postGate = parsePostGate(flags);
   const cwd = resolveCwd(flags);
   const root = storeRoot(cwd);
@@ -139,6 +147,13 @@ export function publishCommand(args: readonly string[]): number {
 
   return log.withExclusive((locked) => {
     assertActiveRun(locked);
+    const chain = verifyPublishChain({
+      projectRoot: cwd,
+      storeRoot: root,
+      runId,
+      events: locked.all(),
+      commit: commitFlag,
+    });
 
     const result = publish({
       projectRoot: cwd,
@@ -146,16 +161,23 @@ export function publishCommand(args: readonly string[]): number {
       worktreeRoot: resolveWorktreeRoot(),
       projectId: projectId(cwd),
       targetBranch,
-      landedCommit,
+      landedCommit: chain.commit,
+      runId,
       ...(postGate !== undefined ? { postGate } : {}),
     });
 
     locked.append({
       type: "published",
       target_branch: result.targetBranch,
-      landed_commit: landedCommit,
+      landed_commit: chain.commit,
       published_commit: result.publishedCommit,
       method: result.method,
+      ...(result.postGate !== undefined
+        ? {
+            post_gate_seal_ref: result.postGate.sealRef,
+            post_gate_log_ref: result.postGate.logRef,
+          }
+        : {}),
     });
     writeJson(result);
     return 0;

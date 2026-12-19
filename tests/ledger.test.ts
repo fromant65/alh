@@ -629,4 +629,80 @@ describe("parseEventLine", () => {
       ),
     ).toMatchObject({ task_id: "T-1", seal_ref: "seal", log_ref: "log" });
   });
+
+  test("validates and round-trips optional post-gate refs on landed and published events", () => {
+    const landedSample = baseRecord({
+      type: "landed",
+      task_id: "T-1",
+      base_commit: "b",
+      tree_hash: "t",
+      landed_commit: "l",
+      integration_ref: "i",
+      post_gate_seal_ref: "artifact://sha256/seal",
+      post_gate_log_ref: "artifact://sha256/log",
+    });
+    const publishedSample = baseRecord({
+      type: "published",
+      target_branch: "main",
+      landed_commit: "l",
+      published_commit: "p",
+      method: "merge",
+      post_gate_seal_ref: "artifact://sha256/seal2",
+      post_gate_log_ref: "artifact://sha256/log2",
+    });
+    expect(parseEventLine(JSON.stringify(landedSample), 1)).toMatchObject(landedSample);
+    expect(parseEventLine(JSON.stringify(publishedSample), 1)).toMatchObject(publishedSample);
+
+    const landedBase = {
+      type: "landed",
+      task_id: "T-1",
+      base_commit: "b",
+      tree_hash: "t",
+      landed_commit: "l",
+      integration_ref: "i",
+    };
+    const publishedBase = {
+      type: "published",
+      target_branch: "main",
+      landed_commit: "l",
+      published_commit: "p",
+      method: "merge",
+    };
+    const fields = ["post_gate_seal_ref", "post_gate_log_ref"] as const;
+    for (const field of fields) {
+      for (const sample of [landedBase, publishedBase]) {
+        for (const bad of [42, null, ""]) {
+          const error = expectParseCorrupt(
+            JSON.stringify(baseRecord({ ...sample, [field]: bad })),
+          );
+          expect(error.message).toContain(field);
+        }
+      }
+    }
+
+    const repo = tempRepo();
+    const log = RunLog.open(storeRoot(repo), "run-1");
+    log.append({ type: "run_started", goal: "g" });
+    const landed = log.append({
+      type: "landed",
+      task_id: "T-1",
+      base_commit: "b",
+      tree_hash: "t",
+      landed_commit: "l",
+      integration_ref: "i",
+      post_gate_seal_ref: "seal-ref",
+      post_gate_log_ref: "log-ref",
+    });
+    const published = log.append({
+      type: "published",
+      target_branch: "main",
+      landed_commit: "l",
+      published_commit: "p",
+      method: "merge",
+      post_gate_seal_ref: "seal-ref-2",
+      post_gate_log_ref: "log-ref-2",
+    });
+    expect(log.all().slice(1)).toEqual([landed, published]);
+    expect(readEvents(log.file)).toEqual([...log.all()]);
+  });
 });

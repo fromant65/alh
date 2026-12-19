@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { ArtifactStore } from "../src/artifacts/store";
 import {
   PublishConflictError,
   PublishError,
@@ -140,6 +141,7 @@ function publishInput(
   if (overrides.targetBranch !== undefined) merged.targetBranch = overrides.targetBranch;
   if (overrides.projectId !== undefined) merged.projectId = overrides.projectId;
   if (overrides.postGate !== undefined) merged.postGate = overrides.postGate;
+  if (overrides.runId !== undefined) merged.runId = overrides.runId;
   return merged;
 }
 
@@ -300,6 +302,7 @@ describe("publish", () => {
     const result = publish(
       publishInput(root, repo, {
         landedCommit,
+        runId: "run-1",
         postGate: {
           command: [
             "sh",
@@ -343,6 +346,23 @@ describe("publish", () => {
     expect(seal.command_id).toBe("test.publish");
     expect(seal.result).toBe("pass");
     expect(seal.tree_hash).toBe(tree);
+    expect(postGate.logRef).toMatch(/^artifact:\/\/sha256\/[0-9a-f]{64}$/);
+    expect(postGate.sealRef).toMatch(/^artifact:\/\/sha256\/[0-9a-f]{64}$/);
+    const artifactStore = ArtifactStore.open(path.join(root, "store"));
+    const logStat = artifactStore.stat(postGate.logRef);
+    expect(logStat.kind).toBe("log");
+    expect(logStat.producer).toBe("alh-publish");
+    expect(logStat.run_id).toBe("run-1");
+    expect(Buffer.from(artifactStore.get(postGate.logRef)).toString("utf8")).toBe(
+      readFileSync(postGate.logPath, "utf8"),
+    );
+    const sealStat = artifactStore.stat(postGate.sealRef);
+    expect(sealStat.kind).toBe("evidence");
+    expect(sealStat.producer).toBe("alh-publish");
+    expect(sealStat.run_id).toBe("run-1");
+    expect(Buffer.from(artifactStore.get(postGate.sealRef)).toString("utf8")).toBe(
+      readFileSync(postGate.sealPath, "utf8"),
+    );
 
     expect(mainState(repo)).toEqual(before);
     expect(disposableArtifacts(root, repo)).toEqual(NO_DISPOSABLES);
@@ -636,6 +656,116 @@ describe("publish", () => {
 
     expect(mainState(repo)).toEqual(before);
     expect(git(repo, "rev-parse", "refs/heads/release")).toBe(base);
+    expect(disposableArtifacts(root, repo)).toEqual(NO_DISPOSABLES);
+    expect(lockHeld(root)).toBe(false);
+  });
+
+  test("rejects a commit that is not reachable from alh/integration", () => {
+    const root = tempRoot();
+    const { repo, base } = initRepo(root);
+    git(repo, "branch", "release", base);
+    const sideCommit = commitInLinkedWorktree({
+      root,
+      repo,
+      branch: "side",
+      parent: base,
+      files: { "side.txt": "side\n" },
+      message: "side work",
+    });
+    const before = mainState(repo);
+
+    const error = captureError(() =>
+      publish(publishInput(root, repo, { landedCommit: sideCommit })),
+    );
+
+    expect(error).toBeInstanceOf(PublishError);
+    expect((error as Error).message).toMatch(/integration|reachable|ancestor/i);
+    expect(git(repo, "rev-parse", "refs/heads/release")).toBe(base);
+    expect(mainState(repo)).toEqual(before);
+    expect(disposableArtifacts(root, repo)).toEqual(NO_DISPOSABLES);
+    expect(lockHeld(root)).toBe(false);
+  });
+
+  test("uses unique post-gate paths across repeated publish attempts", () => {
+    const root = tempRoot();
+    const { repo, releaseTip, landedCommit } = setupDiverged(root);
+
+    const firstError = captureError(() =>
+      publish(
+        publishInput(root, repo, {
+          landedCommit,
+          runId: "run-1",
+          postGate: {
+            command: ["sh", "-c", "echo publish-first-boom; exit 6"],
+            commandId: "test.publish",
+          },
+        }),
+      ),
+    );
+    expect(firstError).toBeInstanceOf(PublishError);
+    const message = (firstError as Error).message;
+    const logMatch = message.match(/log=(\S+)/);
+    expect(logMatch).not.toBeNull();
+    if (logMatch === null) throw new Error("missing log path");
+    const firstLogPath = logMatch[1]!;
+    expect(existsSync(firstLogPath)).toBe(true);
+    expect(readFileSync(firstLogPath, "utf8")).toContain("publish-first-boom");
+    expect(git(repo, "rev-parse", "refs/heads/release")).toBe(releaseTip);
+
+    const result = publish(
+      publishInput(root, repo, {
+        landedCommit,
+        runId: "run-1",
+        postGate: {
+          command: ["sh", "-c", "echo publish-second-ok"],
+          commandId: "test.publish",
+        },
+      }),
+    );
+    const postGate = result.postGate;
+    if (postGate === undefined) throw new Error("expected postGate details");
+    expect(postGate.logPath).not.toBe(firstLogPath);
+    expect(path.dirname(postGate.logPath)).not.toBe(path.dirname(firstLogPath));
+    expect(existsSync(firstLogPath)).toBe(true);
+    expect(readFileSync(firstLogPath, "utf8")).toContain("publish-first-boom");
+    expect(readFileSync(postGate.logPath, "utf8")).toContain("publish-second-ok");
+    const artifactStore = ArtifactStore.open(path.join(root, "store"));
+    expect(artifactStore.has(postGate.logRef)).toBe(true);
+    expect(artifactStore.has(postGate.sealRef)).toBe(true);
+    expect(git(repo, "rev-parse", "refs/heads/release")).toBe(result.publishedCommit);
+    expect(disposableArtifacts(root, repo)).toEqual(NO_DISPOSABLES);
+    expect(lockHeld(root)).toBe(false);
+  });
+
+  test("leaves the target unchanged when post-gate artifact persistence fails", () => {
+    const root = tempRoot();
+    const { repo, releaseTip, landedCommit, before } = setupDiverged(root);
+
+    const spy = spyOn(ArtifactStore.prototype, "putFile").mockImplementation(() => {
+      throw new Error("artifact store unavailable");
+    });
+    let error: unknown;
+    try {
+      error = captureError(() =>
+        publish(
+          publishInput(root, repo, {
+            landedCommit,
+            runId: "run-1",
+            postGate: {
+              command: ["sh", "-c", "true"],
+              commandId: "test.publish",
+            },
+          }),
+        ),
+      );
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(error).toBeInstanceOf(PublishError);
+    expect((error as Error).message).toMatch(/artifact/i);
+    expect(git(repo, "rev-parse", "refs/heads/release")).toBe(releaseTip);
+    expect(mainState(repo)).toEqual(before);
     expect(disposableArtifacts(root, repo)).toEqual(NO_DISPOSABLES);
     expect(lockHeld(root)).toBe(false);
   });

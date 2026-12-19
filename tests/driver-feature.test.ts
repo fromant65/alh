@@ -14,7 +14,11 @@ import * as path from "node:path";
 import { HandoffInvalidError } from "../src/adapter/handoff";
 import { ArtifactStore } from "../src/artifacts/store";
 import { validateBrief } from "../src/brief/validate";
-import { runFeature } from "../src/driver/feature";
+import {
+  incrementVerifyCount,
+  MAX_VERIFY_PER_TASK,
+  runFeature,
+} from "../src/driver/feature";
 import {
   DriverError,
   type DecideFn,
@@ -382,6 +386,29 @@ function eventsOfType<T extends LedgerEvent["type"]>(
     (event): event is Extract<LedgerEvent, { type: T }> => event.type === type,
   );
 }
+
+describe("incrementVerifyCount", () => {
+  test("A1: enforces a per-task verify ceiling of 3 and names the task", () => {
+    expect(MAX_VERIFY_PER_TASK).toBe(3);
+    expect(incrementVerifyCount(0, "T-1")).toBe(1);
+    expect(incrementVerifyCount(1, "T-1")).toBe(2);
+    expect(incrementVerifyCount(2, "T-1")).toBe(3);
+
+    let thrown: unknown;
+    try {
+      incrementVerifyCount(3, "T-1");
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(DriverError);
+    const message = (thrown as Error).message;
+    expect(message).toContain("T-1");
+    expect(message).toContain("3");
+    expect(message.toLowerCase()).toContain("ceiling");
+
+    expect(incrementVerifyCount(0, "T-2")).toBe(1);
+  });
+});
 
 describe("runFeature", () => {
   test("A1/A2: happy path runs gate, clean-context verifier, and lands the verified tree", async () => {
@@ -2582,5 +2609,108 @@ describe("runFeature", () => {
     );
     expect(existsSync(path.join(integrationWorktree, "break-task2.txt"))).toBe(false);
     expect(mainState(repo)).toEqual(before);
+  });
+
+  test("A2/A3: verify counter resets per task and allows 4 total verifications across two tasks", async () => {
+    const root = tempRoot();
+    const { repo } = initRepo(root);
+    const taskA = {
+      id: "T-a",
+      title: "Create a.txt",
+      role: "builder",
+      deps: [],
+      acceptance: ["a.txt exists"],
+      paths: ["a.txt"],
+    };
+    const taskB = {
+      id: "T-b",
+      title: "Create b.txt",
+      role: "builder",
+      deps: [],
+      acceptance: ["b.txt exists"],
+      paths: ["b.txt"],
+    };
+    const blocker = {
+      severity: "blocker",
+      file: "a.txt",
+      line: 1,
+      issue: "a.txt still needs the requested content",
+      evidence_ref: "a.txt:1",
+    };
+    const decideFake = fakeDecide({ planTasks: [taskA, taskB] });
+    const roleFake = fakeRunRole((request, brief) => {
+      if (request.role === "builder") {
+        const taskId = brief["task_id"] as string;
+        const file = taskId === "T-a" ? "a.txt" : "b.txt";
+        writeFileSync(path.join(request.worktree, file), `${taskId}\n`);
+        return builderHandoff(brief);
+      }
+      const taskId = brief["task_id"] as string;
+      if (taskId === "T-a" && brief["attempt"] !== 3) {
+        return verifierHandoff(brief, {
+          verdict: "fail",
+          findings: [blocker],
+          recommendation: "repair",
+          next: "repair",
+        });
+      }
+      return verifierHandoff(brief, { verdict: "pass" });
+    });
+    const input = featureInput(root, repo, decideFake.decide, roleFake.runRole, {
+      runId: "run-feature-verify-per-task",
+    });
+
+    const result = await runFeature(input);
+    expect(result.outcome).toBe("done");
+    expect(result.finalState).toBe("DONE");
+    expect(result.tasks.map((task) => task.taskId)).toEqual(["T-a", "T-b"]);
+
+    const repairCalls = decideFake.calls.filter((call) => call.kind === "repair");
+    expect(repairCalls).toHaveLength(2);
+    for (const call of repairCalls) {
+      const event = call.event as Record<string, unknown>;
+      expect(event["task_id"]).toBe("T-a");
+      expect(event["source"]).toBe("verify");
+    }
+
+    const events = readEvents(
+      path.join(storeRoot(repo), "runs", input.runId, "events.jsonl"),
+    );
+    const repairDecisions = eventsOfType(events, "decision").filter(
+      (event) => event.kind === "repair",
+    );
+    expect(repairDecisions).toHaveLength(2);
+    const artifacts = ArtifactStore.open(storeRoot(repo));
+    for (const decisionEvent of repairDecisions) {
+      const decision = JSON.parse(
+        new TextDecoder().decode(artifacts.get(decisionEvent.decision_ref)),
+      ) as Record<string, unknown>;
+      expect(decision["task_id"]).toBe("T-a");
+      expect(typeof decision["strategy"]).toBe("string");
+      expect((decision["strategy"] as string).length).toBeGreaterThan(0);
+    }
+    expect(
+      eventsOfType(events, "verify_verdict").map((event) => ({
+        task_id: event.task_id,
+        verdict: event.verdict,
+      })),
+    ).toEqual([
+      { task_id: "T-a", verdict: "fail" },
+      { task_id: "T-a", verdict: "fail" },
+      { task_id: "T-a", verdict: "pass" },
+      { task_id: "T-b", verdict: "pass" },
+    ]);
+    expect(
+      eventsOfType(events, "verify_dispatched").map((event) => ({
+        task_id: event.task_id,
+        attempt: event.attempt,
+      })),
+    ).toEqual([
+      { task_id: "T-a", attempt: 1 },
+      { task_id: "T-a", attempt: 2 },
+      { task_id: "T-a", attempt: 3 },
+      { task_id: "T-b", attempt: 1 },
+    ]);
+    expect(replay(input.runId, events).state).toBe("DONE");
   });
 });

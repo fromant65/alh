@@ -157,6 +157,18 @@ function initialCounters(): TransitionContext["counters"] {
   };
 }
 
+export const MAX_VERIFY_PER_TASK = 3;
+
+export function incrementVerifyCount(current: number, taskId: string): number {
+  if (current >= MAX_VERIFY_PER_TASK) {
+    throw new DriverError(
+      "verify",
+      `task '${taskId}' exceeded the per-task verify ceiling of ${MAX_VERIFY_PER_TASK}`,
+    );
+  }
+  return current + 1;
+}
+
 function resolveModel(model: string): { provider: string; model: string } {
   const slash = model.indexOf("/");
   return {
@@ -1107,6 +1119,8 @@ async function runFeatureEngine(
           "no ready task found for the remaining plan tasks",
         );
       }
+      // The verify ceiling is per task; other counters stay run-global.
+      counters.verify = 0;
       // Each task branches from the current integration tip; task-local code
       // below uses this per-task base.
       const baseCommit = currentBaseCommit;
@@ -2016,6 +2030,7 @@ async function runFeatureEngine(
             continue;
           }
 
+          counters.verify = incrementVerifyCount(counters.verify, task.id);
           transition(
             "gate_pass",
             {
@@ -2028,7 +2043,6 @@ async function runFeatureEngine(
             },
             task.id,
           );
-          counters.verify += 1;
           currentGate = { seal, gateLogStat, gateSealStat };
         }
 

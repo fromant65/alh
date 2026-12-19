@@ -4,6 +4,8 @@ Los subagentes generaron specs y dejaron ~150 TODO. **No hace falta resolverlos 
 
 **Estado: P0 completo (2026-12-14). Fase 0 puede arrancar.**
 
+> **Vigencia (2026-12-19):** las decisiones D-30/D-31 (agentes nativos `alh-*`, CLI determinística y split ejecución/configuración) reemplazan la arquitectura de driver/FSM/Orchestrator Go/adapter/brief de D-03, D-06, D-12..D-14 y D-18..D-29, retirada en dev-0043; esas entradas y nombres/rutas legacy (`harness`, `refs/harness`, `local-harness`) se conservan como historia, con las equivalencias actuales en D-30/D-31.
+
 Convención: `[P0]` bloquea el primer código; `[P1]` se decide durante el primer slice; `[P2]` se difiere.
 
 ---
@@ -23,6 +25,8 @@ Convención: `[P0]` bloquea el primer código; `[P1]` se decide durante el prime
 - **Fundamento:** Gentle-AI guarda autoridad en `<git-common-dir>/gentle-ai/reviews` con publicación atómica y sin DB; compartir el common dir hace el store visible para todos los worktrees e inmune a `git clean -x`, checkout y reset. El estado no viaja con el clone (es operativo, no fuente).
 
 ### D-03 — Adapter boundary OpenCode — ✅ RESUELTO
+> *Vigencia:* arquitectura del driver/FSM/Go/adapter/brief reemplazada por D-30/D-31 (retirada en dev-0043); se conserva como historia.
+
 - **Decisión:** driver externo dueño del FSM. Adapter thin con exactamente dos operaciones: `decide(ledger_view, schema) → decision` y `run_role(brief) → handoff`.
 - **`decide`:** llamada HTTP directa, sin sesión de agente: `POST https://opencode.ai/inference/go/openai/v1/chat/completions` con `Authorization: Bearer $OPENCODE_API_KEY` y `model: <id>`. Verificado en docs: Go expone API OpenAI-compatible para clientes externos, además de `/v1/models`, embeddings, systemone y decisions. El harness valida el JSON contra schema y hace un solo repair; si no valida, falla cerrado.
 - **`run_role`:** sesión OpenCode vía server/CLI, con agente, modelo y perfil pinneados. Handoff = artifact + pointer en el prompt, nunca payload libre. El worktree lo crea el harness, no `opencode --worktree`.
@@ -111,30 +115,42 @@ Convención: `[P0]` bloquea el primer código; `[P1]` se decide durante el prime
 - `<run>/conversation.jsonl` append-only; seed puro y canónico; user antes de la llamada, assistant después de validar; decisiones como artifacts + `decision` en el ledger; recovery reconstruye seed + decisiones y falla cerrado si falta; compactación por generación con tombstone (1.5).
 
 ### D-20 — Adapter OpenCode — ✅ RESUELTO
+> *Vigencia:* arquitectura del driver/FSM/Go/adapter/brief reemplazada por D-30/D-31 (retirada en dev-0043); se conserva como historia.
+
 - CLI-first (`opencode run --standalone --format json`) detrás de `runRole()`; handoff en `temp_dir/handoff.json`; un agente OpenCode por rol con `steps`/modelo/variant/permisos; nunca `--auto`; `--standalone` por rol (sin dependencia del service compartido; el server privado carga `OPENCODE_CONFIG_CONTENT`); modelo efectivo y usage verificados contra `session_v2` de `opencode.db` (fail closed); model IDs reales (`strata/strata-qwen4-1m`, `strata/strata-qwen4-256k-p4`).
 
 ### D-21 — Brief producer — ✅ RESUELTO (enmendado por D-28)
+> *Vigencia:* arquitectura del driver/FSM/Go/adapter/brief reemplazada por D-30/D-31 (retirada en dev-0043); se conserva como historia.
+
 - Driver renderiza el brief; `spec_ref` preserva el pedido original textual (artifact persistido al inicio); acceptance criteria del plan pueden ser parafraseados por el Orchestrator (sin check de substring); constraints se pasan verbatim desde la entrada; `known_base_failures` desde baseline gate cacheado por `(base_commit, command_id, env_hash)`; orden de render fijo con golden test.
 - **Detalle completo:** `docs/driver-design.md`.
 
 ### D-22 — Driver 0.8c: Feature/Bugfix loop — ✅ RESUELTO (a implementar)
+> *Vigencia:* arquitectura del driver/FSM/Go/adapter/brief reemplazada por D-30/D-31 (retirada en dev-0043); se conserva como historia.
+
 - **Verifier = estado FSM `VERIFY` (G-01a)** para toda tarea orquestada; el Orchestrator no planifica tareas de verificación. Los planes son unidades de trabajo (builder/researcher/architect).
 - **Clarify diferido:** no hay canal `ask_user` en el CLI headless; ambigüedad → assumptions o `ESCALATE`. Las filas C quedan en la tabla para el setup de la TUI.
 - **Findings sintéticos del gate:** un gate fail se convierte en `{severity:"blocker", issue:"gate failed: <command>", evidence_ref:<seal>}` para alimentar R1/RepairDecision, sin inventar un Verifier.
 - **Próximo slice:** 0.8c (driver Feature/Bugfix + Verifier + repair).
 
 ### D-23 — Tareas read-only del plan (`researcher`/`architect`) — ✅ RESUELTO
+> *Vigencia:* arquitectura del driver/FSM/Go/adapter/brief reemplazada por D-30/D-31 (retirada en dev-0043); se conserva como historia.
+
 - Los planes pueden incluir tareas `researcher`/`architect` además de `builder`; `verifier` sigue prohibido en planes (D-22).
 - Camino FSM dedicado `ADVISORY`: `D-18` (`DISPATCH + task_ready` con `task_advisory_ready` -> `ADVISORY`), `A-01` (`worker_handoff` válido -> `DISPATCH`), `A-02`/`A-03` (`handoff_invalid` retry/escalate). No pasan por baseline, `REPRODUCE`, `BUILD`, `GATE`, `VERIFY` ni `INTEGRATE`/landing.
 - El driver crea un worktree detached del harness en el commit base actual, valida el brief/handoff de rol, guarda el handoff como artifact (`report` JSON) y pasa los handoffs de dependencias directas como `artifacts` a las tareas dependientes (read-only y builder inicial/repair). El resultado expone `advisories[]` separado de `tasks[]` (builders landeados); planes solo-read-only cierran por `D-03b` -> `DONE`.
 - **Implementado:** dev-0032 (FSM, 99 filas) y dev-0033 (driver, 463 tests).
 
 ### D-24 — Tope de `verify` por tarea — ✅ RESUELTO
+> *Vigencia:* arquitectura del driver/FSM/Go/adapter/brief reemplazada por D-30/D-31 (retirada en dev-0043); se conserva como historia.
+
 - El contador `verify` tiene tope **3 por tarea** (verificación inicial + hasta 2 reparaciones en el scope de la tarea); se reinicia al iniciar cada tarea. Excederlo en una tarea falla cerrado con `DriverError` antes de entrar a `VERIFY` (el estado queda en `GATE`).
 - Los demás contadores (`repair`, `handoff_invalid`, `schema_repair`, `replan`, `infra_retry`, `stall`, `transitions`) siguen siendo run-global según `fsm-spec` §6.
 - **Implementado:** dev-0034 (`incrementVerifyCount`, 465 tests).
 
 ### D-25 — Clarify: canal y flujo pre-plan — ✅ RESUELTO (canal + pre-plan)
+> *Vigencia:* arquitectura del driver/FSM/Go/adapter/brief reemplazada por D-30/D-31 (retirada en dev-0043); se conserva como historia.
+
 - **Canal:** interfaz `ClarifyChannel` en `src/driver/clarify.ts`. Por ahora dos implementaciones: terminal interactiva (texto, default e impacto; línea vacía = default; EOF = usuario paró) y rondas scripteadas por JSON (`--answers <archivo>`). La tool de preguntas de OpenCode no es invocable desde el CLI headless actual (el Orchestrator va por HTTP directo a Go y los roles usan `opencode run --standalone` one-shot); cuando el harness corra integrado en OpenCode se agrega una implementación del canal (question tool o mensaje con opciones).
 - **Flujo pre-plan:** el `ambiguity_target` del `TriageDecision` ahora se usa: `high` -> `T-05b` -> `PLAN`; `low`/`medium` -> `T-05a` -> `CLARIFY`. En `CLARIFY` el driver pide `ClarifyDecision` (kind `clarify`), valida target/questions (máx 3)/assumptions/converged, y recorre `C-01 -> AWAIT_USER -> C-03 -> CLARIFY` con respuestas del canal, `C-02` a `PLAN` al converger, `C-04` (timeout high -> `PLAN` con assumptions), `C-05` (timeout low -> `PAUSED`), `C-06` (usuario paró -> `PLAN`) y `C-07a/b` (`no_progress` tras 2 rondas sin cambio de preguntas: assumptions -> `PLAN`, si no `ESCALATE`). Timeout con target `medium` falla cerrado (TODO CL-2 de `core/policies/clarify.yaml`). Un canal ausente cuando hacen falta preguntas falla cerrado.
 - **Epoch:** cada ronda de respuestas aceptada incrementa `constraint_epoch` en 1 y se registra con el evento aditivo `constraint_epoch_changed`; briefs y validación de handoffs usan el epoch vigente (0 si no hubo respuestas).
@@ -142,17 +158,23 @@ Convención: `[P0]` bloquea el primer código; `[P1]` se decide durante el prime
 - **Implementado:** dev-0035 (canal) y dev-0036 (driver/CLI/ledger, 514 tests).
 
 ### D-26 — Timeout de role runner — ✅ RESUELTO
+> *Vigencia:* arquitectura del driver/FSM/Go/adapter/brief reemplazada por D-30/D-31 (retirada en dev-0043); se conserva como historia.
+
 - Se elimina el `DEFAULT_RUN_TIMEOUT_MS` de 5 minutos que el adapter aplicaba a `opencode run`: mató un worker sano en el primer smoke real de Feature (arranque en frío del modelo local ~3 min + trabajo normal), contra NG-09 ("no hard quality budget; tiempo es telemetría; safety ceiling separado").
 - Por defecto el role runner no aplica timeout (espera el exit normal, el `steps` de OpenCode, un error o interrupción del SO/usuario). Un caller puede pasar un deadline explícito con `--role-timeout-ms <ms>` (`WiringInput.roleTimeoutMs`), validado como entero positivo; se forwardea solo si está definido.
 - **Implementado:** dev-0037 (518 tests). El smoke real Feature/Bugfix posterior pasó con `llama/muse-glimmer-1.5` (`dev/probes/0038-real-feature-bugfix-smoke.md`).
 
 ### D-27 — Config de agentes OpenCode V2 y escritura del architect — ✅ RESUELTO
+> *Vigencia:* arquitectura del driver/FSM/Go/adapter/brief reemplazada por D-30/D-31 (retirada en dev-0043); se conserva como historia.
+
 - El fragmento generado por `buildConfigFragment` usa la forma V2 (`agents.<id>` con `system`, `model` con `#variant` si aplica, y `permissions` como reglas ordenadas `{action, resource, effect}`), no los campos legacy `agent`/`permission`/`prompt`/`variant`.
 - `harness-architect` escribe **solo en su `temp_dir`** (donde va `handoff.json`): reglas `edit * deny` → `edit <temp_dir resuelto>/* allow`, `shell * deny`, `subagent * deny`. `temp_dir` ausente o con `*`/`?` falla cerrado. El resto de los roles conserva la intención anterior (builder edit+shell; verifier/researcher solo shell; sin subagents).
 - Verificado con OpenCode v2.3.0 (`opencode debug agents --standalone` y smoke real `real-advisory-1` de researcher + architect con `llama/muse-glimmer-1.5`; `dev/probes/0038-real-feature-bugfix-smoke.md`).
 - **Implementado:** dev-0038 (521 tests). Policy `core/policies/permissions.yaml` `architect-readonly` actualizada a `write: temp_only` (handoff) y `shell: none`.
 
 ### D-28 — Enmienda D-21: los acceptance del plan pueden parafrasear — ✅ RESUELTO
+> *Vigencia:* arquitectura del driver/FSM/Go/adapter/brief reemplazada por D-30/D-31 (retirada en dev-0043); se conserva como historia.
+
 - `spec_ref` sigue siendo el pedido original textual (artifact del request/benchmark spec).
 - El Orchestrator puede redactar los acceptance criteria del plan con sus palabras; el driver **no** exige que aparezcan como substring literal de `spec_ref`. El helper `missingVerbatim` permanece en `src/brief/verbatim.ts` sin cablearse como gate.
 - Motivo: el Go Orchestrator real parafrasea (visto en `real-feature-2`/`real-bugfix-1`) y las constraints pueden venir por flag/entrada sin estar en el texto del request; exigir literalidad requería prompt nuevo + ruta `plan_invalid`/`SCHEMA_REPAIR` sin beneficio para el benchmark.
@@ -160,15 +182,26 @@ Convención: `[P0]` bloquea el primer código; `[P1]` se decide durante el prime
 - **Docs actualizados:** `docs/OPEN-DECISIONS.md` (D-21), `docs/driver-design.md` §6.
 
 ### D-29 — Direct repair loop — ✅ RESUELTO
+> *Vigencia:* arquitectura del driver/FSM/Go/adapter/brief reemplazada por D-30/D-31 (retirada en dev-0043); se conserva como historia.
+
 - `runDirect` ahora implementa la reparación que la spec ya exigía (`G-02`/`G-11`/`G-03`): ante gate fail sube log/seal como artifacts, arma un único batch sintético de blocker (D-22), pide y valida un `RepairDecision` (kind `repair`, `task_id` y `strategy`), transiciona `GATE -> REPAIR -> BUILD` con brief `phase: repair` (`attempt` 2/3, `prior_findings`, artifacts del gate, strategy en contexto) y re-corre el gate. Máximo 2 builds de repair; el tercer fallo escala con `gate_repair_exhausted`. El camino inicial de Direct (brief, `tmp/`, dispatch, landing) queda igual.
 - **Implementado:** dev-0039 (523 tests).
 
-### D-30 — Orchestrator en OpenCode (estilo Gentle AI) — ✅ RESUELTO (reemplazo en curso)
+### D-30 — Orchestrator en OpenCode (estilo Gentle AI) — ✅ RESUELTO (migración completada)
 - **Decisión del usuario:** mover el Orchestrator a OpenCode y reemplazar el driver externo + Orchestrator Go HTTP por agentes OpenCode nativos, siguiendo el patrón de Gentle AI.
-- **Agentes (config global V2 `agents`, `src/opencode/install.ts` + `scripts/install-opencode.ts`):** primario visible `harness-orchestrator` (usa la tool nativa `question` para clarify y `subagent` con allowlist para delegar; no edita archivos) y subagentes ocultos `harness-builder` (single writer), `harness-verifier` (read-only, verdict binding), `harness-researcher` (read-only), `harness-architect` (read-only, sin shell). Prompts nativos en `core/opencode/*.md`; sin protocolo de brief/handoff JSON file para subagentes (OpenCode reenvía la respuesta final al padre). Sin `model`/`steps` en el config (heredan el modelo de la sesión como Gentle AI).
-- **Instalación:** merge idempotente del bloque V2 `agents` en `~/.config/opencode/opencode.json` preservando `agent` legacy, providers/plugins/mcp/default_agent existentes; backup `opencode.json.bak-pre-harness-<ts>` y escritura atómica. Aplicado en la config real (backup `20261219T171639Z`); verificado con `opencode debug agents --standalone` (5 agentes presentes; los 4 workers ocultos; agentes previos intactos). `default_agent` no se cambia todavía.
-- **Pendiente de la migración:** herramientas CLI nativas para gate/sellado/ledger/landing que el orquestador pueda llamar (estilo `gentle-ai review`), retirar el driver externo/FSM/Orchestrator Go y sus tests, y adaptar benchmark/evaluator/TUI al nuevo camino. Hasta terminar, el runtime previo queda en el repo sin ser el camino objetivo.
-- **Implementado:** dev-0042 (567 tests) + config global aplicada.
+- **Resultado (2026-12-19):** migración nativa completada en los slices dev-0043, dev-0044 y dev-0045:
+  - `843d707` `refactor: retire legacy driver and adopt native ledger v2` (dev-0043): retirados driver externo, FSM, Orchestrator Go, adapter y brief/handoff externos; ledger v2 (`run_started`, `gate_sealed`, `landed`, `published`, `run_finished`).
+  - `9fe42c8` `refactor(alh): rename to alh and move OpenCode installer into config CLI` (dev-0044).
+  - `30c4f4c` `feat(cli): add native execution tools for gate, ledger, artifacts, and landing` (dev-0045).
+- **Estado verificado:** 145 tests (`bun test`), typecheck limpio, `python3 core/schemas/validate.py` OK (fallback builtin-subset); `alh config install-open-code` aplicado a la config global real con backup `opencode.json.bak-pre-alh-20261219T175401Z`, y smoke nativo real pasado (`dev/probes/0046-native-alh-smoke.md`).
+- **Vigente:** el detalle de nombres, contrato de agentes y split de ramas está en D-31.
+
+### D-31 — Nombre `alh` y split ejecución / CLI de configuración — ✅ RESUELTO
+- **Decisiones del usuario:** agentes `alh-*` (`alh-orchestrator` primario visible + subagentes ocultos `alh-builder`, `alh-verifier`, `alh-researcher`, `alh-architect`); CLI/binario/proyecto `alh`; `default_agent` sigue siendo `gentle-orchestrator` por ahora.
+- **Rama de ejecución:** prompts nativos en `core/opencode/*.md` + herramientas deterministas de ledger/gate/artifacts/landing/store (`alh ledger|gate|artifact|land|publish|runs|log|status`; store `<git-common-dir>/alh`, gate refs `refs/alh/gates/<tree>`, integración `alh/integration`, landing refs `refs/alh/landing/<task>`). No hay driver/FSM/Go/adapter/brief.
+- **Rama de configuración/management:** instalador `src/config/opencode-install.ts` detrás de `alh config install-open-code` (`--config`, `--core`, `--dry-run`, `--no-backup`; target default `~/.config/opencode/opencode.json`); futuro doctor/diff/apply/providers/models/roles/compaction/TUI según `docs/tui-spec.md` (registro TODO abierto). Esa rama nunca ejecuta sesiones ni toca run state; la de ejecución es dueña de agentes + evidencia determinista.
+- **Benchmark/evaluador:** fuera de ambas ramas (`benchmark/evaluator/` draft; sin build/run real con Docker aún; T08/T09/T10/T11/T30 siguen draft).
+- **Docs legacy:** `docs/driver-design.md`, `docs/fsm-spec.md` y `docs/runtime-spec.md` quedan como referencia histórica con banner de estado.
 
 ---
 

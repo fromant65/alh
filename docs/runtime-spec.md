@@ -1,5 +1,10 @@
 # Runtime specification v0.1 — `harness`
 
+> **Estado: especificación legacy pre-D-30.** El driver/FSM/Go/adapter están
+> retirados (D-30/D-31). Estado y arquitectura vigentes:
+> `docs/NEXT-SESSION.md`; decisiones D-30/D-31 en `docs/OPEN-DECISIONS.md`;
+> rama de configuración/management en `docs/tui-spec.md`.
+
 Estado: **consolidation draft**. No resuelve decisiones abiertas.
 Fecha: 2026-12-13.
 

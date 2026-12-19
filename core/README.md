@@ -2,10 +2,21 @@
 
 This directory is the harness-neutral core. It has no imports from OpenCode or any other runtime.
 
+> **Native execution note (D-30/D-31):** native OpenCode execution prompts
+> live in `core/opencode/*.md`. `core/charters/*.md` plus the older
+> brief/handoff/decisions schemas are legacy reference from the retired
+> external driver, pending cleanup/adaptation.
+
 ## Layout
 
 ```text
 core/
+  opencode/
+    orchestrator.md
+    builder.md
+    verifier.md
+    researcher.md
+    architect.md
   schemas/
     common.v1.json
     task-brief.v1.1.json

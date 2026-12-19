@@ -1,5 +1,10 @@
 # FSM specification v0.1
 
+> **Estado: histórica — superseded por D-30/D-31.** El FSM/driver externo ya
+> no se ejecuta (retirado en dev-0043, `843d707`). Se conserva como
+> referencia histórica; arquitectura vigente en `docs/NEXT-SESSION.md` y
+> `docs/OPEN-DECISIONS.md` (D-30/D-31).
+
 Estado: draft para implementar el driver.  
 Alcance del first slice: **Direct + Feature + Bugfix**. Auto-compact sin children: **milestone 1.5**, al final de fase 1. Children/parallel: fase 2. Research/Review-only y Operate quedan fuera.  
 Principios: el **driver** es dueño del estado y de la transición; el Orchestrator (LLM) emite decisiones estructuradas, nunca estados destino. El estado vive en un ledger append-only; `ctx.storage` es solo cache. Eventos en queue, run-to-completion, single-threaded dispatcher.

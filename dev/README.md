@@ -1,48 +1,84 @@
-# Developing the harness with the harness
+# Developing the harness with `alh`
 
-Dogfooding workflow. The driver does not exist yet, so the orchestrator is the
-main session, the ledger is written through the public `RunLog` API, and the gate
-is run by hand. Everything else follows the same philosophy.
+Dogfooding workflow for slices in this repo. Execution uses the native
+OpenCode agents (D-30/D-31) and the deterministic `alh` CLI; there is no
+external driver, FSM, replay, or transition table.
 
 ## Flow
 
-1. **TRIAGE / PLAN** — the orchestrator writes `dev/tasks/<id>-<slug>.md` with
-   goal, context, scope (allowed paths), non-goals, acceptance and commands.
-2. **DISPATCH** — one clean-context worker receives the brief path and nothing
-   else. If the brief is not self-contained, the brief is wrong.
-3. **BUILD** — the worker implements test-first and returns a structured
-   handoff: status, files, observed RED/GREEN, commands, risks. It never commits.
-4. **GATE** — the orchestrator runs the commands, computes `tree_hash` with git,
-   saves the log, and seals result + hashes into the ledger.
-5. **VERIFY** — only for high-risk slices: a second clean-context worker reviews
-   the diff against the brief and returns a verdict.
-6. **INTEGRATE** — the orchestrator commits with a conventional message and
-   closes the run in the ledger.
+1. **Brief** — write `dev/tasks/<id>-<slug>.md` with goal, verified context,
+   scope (allowed paths), non-goals, acceptance, and commands.
+2. **Worker** — one clean-context worker (for example the `alh-builder`
+   subagent) receives the brief and implements the slice test-first. Workers
+   never commit or push.
+3. **Handoff** — the worker returns a structured handoff: status, files
+   changed, observed RED/GREEN evidence, commands run, risks. `status=done`
+   means ready for the gate, not verified.
+4. **Start run** — from the repo:
 
-## Ledger
+   ```sh
+   alh ledger start --run dev-NNNN --goal "..."
+   ```
 
-Development runs live in the same store as real runs:
+5. **Gate** — run and seal the slice checks:
 
-```
-<git-common-dir>/harness/runs/dev-<id>/events.jsonl
-```
+   ```sh
+   alh gate run --run dev-NNNN --command-id gate.dev -- \
+     sh -c "python3 core/schemas/validate.py && bun test && bun run typecheck"
+   ```
 
-FSM path for a Direct slice:
+6. **Verify seal against the commit** — after the gate passes, commit with a
+   conventional message and compare the seal `tree_hash` with the git tree of
+   the commit (`git rev-parse HEAD^{tree}`); the gated tree and the committed
+   tree must match, otherwise re-run the gate. Optionally re-derive the sealed
+   hashes with:
 
-```
-TRIAGE -> PROFILE -> PLAN -> DISPATCH -> BUILD -> GATE -> INTEGRATE -> DONE
-```
+   ```sh
+   alh gate verify --seal <path> --log <path>
+   ```
 
-The path is recorded with `state_entered` events; `from` must match the current
-state (replay enforces it). Gate logs are kept under
-`<git-common-dir>/harness/runs/dev-<id>/artifacts/`.
+7. **Finish run** —
 
-## What we are allowed to skip
+   ```sh
+   alh ledger finish --run dev-NNNN --outcome done
+   ```
 
-- No automated dispatch: the orchestrator calls the worker by hand.
-- No transition table validation in replay (only `from` continuity).
-- No retries or escalation machinery yet.
-- No Verifier unless a slice is high-risk.
+## CLI and ledger behavior
+
+- Native commands print pretty JSON to stdout and exit 0 when the command
+  completes; the domain outcome (for example a gate `pass`/`fail`/`invalid`)
+  is inside the JSON. Usage/runtime errors go to stderr with exit 1; unknown
+  commands exit 2.
+- `gate run`, `land`, and `publish` require an active run: `run_started`
+  first and no `run_finished`.
+- `gate run` seals the worktree tree, log, test-file set, environment, and
+  cache key. It stores the log (kind `log`) and the seal (kind `evidence`) as
+  artifacts with producer `alh-gate`, and appends `gate_sealed` to the ledger.
+- `gate verify` re-derives tree, test_files, env, cache_key, and log hashes
+  from the seal, log, and worktree.
+- `land` and `publish` record `landed` and `published` events; `publish`
+  takes `--to <branch> --commit <landedCommit>`.
+- Ledger v2 (`v: 2`) events are `run_started`, `gate_sealed`, `landed`,
+  `published`, and `run_finished`, validated strictly (`src/ledger/log.ts`).
+  There are no FSM states, counters, or replay.
+- Store: `<git-common-dir>/alh` (runs under `runs/<id>/events.jsonl`,
+  content-addressed artifacts under the same store). Gate refs live at
+  `refs/alh/gates/<tree>`; integration branch is `alh/integration`; landing
+  refs are `refs/alh/landing/<task>`; worktrees use `ALH_WORKTREE_ROOT` or
+  `$XDG_STATE_HOME/alh/worktrees` (default `~/.local/state/alh/worktrees`).
+
+## Roles
+
+- **Orchestrator** (`alh-orchestrator`): clarifies genuine user decisions
+  with `question`, writes the brief, delegates through the `subagent`
+  allowlist, inspects evidence, and owns conventional commits when the user
+  asks. It does not edit files.
+- **Worker** (`alh-builder`, plus read-only `alh-researcher`/`alh-architect`
+  as needed): clean context per slice, scoped to allowed paths, test-first.
+  The worker never commits or pushes.
+- **Verifier** (`alh-verifier`): optional read-only second clean-context
+  review for high-risk slices; can re-derive gate evidence with
+  `alh gate verify`. Its verdict is binding for that evidence.
 
 ## What we do not skip
 
@@ -53,11 +89,14 @@ state (replay enforces it). Gate logs are kept under
 
 ## Known limitations (accepted for now)
 
-- `runGate` timeouts kill only the direct child process, not its descendants.
-  A test runner could spawn orphans. Revisit when the driver owns process
-  supervision; the seal marks the run `invalid`, so no false proof is kept.
-- The seal JSON is written with a plain write, not temp+rename+fsync. A crash
-  mid-write leaves an unreadable artifact, which the Verifier rejects.
-- Gate refs accumulate one per distinct tree and are never evicted; a
-  `harness gc` will be needed once the store grows.
-
+- A timed-out gate uses `spawnSync` and may kill only the direct child
+  process, not descendants; timeout seals `invalid`, so no false proof is
+  kept. Timeout is opt-in via `--timeout-ms`.
+- Seal JSON is written with a plain write, not temp+rename+fsync. A crash
+  mid-write leaves an unreadable artifact, which readers/verifiers reject.
+- Gate refs accumulate one per distinct tree and are never evicted; a future
+  `alh gc` will be needed once the store grows.
+- The real native smoke has not yet exercised clarify/`question`, `land`/
+  `publish`, or the orchestrator calling `alh` CLI tools directly
+  (`dev/probes/0046-native-alh-smoke.md`); those CLI commands are covered by
+  tests.

@@ -85,6 +85,7 @@ type PendingPreview =
   | {
       kind: "role";
       file: string;
+      beforeSha256: string;
       diff: string;
       warnings: MutationWarning[];
       listScreen: "roles";
@@ -95,6 +96,7 @@ type PendingPreview =
   | {
       kind: "model";
       file: string;
+      beforeSha256: string;
       diff: string;
       warnings: MutationWarning[];
       listScreen: "models";
@@ -105,6 +107,7 @@ type PendingPreview =
   | {
       kind: "provider";
       file: string;
+      beforeSha256: string;
       diff: string;
       warnings: MutationWarning[];
       listScreen: "providers";
@@ -115,7 +118,7 @@ type PendingPreview =
 
 interface RoleStaged {
   modelRef: string;
-  tier: RoleTier;
+  tier: string;
   active: boolean;
 }
 
@@ -145,13 +148,12 @@ function stringValue(value: unknown, fallback = ""): string {
   return String(value);
 }
 
-function toRoleTier(value: string): RoleTier {
-  if (value === "lead" || value === "review" || value === "exec") return value;
-  return "lead";
+function isRoleTier(value: string): value is RoleTier {
+  return value === "lead" || value === "review" || value === "exec";
 }
 
-function cycleTier(tier: RoleTier): RoleTier {
-  const index = VALID_TIERS.indexOf(tier);
+function cycleTier(tier: string): RoleTier {
+  const index = VALID_TIERS.indexOf(tier as RoleTier);
   return VALID_TIERS[(index + 1) % VALID_TIERS.length]!;
 }
 
@@ -192,7 +194,7 @@ export function compactionOptions(
   models: readonly { compaction: string }[],
   current?: string,
 ): string[] {
-  const options: string[] = [];
+  const options: string[] = ["unprofiled"];
   const add = (value: string): void => {
     if (value.length === 0 || options.includes(value)) return;
     options.push(value);
@@ -337,6 +339,22 @@ function visibleListLines(
   return flattened.slice(start, start + available);
 }
 
+function windowLines(
+  lines: readonly RenderLine[],
+  selectedIndex: number,
+  available: number,
+): RenderLine[] {
+  if (available <= 0) return [];
+  if (lines.length <= available) return lines.slice();
+  const selected = clamp(selectedIndex, 0, lines.length - 1);
+  let start = 0;
+  if (selected >= available) {
+    start = selected - available + 1;
+  }
+  start = clamp(start, 0, lines.length - available);
+  return lines.slice(start, start + available);
+}
+
 export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
   const { coreDir } = options;
 
@@ -381,6 +399,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
   let validateResult: CoreValidationResult | null = null;
   let validateScroll = 0;
   let validateMaxScroll = 0;
+  let validateReturnScreen: "home" | "error" = "home";
 
   function clearStatus(): void {
     status = "";
@@ -462,7 +481,10 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     clearStatus();
   }
 
-  function openValidateScreen(): void {
+  function openValidateScreen(
+    returnScreen: "home" | "error" = "home",
+  ): void {
+    validateReturnScreen = returnScreen;
     validateResult = validateCoreDir(coreDir);
     validation = validateResult;
     validateScroll = 0;
@@ -475,7 +497,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     selectedRoleId = role.id;
     roleStaged = {
       modelRef: role.modelRef,
-      tier: toRoleTier(role.tier),
+      tier: role.tier,
       active: role.active,
     };
     roleEditRow = 0;
@@ -600,11 +622,23 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     try {
       let result: MutationResult;
       if (pending.kind === "role") {
-        result = setRole({ ...pending.input, dryRun: false });
+        result = setRole({
+          ...pending.input,
+          dryRun: false,
+          expectedBeforeSha256: pending.beforeSha256,
+        });
       } else if (pending.kind === "model") {
-        result = setModel({ ...pending.input, dryRun: false });
+        result = setModel({
+          ...pending.input,
+          dryRun: false,
+          expectedBeforeSha256: pending.beforeSha256,
+        });
       } else {
-        result = setProviderEnabled({ ...pending.input, dryRun: false });
+        result = setProviderEnabled({
+          ...pending.input,
+          dryRun: false,
+          expectedBeforeSha256: pending.beforeSha256,
+        });
       }
 
       const reloadError = reloadData();
@@ -666,6 +700,11 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       screen = pending.listScreen;
       setStatus(message, reloadError !== null);
     } catch (error) {
+      pendingPreview = null;
+      previewScroll = 0;
+      previewMaxScroll = 0;
+      resetModelSelectorState();
+      screen = pending.editScreen;
       setStatus(messageOf(error), true);
     }
   }
@@ -675,7 +714,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     if (current === undefined || roleStaged === null) return;
     const unchanged =
       roleStaged.modelRef === current.modelRef &&
-      roleStaged.tier === toRoleTier(current.tier) &&
+      roleStaged.tier === current.tier &&
       roleStaged.active === current.active;
     if (unchanged) {
       setStatus("No changes");
@@ -689,7 +728,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     if (roleStaged.modelRef !== current.modelRef) {
       input.model = roleStaged.modelRef;
     }
-    if (roleStaged.tier !== toRoleTier(current.tier)) {
+    if (roleStaged.tier !== current.tier && isRoleTier(roleStaged.tier)) {
       input.tier = roleStaged.tier;
     }
     if (roleStaged.active !== current.active) {
@@ -704,6 +743,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       openPreview({
         kind: "role",
         file: result.file,
+        beforeSha256: result.beforeSha256,
         diff: result.diff,
         warnings: result.warnings ?? [],
         listScreen: "roles",
@@ -746,6 +786,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       openPreview({
         kind: "model",
         file: result.file,
+        beforeSha256: result.beforeSha256,
         diff: result.diff,
         warnings: result.warnings ?? [],
         listScreen: "models",
@@ -780,6 +821,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       openPreview({
         kind: "provider",
         file: result.file,
+        beforeSha256: result.beforeSha256,
         diff: result.diff,
         warnings: result.warnings ?? [],
         listScreen: "providers",
@@ -812,7 +854,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       if (target === "roles") openRolesScreen();
       else if (target === "models") openModelsScreen();
       else if (target === "providers") openProvidersScreen();
-      else openValidateScreen();
+      else openValidateScreen("home");
     }
   }
 
@@ -1208,7 +1250,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       return;
     }
     if (key === "ESCAPE") {
-      screen = "home";
+      screen = validateReturnScreen;
       validateResult = null;
       clearStatus();
       return;
@@ -1220,7 +1262,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
 
   function handleErrorKey(key: string): void {
     if (key === "ENTER") {
-      openValidateScreen();
+      openValidateScreen("error");
       return;
     }
     if (key === "char:q" || key === "ESCAPE") {
@@ -1286,7 +1328,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     handleValidateKey(key);
   }
 
-  function renderHome(columns: number): RenderLine[] {
+  function renderHome(columns: number, available: number): RenderLine[] {
     const lines: RenderLine[] = [
       { text: `Core: ${coreDir}` },
       { text: validationSummary(validation) },
@@ -1301,7 +1343,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     labels.forEach((label, index) => {
       lines.push(rowLine(index === homeIndex, label));
     });
-    return lines;
+    return windowLines(lines, 3 + homeIndex, available);
   }
 
   function renderRoles(columns: number, available: number): RenderLine[] {
@@ -1331,14 +1373,15 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     );
   }
 
-  function renderRoleEdit(): RenderLine[] {
+  function renderRoleEdit(available: number): RenderLine[] {
     if (roleStaged === null) return [{ text: "  (no role selected)" }];
-    return [
+    const lines: RenderLine[] = [
       rowLine(roleEditRow === 0, `Model: ${roleStaged.modelRef}`),
       rowLine(roleEditRow === 1, `Tier: ${roleStaged.tier}`),
       rowLine(roleEditRow === 2, `Active: ${roleStaged.active ? "true" : "false"}`),
       rowLine(roleEditRow === 3, "Preview & apply"),
     ];
+    return windowLines(lines, roleEditRow, available);
   }
 
   function renderModels(columns: number, available: number): RenderLine[] {
@@ -1386,17 +1429,18 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     );
   }
 
-  function renderModelEdit(): RenderLine[] {
+  function renderModelEdit(available: number): RenderLine[] {
     if (modelStaged === null) return [{ text: "  (no model selected)" }];
     const fallbacks =
       modelStaged.fallbacks.length > 0
         ? modelStaged.fallbacks.join(",")
         : "(none)";
-    return [
+    const lines: RenderLine[] = [
       rowLine(modelEditRow === 0, `Compaction: ${modelStaged.compaction}`),
       rowLine(modelEditRow === 1, `Fallbacks: ${fallbacks}`),
       rowLine(modelEditRow === 2, "Preview & apply"),
     ];
+    return windowLines(lines, modelEditRow, available);
   }
 
   function renderProviders(columns: number, available: number): RenderLine[] {
@@ -1415,15 +1459,16 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     );
   }
 
-  function renderProviderEdit(): RenderLine[] {
+  function renderProviderEdit(available: number): RenderLine[] {
     if (providerStaged === null) return [{ text: "  (no provider selected)" }];
-    return [
+    const lines: RenderLine[] = [
       rowLine(
         providerEditRow === 0,
         `Enabled: ${providerStaged.enabled ? "true" : "false"}`,
       ),
       rowLine(providerEditRow === 1, "Preview & apply"),
     ];
+    return windowLines(lines, providerEditRow, available);
   }
 
   function render(): string {
@@ -1453,7 +1498,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     } else if (screen === "home") {
       header = "alh config - Home";
       footer = "UP/DOWN/j/k move  ENTER open  q quit  Ctrl-C exit";
-      body = renderHome(columns);
+      body = renderHome(columns, available);
     } else if (screen === "roles") {
       header = "alh config > Roles";
       footer = "UP/DOWN/j/k move  ENTER edit  ESC back  q quit  Ctrl-C exit";
@@ -1461,7 +1506,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     } else if (screen === "role-edit") {
       header = `alh config > Roles > Edit ${selectedRoleId ?? ""}`;
       footer = "UP/DOWN move  ENTER change  ESC cancel  q quit  Ctrl-C exit";
-      body = renderRoleEdit();
+      body = renderRoleEdit(available);
     } else if (screen === "model-picker") {
       header = "alh config > Roles > Select model";
       footer = "UP/DOWN/j/k move  ENTER select  ESC back  q quit  Ctrl-C exit";
@@ -1483,7 +1528,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       header = `alh config > Models > Edit ${selectedModelId ?? ""}`;
       footer =
         "UP/DOWN move  ENTER choose/apply  ESC cancel  q quit  Ctrl-C exit";
-      body = renderModelEdit();
+      body = renderModelEdit(available);
     } else if (screen === "providers") {
       header = "alh config > Providers";
       footer = "UP/DOWN/j/k move  ENTER edit  ESC back  q quit  Ctrl-C exit";
@@ -1491,7 +1536,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     } else if (screen === "provider-edit") {
       header = `alh config > Providers > Edit ${selectedProviderId ?? ""}`;
       footer = "UP/DOWN move  ENTER toggle/apply  ESC cancel  q quit  Ctrl-C exit";
-      body = renderProviderEdit();
+      body = renderProviderEdit(available);
     } else if (screen === "preview") {
       header = `alh config > Preview ${pendingPreview ? path.basename(pendingPreview.file) : ""}`;
       footer = "UP/DOWN scroll  y apply  n/ESC cancel  q quit  Ctrl-C exit";

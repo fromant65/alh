@@ -47,6 +47,7 @@ export interface MutationOptions {
   backup?: boolean;
   timestamp?: string;
   backupRoot?: string;
+  expectedBeforeSha256?: string;
 }
 
 export interface ReadConfigDocumentResult {
@@ -426,6 +427,16 @@ function loadTargetDocument(
     originalBytes = readFileSync(filePath);
   } catch (error) {
     throw new Error(`cannot read ${filePath}: ${messageOf(error)}`);
+  }
+  const actualSha256 = sha256(originalBytes);
+  if (
+    options.expectedBeforeSha256 !== undefined &&
+    actualSha256 !== options.expectedBeforeSha256
+  ) {
+    throw new Error(
+      `config ${filePath} changed since preview (stale baseline): ` +
+        `expected sha256 ${options.expectedBeforeSha256}, actual sha256 ${actualSha256}`,
+    );
   }
   const originalText = originalBytes.toString("utf8");
   const doc = parseYamlDocument(filePath, originalText);

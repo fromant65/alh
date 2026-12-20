@@ -4,7 +4,6 @@ import {
   accessSync,
   chmodSync,
   constants,
-  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -66,6 +65,7 @@ export interface DockerRunResult {
 
 export interface DockerRunner {
   run(args: string[], options: DockerRunOptions): DockerRunResult;
+  remove?(containerName: string): void;
 }
 
 const IMAGE_DIGEST_PATTERN = /^[^\s@]+@sha256:[a-f0-9]{64}$/;
@@ -287,6 +287,23 @@ export function validateContainerResult(value: unknown): ContainerResult {
   if (record.error !== undefined && typeof record.error !== "string") {
     throw new Error("Container result error must be a string");
   }
+  let integrityViolations: string[] | undefined;
+  if (record.integrity_violations !== undefined) {
+    if (
+      !Array.isArray(record.integrity_violations) ||
+      record.integrity_violations.length === 0
+    ) {
+      throw new Error("Container result integrity_violations must be a non-empty array");
+    }
+    integrityViolations = record.integrity_violations.map((entry, index) => {
+      if (typeof entry !== "string" || entry.trim().length === 0) {
+        throw new Error(
+          `Container result integrity_violations[${index}] must be a non-empty string`,
+        );
+      }
+      return entry;
+    });
+  }
   if (!Array.isArray(record.commands)) {
     throw new Error("Container result commands must be an array");
   }
@@ -359,6 +376,11 @@ export function validateContainerResult(value: unknown): ContainerResult {
     if (record.error !== undefined) {
       throw new Error("Container result with gate pass must not include error");
     }
+    if (integrityViolations !== undefined) {
+      throw new Error(
+        "Container result with gate pass must not include integrity_violations",
+      );
+    }
     if (commands.length === 0) {
       throw new Error("Container result with gate pass must include commands");
     }
@@ -367,9 +389,10 @@ export function validateContainerResult(value: unknown): ContainerResult {
     }
   } else {
     if (commands.length === 0) {
-      throw new Error("Container result with gate fail must include commands");
-    }
-    if (
+      if (integrityViolations === undefined) {
+        throw new Error("Container result with gate fail must include commands");
+      }
+    } else if (
       !commands.some(
         (command) => command.exit_code !== 0 || command.error !== undefined,
       )
@@ -399,38 +422,50 @@ function assertSafeMountPath(label: string, value: string): void {
 
 export function buildDockerArgs(
   input: EvaluationInput,
-  paths: { inputDir: string; outputDir: string },
+  paths: { inputDir: string; outputDir?: string },
 ): string[] {
   assertSafeMountPath("inputDir", paths.inputDir);
-  assertSafeMountPath("outputDir", paths.outputDir);
-  if (path.resolve(paths.inputDir) === path.resolve(paths.outputDir)) {
-    throw new Error("Unsafe docker mount paths: inputDir and outputDir must differ");
+  if (paths.outputDir !== undefined) {
+    assertSafeMountPath("outputDir", paths.outputDir);
+    if (path.resolve(paths.inputDir) === path.resolve(paths.outputDir)) {
+      throw new Error("Unsafe docker mount paths: inputDir and outputDir must differ");
+    }
   }
-  const user = input.container_user ?? "65534:65534";
-  if (!isValidContainerUser(user)) {
+  const commandUser = input.container_user ?? "65534:65534";
+  if (!isValidContainerUser(commandUser)) {
     throw new Error("Invalid container_user for docker run: must be non-root numeric uid:gid");
   }
+  const containerName = `alh-eval-${randomUUID()}`;
 
+  // The entrypoint stays root so it can read root-only hidden sources and drop
+  // gate commands to EVALUATOR_COMMAND_USER. Task images must COPY hidden tests
+  // and chown/chmod /evaluator/hidden to root-only before use.
   const args: string[] = [
     "run",
     "--rm",
+    "--name",
+    containerName,
     "--network",
     "none",
     "--read-only",
     "--cap-drop",
     "ALL",
+    "--cap-add",
+    "SETUID",
+    "--cap-add",
+    "SETGID",
+    "--cap-add",
+    "CHOWN",
     "--security-opt",
     "no-new-privileges",
-    "--user",
-    user,
+    "--env",
+    `EVALUATOR_COMMAND_USER=${commandUser}`,
     "--tmpfs",
-    "/workspace:rw,nosuid,nodev",
+    "/workspace:rw,nosuid,nodev,size=512m",
     "--tmpfs",
-    "/tmp:rw,nosuid,nodev",
+    "/tmp:rw,nosuid,nodev,size=128m",
     "--mount",
     `type=bind,source=${paths.inputDir},target=/input,readonly`,
-    "--mount",
-    `type=bind,source=${paths.outputDir},target=/output`,
   ];
   if (input.memory_mb !== undefined) args.push("--memory", `${input.memory_mb}m`);
   if (input.cpus !== undefined) args.push("--cpus", String(input.cpus));
@@ -459,6 +494,18 @@ export const defaultDockerRunner: DockerRunner = {
     }
     return runResult;
   },
+  remove(containerName: string): void {
+    if (
+      typeof containerName !== "string" ||
+      !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(containerName)
+    ) {
+      throw new Error("Invalid container name for docker rm -f");
+    }
+    spawnSync("docker", ["rm", "-f", containerName], {
+      encoding: "utf8",
+      stdio: "ignore",
+    });
+  },
 };
 
 export function writeEvaluatorResult(result: EvaluatorResult, outputDir: string): string {
@@ -478,6 +525,13 @@ export function writeEvaluatorResult(result: EvaluatorResult, outputDir: string)
     throw error;
   }
   return target;
+}
+
+function containerNameFromArgs(args: readonly string[]): string | undefined {
+  const index = args.indexOf("--name");
+  if (index === -1) return undefined;
+  const name = args[index + 1];
+  return typeof name === "string" && name.length > 0 ? name : undefined;
 }
 
 export function runEvaluator(
@@ -508,11 +562,8 @@ export function runEvaluator(
     try {
       tempRoot = mkdtempSync(path.join(tmpdir(), "harness-evaluator-"));
       const inputDir = path.join(tempRoot, "input");
-      const outDir = path.join(tempRoot, "out");
       mkdirSync(inputDir, { recursive: true });
-      mkdirSync(outDir, { recursive: true });
       chmodSync(inputDir, 0o755);
-      chmodSync(outDir, 0o777);
 
       const patchBytes = readFileSync(path.resolve(validated.patch_path));
       patchSha = sha256Hex(patchBytes);
@@ -520,14 +571,17 @@ export function runEvaluator(
       writeFileSync(patchCopy, patchBytes, { mode: 0o444 });
       chmodSync(patchCopy, 0o444);
 
-      const args = dockerArgsBuilder(validated, { inputDir, outputDir: outDir });
+      const args = dockerArgsBuilder(validated, { inputDir });
+      const containerName = containerNameFromArgs(args);
       const dockerOptions: DockerRunOptions =
         validated.timeout_ms !== undefined ? { timeoutMs: validated.timeout_ms } : {};
 
       let runResult: DockerRunResult | undefined;
+      let needsCleanup = false;
       try {
         runResult = runner.run(args, dockerOptions);
       } catch (runnerError) {
+        needsCleanup = true;
         error = {
           kind: "docker",
           message: `Docker runner failed: ${messageOf(runnerError)}`,
@@ -540,6 +594,9 @@ export function runEvaluator(
           (typeof runResult.error === "string" && /ETIMEDOUT/.test(runResult.error));
         container.exit_code = runResult.status ?? null;
         container.timed_out = timedOut;
+        if (timedOut || runResult.error !== undefined || runResult.status !== 0) {
+          needsCleanup = true;
+        }
 
         if (timedOut) {
           const detail =
@@ -557,13 +614,11 @@ export function runEvaluator(
             message: `Docker run exited with status ${String(runResult.status)}${detail}`,
           };
         } else {
-          const resultPath = path.join(outDir, "result.json");
           try {
-            const resultStat = lstatSync(resultPath);
-            if (!resultStat.isFile()) {
-              throw new Error("container result.json is not a regular file");
+            const rawResult = runResult.stdout;
+            if (typeof rawResult !== "string" || rawResult.trim().length === 0) {
+              throw new Error("container stdout result is empty");
             }
-            const rawResult = readFileSync(resultPath, "utf8");
             const parsed: unknown = JSON.parse(rawResult);
             inner = validateContainerResult(parsed);
             gateResult = inner.gate;
@@ -579,6 +634,16 @@ export function runEvaluator(
           }
         }
       }
+
+      if (needsCleanup && containerName !== undefined) {
+        // Clean exits are removed by `--rm`; timed-out/failed CLI runs need an
+        // explicit `docker rm -f` because killing the CLI can orphan the container.
+        try {
+          runner.remove?.(containerName);
+        } catch {
+          // Container cleanup is best-effort and must not mask the result.
+        }
+      }
     } catch (setupError) {
       error = {
         kind: "io",
@@ -590,7 +655,11 @@ export function runEvaluator(
     }
   } finally {
     if (tempRoot !== undefined) {
-      rmSync(tempRoot, { recursive: true, force: true });
+      try {
+        rmSync(tempRoot, { recursive: true, force: true });
+      } catch {
+        // Temp cleanup must never skip writing evaluator_result.json.
+      }
     }
   }
 

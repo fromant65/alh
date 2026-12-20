@@ -42,6 +42,29 @@ function runGitText(
   }
 }
 
+function runGitTextWithInput(
+  worktree: string,
+  args: readonly string[],
+  input: string,
+  env?: Record<string, string>,
+): string {
+  try {
+    return execFileSync("git", args, {
+      cwd: worktree,
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "pipe"],
+      input,
+      maxBuffer: GIT_MAX_BUFFER,
+      env: env === undefined ? process.env : { ...process.env, ...env },
+    });
+  } catch (error) {
+    const stderr = stderrOf(error);
+    throw new Error(
+      `git ${args.join(" ")} failed in ${worktree}${stderr === "" ? "" : `: ${stderr}`}`,
+    );
+  }
+}
+
 function runGitBuffer(worktree: string, args: readonly string[]): Buffer {
   try {
     return execFileSync("git", args, {
@@ -55,6 +78,39 @@ function runGitBuffer(worktree: string, args: readonly string[]): Buffer {
       `git ${args.join(" ")} failed in ${worktree}${stderr === "" ? "" : `: ${stderr}`}`,
     );
   }
+}
+
+const SECRET_DIRECTORY_SEGMENTS = new Set([
+  ".ssh",
+  ".aws",
+  ".gnupg",
+  "secrets",
+  "credentials",
+]);
+
+/** Untracked additions matching these conservative secret/backup patterns are
+ *  excluded from the snapshot before write-tree. Tracked base files are never
+ *  removed, even when their names match (e.g. a committed `.env`). */
+function isExcludedUntrackedPath(relPath: string): boolean {
+  const segments = relPath.split("/");
+  const base = segments[segments.length - 1] ?? "";
+  if (base === ".env") return true;
+  if (base.startsWith(".env.") && base !== ".env.example") return true;
+  if (/\.(?:pem|key|p12|pfx)$/.test(base)) return true;
+  if (base.includes("id_rsa") || base.includes("id_ed25519")) return true;
+  if (/\.bak-pre-alh-/.test(base)) return true;
+  if (
+    base === ".git-credentials" ||
+    base === ".netrc" ||
+    base === ".npmrc" ||
+    base === ".pypirc"
+  ) {
+    return true;
+  }
+  if (segments.slice(0, -1).some((segment) => SECRET_DIRECTORY_SEGMENTS.has(segment))) {
+    return true;
+  }
+  return segments.slice(0, -1).some((segment) => /\.bak-pre-alh-/.test(segment));
 }
 
 /** Snapshot a worktree as a binary-safe patch plus provenance hashes.
@@ -87,6 +143,27 @@ export function createWorktreePatch(input: {
     const indexFile = path.join(indexDir, "index");
     const env = { GIT_INDEX_FILE: indexFile };
     runGitText(worktree, ["add", "-A"], env);
+
+    const basePaths = new Set(
+      runGitText(worktree, ["ls-tree", "-r", "--name-only", "-z", baseCommit])
+        .split("\0")
+        .filter((entry) => entry !== ""),
+    );
+    const stagedPaths = runGitText(worktree, ["ls-files", "--cached", "-z"], env)
+      .split("\0")
+      .filter((entry) => entry !== "");
+    const excludedPaths = stagedPaths.filter(
+      (entry) => !basePaths.has(entry) && isExcludedUntrackedPath(entry),
+    );
+    if (excludedPaths.length > 0) {
+      runGitTextWithInput(
+        worktree,
+        ["update-index", "--force-remove", "-z", "--stdin"],
+        `${excludedPaths.join("\0")}\0`,
+        env,
+      );
+    }
+
     const treeHash = runGitText(worktree, ["write-tree"], env).trim();
     const patch = new Uint8Array(
       runGitBuffer(worktree, [

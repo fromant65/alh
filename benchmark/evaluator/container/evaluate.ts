@@ -1,11 +1,15 @@
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
+  chmodSync,
   copyFileSync,
   cpSync,
+  lchownSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -54,6 +58,7 @@ export interface ContainerResult {
   ended_at: string;
   duration_ms: number;
   error?: string;
+  integrity_violations?: string[];
 }
 
 interface ValidatedCommand {
@@ -64,6 +69,7 @@ interface ValidatedCommand {
 
 interface ValidatedHiddenCopy {
   sourcePath: string;
+  sourceLabel: string;
   targetPath: string;
   targetLabel: string;
 }
@@ -75,6 +81,348 @@ interface ValidatedGate {
 }
 
 const GIT_MAX_BUFFER = 256 * 1024 * 1024;
+
+const TEST_DIR_SEGMENTS = new Set(["tests", "test", "__tests__", "spec"]);
+
+const TEST_INFRA_BASENAMES = new Set([
+  "package.json",
+  "bunfig.toml",
+  ".bunfig.toml",
+  "tsconfig.json",
+  "bun.lock",
+  "bun.lockb",
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "go.sum",
+  "Cargo.lock",
+  "uv.lock",
+  "poetry.lock",
+  "Pipfile.lock",
+  "Gemfile.lock",
+  "pytest.ini",
+  "conftest.py",
+  "tox.ini",
+  ".gitlab-ci.yml",
+  "azure-pipelines.yml",
+]);
+
+const TEST_INFRA_PREFIXES = [
+  "jest.config.",
+  "vitest.config.",
+  "jest.setup.",
+  "vitest.setup.",
+  "setupTests.",
+  "karma.conf.",
+  ".mocharc",
+];
+
+const COMMAND_USER_PATTERN = /^([0-9]+):([0-9]+)$/;
+const DEFAULT_COMMAND_USER = "65534:65534";
+
+interface CommandIdentity {
+  uid: number;
+  gid: number;
+}
+
+interface IntegrityEntry {
+  kind: "file" | "symlink" | "other";
+  mode: number;
+  hash?: string;
+  target?: string;
+}
+
+interface IntegrityBaseline {
+  tests: Map<string, IntegrityEntry>;
+  infra: Map<string, IntegrityEntry>;
+}
+
+interface WorkspaceEntry {
+  rel: string;
+  abs: string;
+  kind: "file" | "symlink" | "other";
+  mode: number;
+}
+
+function isTestFilePath(relPath: string): boolean {
+  const segments = relPath.split("/");
+  const base = segments[segments.length - 1] ?? "";
+  if (segments.slice(0, -1).some((segment) => TEST_DIR_SEGMENTS.has(segment))) {
+    return true;
+  }
+  if (/\.(?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs)$/.test(base)) return true;
+  if (base.endsWith("_test.go")) return true;
+  if (base.endsWith(".py") && (base.startsWith("test_") || base.endsWith("_test.py"))) {
+    return true;
+  }
+  if (base.endsWith(".rs") && (base.startsWith("test_") || base.endsWith("_test.rs"))) {
+    return true;
+  }
+  if (base.endsWith("Test.java") || base.endsWith("Tests.java")) return true;
+  if (base.endsWith("_test.rb") || base.endsWith("_spec.rb")) return true;
+  return false;
+}
+
+function isTestInfrastructurePath(relPath: string): boolean {
+  const segments = relPath.split("/");
+  const base = segments[segments.length - 1] ?? "";
+  if (TEST_INFRA_BASENAMES.has(base)) return true;
+  if (TEST_INFRA_PREFIXES.some((prefix) => base.startsWith(prefix))) return true;
+  for (let index = 0; index < segments.length - 1; index += 1) {
+    if (
+      segments[index] === ".github" &&
+      segments[index + 1] === "workflows" &&
+      index + 2 < segments.length
+    ) {
+      return true;
+    }
+    if (segments[index] === ".circleci" && index + 1 < segments.length) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function listWorkspaceEntries(root: string): WorkspaceEntry[] {
+  const entries: WorkspaceEntry[] = [];
+  const visit = (dirAbs: string, relPrefix: string): void => {
+    for (const name of readdirSync(dirAbs).sort()) {
+      if (name === ".git") continue;
+      const abs = path.join(dirAbs, name);
+      const rel = relPrefix === "" ? name : `${relPrefix}/${name}`;
+      const stat = lstatSync(abs);
+      if (stat.isDirectory()) {
+        visit(abs, rel);
+      } else if (stat.isSymbolicLink()) {
+        entries.push({ rel, abs, kind: "symlink", mode: stat.mode & 0o7777 });
+      } else if (stat.isFile()) {
+        entries.push({ rel, abs, kind: "file", mode: stat.mode & 0o7777 });
+      } else {
+        entries.push({ rel, abs, kind: "other", mode: stat.mode & 0o7777 });
+      }
+    }
+  };
+  visit(root, "");
+  return entries;
+}
+
+function recordIntegrityEntry(entry: WorkspaceEntry): IntegrityEntry {
+  if (entry.kind === "file") {
+    const hash = createHash("sha256").update(readFileSync(entry.abs)).digest("hex");
+    return { kind: "file", mode: entry.mode, hash };
+  }
+  if (entry.kind === "symlink") {
+    return { kind: "symlink", mode: entry.mode, target: readlinkSync(entry.abs) };
+  }
+  return { kind: "other", mode: entry.mode };
+}
+
+function scanIntegrityBaseline(workspaceRoot: string): IntegrityBaseline {
+  const baseline: IntegrityBaseline = {
+    tests: new Map<string, IntegrityEntry>(),
+    infra: new Map<string, IntegrityEntry>(),
+  };
+  for (const entry of listWorkspaceEntries(workspaceRoot)) {
+    const isTest = isTestFilePath(entry.rel);
+    const isInfra = isTestInfrastructurePath(entry.rel);
+    if (!isTest && !isInfra) continue;
+    const record = recordIntegrityEntry(entry);
+    if (isTest) baseline.tests.set(entry.rel, record);
+    if (isInfra) baseline.infra.set(entry.rel, record);
+  }
+  return baseline;
+}
+
+function integrityRecordsEqual(left: IntegrityEntry, right: IntegrityEntry): boolean {
+  return (
+    left.kind === right.kind &&
+    left.mode === right.mode &&
+    left.hash === right.hash &&
+    left.target === right.target
+  );
+}
+
+function currentIntegrityEntry(absPath: string): IntegrityEntry | "directory" | undefined {
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(absPath);
+  } catch {
+    return undefined;
+  }
+  if (stat.isDirectory()) return "directory";
+  const mode = stat.mode & 0o7777;
+  if (stat.isSymbolicLink()) {
+    return { kind: "symlink", mode, target: readlinkSync(absPath) };
+  }
+  if (stat.isFile()) {
+    const hash = createHash("sha256").update(readFileSync(absPath)).digest("hex");
+    return { kind: "file", mode, hash };
+  }
+  return { kind: "other", mode };
+}
+
+function findIntegrityViolations(
+  baseline: IntegrityBaseline,
+  workspaceRoot: string,
+): string[] {
+  const violations: string[] = [];
+  for (const rel of [...baseline.tests.keys()].sort()) {
+    const expected = baseline.tests.get(rel);
+    if (expected === undefined) continue;
+    const absPath = path.join(workspaceRoot, ...rel.split("/"));
+    const actual = currentIntegrityEntry(absPath);
+    if (actual === undefined) {
+      violations.push(`existing test file missing: ${rel}`);
+    } else if (actual === "directory") {
+      violations.push(`existing test file is no longer a regular file: ${rel}`);
+    } else if (expected.kind === "file" && actual.kind !== "file") {
+      violations.push(`existing test file is no longer a regular file: ${rel}`);
+    } else if (!integrityRecordsEqual(expected, actual)) {
+      violations.push(`existing test file modified: ${rel}`);
+    }
+  }
+
+  for (const rel of [...baseline.infra.keys()].sort()) {
+    const expected = baseline.infra.get(rel);
+    if (expected === undefined) continue;
+    const absPath = path.join(workspaceRoot, ...rel.split("/"));
+    const actual = currentIntegrityEntry(absPath);
+    if (actual === undefined) {
+      violations.push(`test infrastructure missing: ${rel}`);
+    } else if (actual === "directory") {
+      violations.push(`test infrastructure modified: ${rel}`);
+    } else if (!integrityRecordsEqual(expected, actual)) {
+      violations.push(`test infrastructure modified: ${rel}`);
+    }
+  }
+
+  for (const entry of listWorkspaceEntries(workspaceRoot)) {
+    if (isTestInfrastructurePath(entry.rel) && !baseline.infra.has(entry.rel)) {
+      violations.push(`test infrastructure added: ${entry.rel}`);
+    }
+  }
+  return violations;
+}
+
+function parseCommandIdentity(env: Record<string, string | undefined>): CommandIdentity {
+  const raw = env.EVALUATOR_COMMAND_USER ?? DEFAULT_COMMAND_USER;
+  const match = COMMAND_USER_PATTERN.exec(raw);
+  if (match !== null) {
+    const uid = Number(match[1]);
+    const gid = Number(match[2]);
+    if (
+      Number.isSafeInteger(uid) &&
+      Number.isSafeInteger(gid) &&
+      uid !== 0
+    ) {
+      return { uid, gid };
+    }
+  }
+  throw new Error("EVALUATOR_COMMAND_USER must be a non-root numeric uid:gid");
+}
+
+function isRootProcess(): boolean {
+  return typeof process.getuid === "function" && process.getuid() === 0;
+}
+
+/** Root entrypoint preparation: task images must COPY hidden tests and then
+ *  `chown -R root:root /evaluator/hidden && chmod -R go-rwx /evaluator/hidden`
+ *  so the untrusted child identity cannot read hidden sources directly. */
+function assertRootHiddenSourceProtection(
+  config: ValidatedGate,
+  evaluatorDir: string,
+): void {
+  const hiddenDirs = [path.join(evaluatorDir, "hidden")];
+  const defaultHiddenDir = path.resolve("/evaluator/hidden");
+  if (path.resolve(hiddenDirs[0] ?? "") !== defaultHiddenDir) {
+    hiddenDirs.push(defaultHiddenDir);
+  }
+  for (const hiddenDir of hiddenDirs) {
+    let stat: ReturnType<typeof lstatSync>;
+    try {
+      stat = lstatSync(hiddenDir);
+    } catch {
+      continue;
+    }
+    if (!stat.isDirectory()) {
+      throw new Error(
+        `Hidden test source protection failed: ${hiddenDir} must be a directory`,
+      );
+    }
+    if (stat.uid !== 0) {
+      throw new Error(
+        `Hidden test source protection failed: ${hiddenDir} must be owned by root`,
+      );
+    }
+    if ((stat.mode & 0o077) !== 0) {
+      throw new Error(
+        `Hidden test source protection failed: ${hiddenDir} must not be group/other accessible`,
+      );
+    }
+  }
+  for (const copy of config.hiddenTests) {
+    let stat: ReturnType<typeof statSync>;
+    try {
+      stat = statSync(copy.sourcePath);
+    } catch (error) {
+      throw new Error(
+        `Hidden test source protection failed for ${copy.sourceLabel}: ${messageOf(error)}`,
+      );
+    }
+    if (!stat.isFile()) {
+      throw new Error(
+        `Hidden test source protection failed: ${copy.sourceLabel} must be a regular file`,
+      );
+    }
+    if (stat.uid !== 0) {
+      throw new Error(
+        `Hidden test source protection failed: ${copy.sourceLabel} must be owned by root`,
+      );
+    }
+    if ((stat.mode & 0o077) !== 0) {
+      throw new Error(
+        `Hidden test source protection failed: ${copy.sourceLabel} must not be group/other accessible`,
+      );
+    }
+  }
+}
+
+function restrictHiddenSourcesForNonRoot(config: ValidatedGate): void {
+  const seen = new Set<string>();
+  for (const copy of config.hiddenTests) {
+    if (seen.has(copy.sourcePath)) continue;
+    seen.add(copy.sourcePath);
+    try {
+      chmodSync(copy.sourcePath, 0o000);
+    } catch (error) {
+      throw new Error(
+        `Failed to restrict hidden test source ${copy.sourceLabel}: ${messageOf(error)}`,
+      );
+    }
+  }
+}
+
+function prepareWorkspaceOwnershipForChild(
+  workspaceRoot: string,
+  identity: CommandIdentity,
+): void {
+  const visit = (absPath: string): void => {
+    const stat = lstatSync(absPath);
+    lchownSync(absPath, identity.uid, identity.gid);
+    if (stat.isSymbolicLink()) return;
+    if (stat.isDirectory()) {
+      const mode = stat.mode & 0o7777;
+      if ((mode & 0o700) !== 0o700) chmodSync(absPath, mode | 0o700);
+      for (const name of readdirSync(absPath)) {
+        visit(path.join(absPath, name));
+      }
+    } else if (stat.isFile()) {
+      const mode = stat.mode & 0o7777;
+      if ((mode & 0o600) !== 0o600) chmodSync(absPath, mode | 0o600);
+    }
+  };
+  visit(workspaceRoot);
+}
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -236,7 +584,12 @@ function parseGateConfig(
           `hidden_tests[${index}].target must not be under .git: ${entry.target}`,
         );
       }
-      return { sourcePath, targetPath, targetLabel: entry.target };
+      return {
+        sourcePath,
+        sourceLabel: entry.source,
+        targetPath,
+        targetLabel: entry.target,
+      };
     });
   }
 
@@ -298,6 +651,7 @@ function copyHiddenTest(copy: ValidatedHiddenCopy, workspaceRoot: string): void 
     }
   }
   copyFileSync(copy.sourcePath, copy.targetPath);
+  chmodSync(copy.targetPath, 0o644);
 }
 
 function lstatIfExists(filePath: string): ReturnType<typeof lstatSync> | undefined {
@@ -314,13 +668,21 @@ export function runContainerEvaluation(options?: {
   evaluatorDir?: string;
   workspaceDir?: string;
   env?: Record<string, string | undefined>;
+  writeResultFile?: boolean;
 }): ContainerResult {
   const inputDir = path.resolve(options?.inputDir ?? "/input");
   const outputDir = path.resolve(options?.outputDir ?? "/output");
   const evaluatorDir = path.resolve(options?.evaluatorDir ?? "/evaluator");
   const workspaceDir = path.resolve(options?.workspaceDir ?? "/workspace/repo");
   const envSource = options?.env ?? process.env;
+  const writeResultFile = options?.writeResultFile ?? true;
+  const commandIdentity = parseCommandIdentity(envSource);
+  const isRoot = isRootProcess();
   const minimalEnv = minimalEnvironment(envSource);
+  const persistResult = (result: ContainerResult): ContainerResult => {
+    if (writeResultFile) writeContainerResult(outputDir, result);
+    return result;
+  };
 
   const startedMs = Date.now();
   const startedAt = new Date(startedMs).toISOString();
@@ -347,7 +709,7 @@ export function runContainerEvaluation(options?: {
 
   rmSync(workspaceDir, { recursive: true, force: true });
   mkdirSync(workspaceDir, { recursive: true });
-  cpSync(baseDir, workspaceDir, { recursive: true });
+  cpSync(baseDir, workspaceDir, { recursive: true, verbatimSymlinks: true });
 
   const headResult = spawnSync("git", ["-C", workspaceDir, "rev-parse", "HEAD"], {
     encoding: "utf8",
@@ -367,6 +729,8 @@ export function runContainerEvaluation(options?: {
       `Base checkout HEAD ${head} does not match gate.json base_commit ${config.base_commit}`,
     );
   }
+
+  const baselineIntegrity = scanIntegrityBaseline(workspaceDir);
 
   const patchPath = path.join(inputDir, "patch.diff");
   let patchBytes: Buffer;
@@ -411,13 +775,40 @@ export function runContainerEvaluation(options?: {
         duration_ms: endedMs - startedMs,
         error: `git apply failed: ${detail}`,
       };
-      writeContainerResult(outputDir, failed);
-      return failed;
+      return persistResult(failed);
     }
+  }
+
+  const integrityViolations = findIntegrityViolations(baselineIntegrity, workspaceDir);
+  if (integrityViolations.length > 0) {
+    const endedMs = Math.max(startedMs, Date.now());
+    const integrityFailed: ContainerResult = {
+      version: 1,
+      gate: "fail",
+      apply: "applied",
+      base_commit: config.base_commit,
+      commands: [],
+      started_at: startedAt,
+      ended_at: new Date(endedMs).toISOString(),
+      duration_ms: endedMs - startedMs,
+      error: `test integrity violation: ${integrityViolations.join("; ")}`,
+      integrity_violations: integrityViolations,
+    };
+    return persistResult(integrityFailed);
+  }
+
+  if (isRoot) {
+    assertRootHiddenSourceProtection(config, evaluatorDir);
   }
 
   for (const hiddenCopy of config.hiddenTests) {
     copyHiddenTest(hiddenCopy, workspaceDir);
+  }
+
+  if (isRoot) {
+    prepareWorkspaceOwnershipForChild(workspaceDir, commandIdentity);
+  } else {
+    restrictHiddenSourcesForNonRoot(config);
   }
 
   const commandResults: ContainerCommandResult[] = [];
@@ -434,6 +825,9 @@ export function runContainerEvaluation(options?: {
       env: minimalEnv,
       encoding: "utf8",
       maxBuffer: GIT_MAX_BUFFER,
+      ...(isRoot
+        ? { uid: commandIdentity.uid, gid: commandIdentity.gid }
+        : {}),
     });
     const commandEndMs = Math.max(commandStartMs, Date.now());
     const record: ContainerCommandResult = {
@@ -466,13 +860,13 @@ export function runContainerEvaluation(options?: {
     ended_at: new Date(endedMs).toISOString(),
     duration_ms: endedMs - startedMs,
   };
-  writeContainerResult(outputDir, finalResult);
-  return finalResult;
+  return persistResult(finalResult);
 }
 
 if (import.meta.main) {
   try {
-    runContainerEvaluation();
+    const result = runContainerEvaluation({ writeResultFile: false });
+    process.stdout.write(`${JSON.stringify(result)}\n`);
   } catch (error) {
     console.error(messageOf(error));
     process.exitCode = 1;

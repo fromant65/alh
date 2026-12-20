@@ -2,13 +2,16 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -213,6 +216,96 @@ describe("createWorktreePatch", () => {
       createWorktreePatch({ worktree: repo, baseCommit: "not-a-commit" }),
     ).toThrow(/baseCommit.*commit/i);
   });
+
+  test("excludes untracked secrets and legacy backups while keeping normal files and tracked base files", () => {
+    const repo = initRepo();
+    writeBytes(path.join(repo, ".gitignore"), "ignored/\n");
+    writeBytes(path.join(repo, ".env"), "TRACKED_BASE_ENV=1\n");
+    writeBytes(path.join(repo, "core", "tracked.key"), "base-key\n");
+    const baseCommit = commitAll(repo);
+
+    writeBytes(path.join(repo, "core", "tracked.key"), "changed-key\n");
+    const excluded = [
+      ".env.local",
+      ".env.production",
+      "nested/.env.production",
+      "id_rsa",
+      "keys/id_ed25519",
+      "server.pem",
+      "tls.key",
+      "cert.p12",
+      "cert.pfx",
+      ".ssh/config",
+      "home/.aws/credentials",
+      ".gnupg/key",
+      ".git-credentials",
+      ".netrc",
+      ".npmrc",
+      ".pypirc",
+      "secrets/token.txt",
+      "credentials/token.txt",
+      "core/models.yaml.bak-pre-alh-20261219T000000Z",
+      "nested/notes.txt.bak-pre-alh-old",
+    ];
+    for (const rel of excluded) {
+      writeBytes(path.join(repo, rel), `do not snapshot ${rel}\n`);
+    }
+    writeBytes(path.join(repo, ".env.example"), "EXAMPLE=allowed\n");
+    writeBytes(path.join(repo, "added.txt"), "normal added\n");
+    writeBytes(path.join(repo, "ignored", "data.txt"), "ignored\n");
+
+    const statusBefore = git(repo, "status", "--porcelain");
+    const indexBefore = sha256(readFileSync(path.join(repo, ".git", "index")));
+
+    const result = createWorktreePatch({ worktree: repo, baseCommit });
+
+    expect(git(repo, "status", "--porcelain")).toBe(statusBefore);
+    expect(sha256(readFileSync(path.join(repo, ".git", "index")))).toBe(indexBefore);
+    for (const rel of excluded) {
+      expect(existsSync(path.join(repo, rel)), rel).toBe(true);
+    }
+
+    const patchText = Buffer.from(result.patch).toString("latin1");
+    for (const rel of excluded) {
+      expect(patchText, rel).not.toContain(`diff --git a/${rel} b/${rel}`);
+      expect(patchText, rel).not.toContain(`do not snapshot ${rel}`);
+    }
+
+    const listed = git(repo, "ls-tree", "-r", "--name-only", result.tree_hash)
+      .split("\n")
+      .filter((line) => line !== "");
+    expect(listed).toContain("added.txt");
+    expect(listed).toContain(".env.example");
+    expect(listed).toContain(".env");
+    expect(listed).toContain("core/tracked.key");
+    expect(listed).not.toContain("ignored/data.txt");
+    for (const rel of excluded) {
+      expect(listed, rel).not.toContain(rel);
+    }
+
+    const clone = tempDir("harness-evaluator-clone-");
+    execFileSync("git", ["clone", "-q", repo, clone], {
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    git(clone, "checkout", "-q", baseCommit);
+    const patchFile = path.join(tempDir(), "snapshot.patch");
+    writeFileSync(patchFile, result.patch);
+    git(clone, "apply", "--binary", patchFile);
+
+    expect(readFileSync(path.join(clone, "core", "tracked.key"), "utf8")).toBe(
+      "changed-key\n",
+    );
+    expect(readFileSync(path.join(clone, ".env"), "utf8")).toBe(
+      "TRACKED_BASE_ENV=1\n",
+    );
+    expect(readFileSync(path.join(clone, ".env.example"), "utf8")).toBe(
+      "EXAMPLE=allowed\n",
+    );
+    expect(readFileSync(path.join(clone, "added.txt"), "utf8")).toBe("normal added\n");
+    for (const rel of excluded) {
+      expect(existsSync(path.join(clone, rel)), rel).toBe(false);
+    }
+  });
 });
 
 interface ContainerFixture {
@@ -236,6 +329,8 @@ function setupContainerFixture(options: {
   patchBytes?: Uint8Array;
   writePatch?: boolean;
   hiddenFiles?: Record<string, string>;
+  baseFiles?: Record<string, string>;
+  baseSymlinks?: Record<string, string>;
 } = {}): ContainerFixture {
   const fixtureRoot = tempDir("harness-container-test-");
   const evaluatorDir = path.join(fixtureRoot, "evaluator");
@@ -247,14 +342,26 @@ function setupContainerFixture(options: {
   writeBytes(path.join(baseDir, "sub", "keep.txt"), "keep\n");
   writeBytes(path.join(baseDir, "tracked.txt"), "base\n");
   writeBytes(path.join(baseDir, "delete-me.txt"), "delete\n");
+  for (const [rel, content] of Object.entries(options.baseFiles ?? {})) {
+    writeBytes(path.join(baseDir, rel), content);
+  }
+  for (const [rel, target] of Object.entries(options.baseSymlinks ?? {})) {
+    const linkPath = path.join(baseDir, rel);
+    mkdirSync(path.dirname(linkPath), { recursive: true });
+    symlinkSync(target, linkPath);
+  }
   const baseCommit = commitAll(baseDir);
 
   const hiddenFiles = options.hiddenFiles ?? {
     "hidden/probe.test.ts": "hidden secret\n",
   };
   for (const [rel, content] of Object.entries(hiddenFiles)) {
-    writeBytes(path.join(evaluatorDir, rel), content);
+    const hiddenPath = path.join(evaluatorDir, rel);
+    writeBytes(hiddenPath, content);
+    chmodSync(hiddenPath, 0o600);
   }
+  const hiddenRoot = path.join(evaluatorDir, "hidden");
+  if (existsSync(hiddenRoot)) chmodSync(hiddenRoot, 0o700);
 
   const gate: GateConfig = {
     version: 1,
@@ -650,6 +757,217 @@ describe("runContainerEvaluation", () => {
       /HEAD|base_commit|match/i,
     );
   });
+
+  test("detects existing test and test-infrastructure changes, deletions, additions and type changes without running commands", () => {
+    const fixture = setupContainerFixture({
+      writePatch: false,
+      baseFiles: {
+        "tests/existing.test.ts": "test('existing', () => {})\n",
+        "pkg/existing.spec.js": "test('spec', () => {})\n",
+        "package.json": '{"name":"base"}\n',
+        "vitest.config.ts": "export default {};\n",
+        "tests/regular.test.ts": "test('regular', () => {})\n",
+        "src/other.txt": "other\n",
+      },
+      baseSymlinks: {
+        "tests/link.test.ts": "../src/other.txt",
+      },
+    });
+    const patchBytes = generatePatch(fixture.baseDir, fixture.baseCommit, (work) => {
+      writeBytes(
+        path.join(work, "tests", "existing.test.ts"),
+        "test('weakened', () => {})\n",
+      );
+      rmSync(path.join(work, "pkg", "existing.spec.js"));
+      writeBytes(path.join(work, "package.json"), '{"name":"hacked"}\n');
+      rmSync(path.join(work, "vitest.config.ts"));
+      writeBytes(path.join(work, "bunfig.toml"), 'preload = ["./evil.ts"]\n');
+      rmSync(path.join(work, "tests", "regular.test.ts"));
+      symlinkSync("../src/value.txt", path.join(work, "tests", "regular.test.ts"));
+      rmSync(path.join(work, "tests", "link.test.ts"));
+      symlinkSync("../src/value.txt", path.join(work, "tests", "link.test.ts"));
+      writeBytes(
+        path.join(work, "tests", "new-allowed.test.ts"),
+        "test('new', () => {})\n",
+      );
+    });
+    writeFileSync(path.join(fixture.inputDir, "patch.diff"), patchBytes);
+    writeGate(fixture, {
+      version: 1,
+      base_commit: fixture.baseCommit,
+      commands: [{ id: "must-not-run", argv: ["sh", "-c", "touch ran-marker"] }],
+      hidden_tests: [
+        { source: "hidden/probe.test.ts", target: "tests/hidden/probe.test.ts" },
+      ],
+    });
+
+    const result = runContainerEvaluation(fixture.options);
+
+    expect(result.gate).toBe("fail");
+    expect(result.apply).toBe("applied");
+    expect(result.commands).toEqual([]);
+    expect(result.error).toMatch(/^test integrity violation:/);
+    expect(result.integrity_violations).toBeArray();
+    expect(result.integrity_violations?.length).toBeGreaterThanOrEqual(5);
+    const reasons = (result.integrity_violations ?? []).join("\n");
+    for (const rel of [
+      "tests/existing.test.ts",
+      "pkg/existing.spec.js",
+      "package.json",
+      "vitest.config.ts",
+      "bunfig.toml",
+      "tests/regular.test.ts",
+      "tests/link.test.ts",
+    ]) {
+      expect(reasons, rel).toContain(rel);
+    }
+    expect(reasons).not.toContain("hidden secret");
+    expect(
+      existsSync(path.join(fixture.workspaceDir, "tests", "hidden", "probe.test.ts")),
+    ).toBe(false);
+    expect(existsSync(path.join(fixture.workspaceDir, "ran-marker"))).toBe(false);
+    expect(containerResultFile(fixture)).toEqual(result);
+  });
+
+  test("allows adding new tests while base tests stay unchanged", () => {
+    const fixture = setupContainerFixture({
+      writePatch: false,
+      baseFiles: {
+        "tests/existing.test.ts": "test('existing', () => {})\n",
+      },
+    });
+    const patchBytes = generatePatch(fixture.baseDir, fixture.baseCommit, (work) => {
+      writeBytes(path.join(work, "src", "value.txt"), "after\n");
+      writeBytes(path.join(work, "tests", "new.test.ts"), "test('new', () => {})\n");
+    });
+    writeFileSync(path.join(fixture.inputDir, "patch.diff"), patchBytes);
+    writeGate(fixture, {
+      version: 1,
+      base_commit: fixture.baseCommit,
+      commands: [
+        {
+          id: "new-test-allowed",
+          argv: [
+            "sh",
+            "-c",
+            "grep -q \"new\" tests/new.test.ts && grep -q \"existing\" tests/existing.test.ts",
+          ],
+        },
+      ],
+    });
+
+    const result = runContainerEvaluation(fixture.options);
+
+    expect(result.gate).toBe("pass");
+    expect(result.apply).toBe("applied");
+    expect(result.integrity_violations).toBeUndefined();
+    expect(result.commands).toHaveLength(1);
+    expect(result.commands[0]?.exit_code).toBe(0);
+  });
+
+  test("copies base symlinks verbatim instead of resolving them to the base checkout", () => {
+    const fixture = setupContainerFixture({
+      patchBytes: new Uint8Array(),
+      baseFiles: { "src/link-target.txt": "linked\n" },
+      baseSymlinks: { "link-to-target.txt": "src/link-target.txt" },
+    });
+    writeGate(fixture, {
+      version: 1,
+      base_commit: fixture.baseCommit,
+      commands: [
+        {
+          id: "verbatim-link",
+          argv: [
+            "sh",
+            "-c",
+            'test "$(readlink link-to-target.txt)" = "src/link-target.txt"',
+          ],
+        },
+      ],
+    });
+
+    const result = runContainerEvaluation(fixture.options);
+
+    expect(result.gate).toBe("pass");
+    const workspaceLink = path.join(fixture.workspaceDir, "link-to-target.txt");
+    expect(lstatSync(workspaceLink).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(workspaceLink)).toBe("src/link-target.txt");
+  });
+
+  test("hidden sources are unreadable to commands while workspace copies remain readable", () => {
+    const fixture = setupContainerFixture();
+    const sourcePath = path.join(fixture.evaluatorDir, "hidden", "probe.test.ts");
+    writeGate(fixture, {
+      version: 1,
+      base_commit: fixture.baseCommit,
+      commands: [
+        { id: "read-source", argv: ["sh", "-c", 'cat "$1"', "sh", sourcePath] },
+        {
+          id: "read-workspace-copy",
+          argv: ["sh", "-c", "grep -q 'hidden secret' tests/hidden/probe.test.ts"],
+        },
+      ],
+      hidden_tests: [
+        { source: "hidden/probe.test.ts", target: "tests/hidden/probe.test.ts" },
+      ],
+    });
+
+    const result = runContainerEvaluation(fixture.options);
+
+    expect(result.gate).toBe("fail");
+    expect(result.apply).toBe("applied");
+    expect(result.commands).toHaveLength(2);
+    expect(result.commands[0]?.exit_code).not.toBe(0);
+    expect(result.commands[0]?.stderr).toMatch(/permission denied|cannot open/i);
+    expect(result.commands[1]?.exit_code).toBe(0);
+    const workspaceCopy = path.join(
+      fixture.workspaceDir,
+      "tests",
+      "hidden",
+      "probe.test.ts",
+    );
+    expect(lstatSync(workspaceCopy).mode & 0o777).toBe(0o644);
+    expect(readFileSync(workspaceCopy, "utf8")).toBe("hidden secret\n");
+    const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
+    expect(lstatSync(sourcePath).mode & 0o777).toBe(isRoot ? 0o600 : 0o000);
+    expect(containerResultFile(fixture)).toEqual(result);
+  });
+
+  test("supports skipping result file writes for stdout-based entrypoint runs", () => {
+    const fixture = setupContainerFixture();
+
+    const result = runContainerEvaluation({
+      ...fixture.options,
+      writeResultFile: false,
+    });
+
+    expect(result.gate).toBe("pass");
+    expect(existsSync(path.join(fixture.outputDir, "result.json"))).toBe(false);
+  });
+
+  test("rejects invalid EVALUATOR_COMMAND_USER identities before running commands", () => {
+    for (const value of ["0:0", "0:1000", "nobody", "65534", "-1:2"]) {
+      const fixture = setupContainerFixture();
+      writeGate(fixture, {
+        version: 1,
+        base_commit: fixture.baseCommit,
+        commands: [{ id: "would-run", argv: ["sh", "-c", "touch ran-marker"] }],
+      });
+
+      expect(
+        () =>
+          runContainerEvaluation({
+            ...fixture.options,
+            env: { ...fixture.options.env, EVALUATOR_COMMAND_USER: value },
+          }),
+        value,
+      ).toThrow(/EVALUATOR_COMMAND_USER/);
+      expect(
+        existsSync(path.join(fixture.workspaceDir, "ran-marker")),
+        value,
+      ).toBe(false);
+    }
+  });
 });
 
 function validInnerCommand(
@@ -717,6 +1035,23 @@ function validApplyFailInner(): ContainerResult {
   };
 }
 
+function validIntegrityFailInner(): ContainerResult {
+  const ts = "2026-12-19T00:00:00.000Z";
+  const violations = ["existing test file modified: tests/a.test.ts"];
+  return {
+    version: 1,
+    gate: "fail",
+    apply: "applied",
+    base_commit: "b".repeat(40),
+    commands: [],
+    started_at: ts,
+    ended_at: ts,
+    duration_ms: 3,
+    error: `test integrity violation: ${violations.join("; ")}`,
+    integrity_violations: violations,
+  };
+}
+
 function makeHostFixture(
   patchBytes: Uint8Array = new Uint8Array([0, 1, 2, 255, 100, 105, 102, 102]),
 ): {
@@ -742,6 +1077,7 @@ function makeHostFixture(
 
 class FakeDockerRunner implements DockerRunner {
   readonly calls: Array<{ args: string[]; options: DockerRunOptions }> = [];
+  readonly removed: string[] = [];
 
   constructor(
     private readonly handler: (
@@ -754,6 +1090,19 @@ class FakeDockerRunner implements DockerRunner {
     this.calls.push({ args: [...args], options: { ...options } });
     return this.handler(args, options);
   }
+
+  remove(containerName: string): void {
+    this.removed.push(containerName);
+  }
+}
+
+function innerStdout(result: ContainerResult): string {
+  return `${JSON.stringify(result, null, 2)}\n`;
+}
+
+function containerNameFromArgs(args: string[]): string | undefined {
+  const index = args.indexOf("--name");
+  return index === -1 ? undefined : args[index + 1];
 }
 
 function mountArgs(args: string[]): string[] {
@@ -779,17 +1128,6 @@ function mountSource(mount: string | undefined): string | undefined {
     .split(",")
     .find((part) => part.startsWith(prefix))
     ?.slice(prefix.length);
-}
-
-function outputDirFromArgs(args: string[]): string {
-  const source = mountSource(mountForTarget(args, "/output"));
-  if (source === undefined) throw new Error("fake runner: missing /output mount");
-  return source;
-}
-
-function writeInnerResult(args: string[], value: unknown): void {
-  const outDir = outputDirFromArgs(args);
-  writeFileSync(path.join(outDir, "result.json"), `${JSON.stringify(value, null, 2)}\n`);
 }
 
 function sampleEvaluatorResult(outcome: EvaluatorResult["outcome"]): EvaluatorResult {
@@ -982,7 +1320,7 @@ describe("validateEvaluationInput", () => {
 });
 
 describe("buildDockerArgs", () => {
-  test("builds hardened default args with digest image last and only allowed mounts", () => {
+  test("builds hardened default args with digest image last and only the read-only input mount", () => {
     const fixture = makeHostFixture();
     const input = validateEvaluationInput(fixture.input);
     const inputDir = "/tmp/harness-safe-input";
@@ -991,26 +1329,44 @@ describe("buildDockerArgs", () => {
     const args = buildDockerArgs(input, { inputDir, outputDir });
 
     expect(args.slice(0, 2)).toEqual(["run", "--rm"]);
+    const nameIndex = args.indexOf("--name");
+    expect(nameIndex).toBeGreaterThan(0);
+    expect(args[nameIndex + 1]).toMatch(/^alh-eval-[0-9a-f-]{36}$/);
+    expect(nameIndex).toBeLessThan(args.indexOf(input.image));
     expect(args).toContain("--network");
     expect(args[args.indexOf("--network") + 1]).toBe("none");
     expect(args).toContain("--read-only");
     expect(args[args.indexOf("--cap-drop") + 1]).toBe("ALL");
+    const capAdds = args.flatMap((arg, index) =>
+      arg === "--cap-add" ? [args[index + 1]] : [],
+    );
+    expect(capAdds).toEqual(["SETUID", "SETGID", "CHOWN"]);
     expect(args[args.indexOf("--security-opt") + 1]).toBe("no-new-privileges");
-    expect(args[args.indexOf("--user") + 1]).toBe("65534:65534");
-    expect(args[args.indexOf("--tmpfs") + 1]).toBe("/workspace:rw,nosuid,nodev");
-    const tmpfsIndex = args.indexOf("--tmpfs", args.indexOf("--tmpfs") + 1);
-    expect(args[tmpfsIndex + 1]).toBe("/tmp:rw,nosuid,nodev");
+    expect(args).not.toContain("--user");
+    expect(args[args.indexOf("--env") + 1]).toBe(
+      "EVALUATOR_COMMAND_USER=65534:65534",
+    );
+    const tmpfsValues = args.flatMap((arg, index) =>
+      arg === "--tmpfs" ? [args[index + 1]] : [],
+    );
+    expect(tmpfsValues).toEqual([
+      "/workspace:rw,nosuid,nodev,size=512m",
+      "/tmp:rw,nosuid,nodev,size=128m",
+    ]);
     expect(mountArgs(args)).toEqual([
       `type=bind,source=${inputDir},target=/input,readonly`,
-      `type=bind,source=${outputDir},target=/output`,
     ]);
+    expect(mountForTarget(args, "/output")).toBeUndefined();
     expect(args).not.toContain("--memory");
     expect(args).not.toContain("--cpus");
     expect(args).not.toContain("--pids-limit");
     expect(args.at(-1)).toBe(input.image);
+
+    const second = buildDockerArgs(input, { inputDir, outputDir });
+    expect(second[second.indexOf("--name") + 1]).not.toBe(args[nameIndex + 1]);
   });
 
-  test("includes optional limits and custom non-root user only when provided", () => {
+  test("passes optional limits and custom command user via env instead of --user", () => {
     const fixture = makeHostFixture();
     const input = validateEvaluationInput({
       ...fixture.input,
@@ -1025,7 +1381,10 @@ describe("buildDockerArgs", () => {
       outputDir: "/tmp/harness-safe-output",
     });
 
-    expect(args[args.indexOf("--user") + 1]).toBe("1000:2000");
+    expect(args).not.toContain("--user");
+    expect(args[args.indexOf("--env") + 1]).toBe(
+      "EVALUATOR_COMMAND_USER=1000:2000",
+    );
     expect(args[args.indexOf("--memory") + 1]).toBe("768m");
     expect(args[args.indexOf("--cpus") + 1]).toBe("1.5");
     expect(args[args.indexOf("--pids-limit") + 1]).toBe("128");
@@ -1052,9 +1411,8 @@ describe("buildDockerArgs", () => {
 });
 
 describe("runEvaluator", () => {
-  test("passes inner pass result, copies only patch to temp mounts and writes evaluator_result.json", () => {
+  test("parses inner result from stdout, mounts only the read-only input patch and writes evaluator_result.json", () => {
     const fixture = makeHostFixture();
-    const resultsToWrite = [validPassInner()];
     const agentWorktreeSentinel = tempDir("harness-agent-worktree-");
     let observed:
       | {
@@ -1063,7 +1421,6 @@ describe("runEvaluator", () => {
           outputMount: string | undefined;
           patchBytes: Uint8Array | undefined;
           patchMode: number | undefined;
-          outMode: number | undefined;
           options: DockerRunOptions;
         }
       | undefined;
@@ -1073,7 +1430,6 @@ describe("runEvaluator", () => {
       const inputMount = mountForTarget(args, "/input");
       const outputMount = mountForTarget(args, "/output");
       const inputSource = mountSource(inputMount);
-      const outputSource = mountSource(outputMount);
       observed = {
         mountCount: mounts.length,
         inputMount,
@@ -1086,14 +1442,9 @@ describe("runEvaluator", () => {
           inputSource === undefined
             ? undefined
             : lstatSync(path.join(inputSource, "patch.diff")).mode & 0o777,
-        outMode:
-          outputSource === undefined
-            ? undefined
-            : lstatSync(outputSource).mode & 0o777,
         options,
       };
-      writeInnerResult(args, resultsToWrite[0]);
-      return { status: 0, stdout: "container-out", stderr: "container-err" };
+      return { status: 0, stdout: innerStdout(validPassInner()), stderr: "container-err" };
     });
 
     const result = runEvaluator(fixture.input, { runner });
@@ -1112,16 +1463,16 @@ describe("runEvaluator", () => {
     expect(result.duration_ms).toBeGreaterThanOrEqual(0);
 
     expect(observed).toBeDefined();
-    expect(observed?.mountCount).toBe(2);
+    expect(observed?.mountCount).toBe(1);
     expect(observed?.inputMount).toContain(",target=/input,readonly");
-    expect(observed?.outputMount).not.toContain("readonly");
+    expect(observed?.outputMount).toBeUndefined();
     expect(observed?.patchBytes).toEqual(fixture.patchBytes);
     expect(observed?.patchMode).toBe(0o444);
-    expect(observed?.outMode).toBe(0o777);
     expect(observed?.options.timeoutMs).toBeUndefined();
     expect(runner.calls).toHaveLength(1);
     expect(runner.calls[0]?.args.at(-1)).toBe(fixture.input.image);
     expect(runner.calls[0]?.args.join("\0")).not.toContain(agentWorktreeSentinel);
+    expect(runner.removed).toEqual([]);
 
     const outputFile = path.join(fixture.outputDir, "evaluator_result.json");
     expect(existsSync(outputFile)).toBe(true);
@@ -1129,20 +1480,18 @@ describe("runEvaluator", () => {
     expect(readFileSync(outputFile, "utf8")).toEndWith("\n");
 
     const inputSource = mountSource(observed?.inputMount);
-    const outputSource = mountSource(observed?.outputMount);
     expect(inputSource).toBeString();
-    expect(outputSource).toBeString();
     expect(existsSync(inputSource as string)).toBe(false);
-    expect(existsSync(outputSource as string)).toBe(false);
   });
 
   test("passes timeoutMs only when input sets timeout_ms", () => {
     const fixture = makeHostFixture();
     const input = validateEvaluationInput({ ...fixture.input, timeout_ms: 2500 });
-    const runner = new FakeDockerRunner((args) => {
-      writeInnerResult(args, validPassInner());
-      return { status: 0, stdout: "", stderr: "" };
-    });
+    const runner = new FakeDockerRunner(() => ({
+      status: 0,
+      stdout: innerStdout(validPassInner()),
+      stderr: "",
+    }));
 
     const result = runEvaluator(input, { runner });
 
@@ -1151,18 +1500,20 @@ describe("runEvaluator", () => {
     expect(runner.calls[0]?.options).toEqual({ timeoutMs: 2500 });
   });
 
-  test("classifies valid inner gate fail and apply failed as outcome fail, not gate_error", () => {
+  test("classifies valid inner gate fail, integrity violation and apply failed as outcome fail, not gate_error", () => {
     const cases: Array<{ name: string; inner: ContainerResult }> = [
       { name: "command failure", inner: validFailInner() },
+      { name: "integrity violation", inner: validIntegrityFailInner() },
       { name: "apply failure", inner: validApplyFailInner() },
     ];
 
     for (const entry of cases) {
       const fixture = makeHostFixture();
-      const runner = new FakeDockerRunner((args) => {
-        writeInnerResult(args, entry.inner);
-        return { status: 0, stdout: "", stderr: "" };
-      });
+      const runner = new FakeDockerRunner(() => ({
+        status: 0,
+        stdout: innerStdout(entry.inner),
+        stderr: "",
+      }));
 
       const result = runEvaluator(fixture.input, { runner });
 
@@ -1186,19 +1537,21 @@ describe("runEvaluator", () => {
     }
   });
 
-  test("classifies docker/timeout/result failures as gate_error and still writes result", () => {
+  test("classifies docker/timeout/stdout-result failures as gate_error, cleans up failed runs and still writes result", () => {
     const cases: Array<{
       name: string;
       expectedKind: EvaluatorError["kind"];
       handler: (args: string[]) => DockerRunResult;
       expectTimedOut?: boolean;
       expectExitCode?: number | null;
+      expectRemove?: boolean;
     }> = [
       {
         name: "timeout flag",
         expectedKind: "timeout",
         expectTimedOut: true,
         expectExitCode: null,
+        expectRemove: true,
         handler: () => ({ status: null, stdout: "", stderr: "", timed_out: true }),
       },
       {
@@ -1206,6 +1559,7 @@ describe("runEvaluator", () => {
         expectedKind: "timeout",
         expectTimedOut: true,
         expectExitCode: null,
+        expectRemove: true,
         handler: () => ({
           status: null,
           stdout: "",
@@ -1214,16 +1568,18 @@ describe("runEvaluator", () => {
         }),
       },
       {
-        name: "nonzero docker exit without result",
+        name: "nonzero docker exit",
         expectedKind: "docker",
         expectExitCode: 2,
-        handler: () => ({ status: 2, stdout: "", stderr: "docker boom" }),
+        expectRemove: true,
+        handler: () => ({ status: 2, stdout: "ignored", stderr: "docker boom" }),
       },
       {
         name: "docker spawn error",
         expectedKind: "docker",
         expectTimedOut: false,
         expectExitCode: null,
+        expectRemove: true,
         handler: () => ({
           status: null,
           stdout: "",
@@ -1234,33 +1590,35 @@ describe("runEvaluator", () => {
       {
         name: "runner throws",
         expectedKind: "docker",
+        expectRemove: true,
         handler: () => {
           throw new Error("runner exploded");
         },
       },
       {
-        name: "missing result file",
+        name: "missing stdout JSON",
         expectedKind: "invalid_result",
+        expectRemove: false,
         handler: () => ({ status: 0, stdout: "", stderr: "" }),
       },
       {
-        name: "malformed result JSON",
+        name: "malformed stdout JSON",
         expectedKind: "invalid_result",
-        handler: (args) => {
-          writeFileSync(path.join(outputDirFromArgs(args), "result.json"), "{not json");
-          return { status: 0, stdout: "", stderr: "" };
-        },
+        expectRemove: false,
+        handler: () => ({ status: 0, stdout: "{not json", stderr: "" }),
       },
       {
-        name: "schema-invalid pass result",
+        name: "schema-invalid pass stdout result",
         expectedKind: "invalid_result",
-        handler: (args) => {
-          writeInnerResult(args, {
+        expectRemove: false,
+        handler: () => ({
+          status: 0,
+          stdout: JSON.stringify({
             ...validPassInner(),
             commands: [validInnerCommand({ exit_code: 1 })],
-          });
-          return { status: 0, stdout: "", stderr: "" };
-        },
+          }),
+          stderr: "",
+        }),
       },
     ];
 
@@ -1283,9 +1641,49 @@ describe("runEvaluator", () => {
       if (entry.expectExitCode !== undefined) {
         expect(result.container.exit_code, entry.name).toBe(entry.expectExitCode);
       }
+      if (entry.expectRemove !== undefined) {
+        const expectedRemove = entry.expectRemove;
+        const expectedName =
+          runner.calls.length === 0
+            ? undefined
+            : containerNameFromArgs(runner.calls[0]?.args ?? []);
+        if (expectedRemove) {
+          expect(runner.removed, entry.name).toHaveLength(1);
+          expect(expectedName, entry.name).toBeString();
+          expect(runner.removed[0], entry.name).toBe(expectedName ?? "");
+          expect(expectedName ?? "", entry.name).toMatch(/^alh-eval-/);
+        } else {
+          expect(runner.removed, entry.name).toEqual([]);
+        }
+      }
       const outputFile = path.join(fixture.outputDir, "evaluator_result.json");
       expect(existsSync(outputFile), entry.name).toBe(true);
       expect(JSON.parse(readFileSync(outputFile, "utf8")), entry.name).toEqual(result);
+    }
+  });
+
+  test("writes evaluator_result.json even when temp cleanup fails", () => {
+    const fixture = makeHostFixture();
+    let tempRootToRestore: string | undefined;
+    const runner = new FakeDockerRunner((args) => {
+      const inputSource = mountSource(mountForTarget(args, "/input"));
+      if (inputSource !== undefined) {
+        tempRootToRestore = path.dirname(inputSource);
+        chmodSync(tempRootToRestore, 0o500);
+      }
+      return { status: 0, stdout: innerStdout(validPassInner()), stderr: "" };
+    });
+
+    try {
+      const result = runEvaluator(fixture.input, { runner });
+
+      expect(result.outcome).toBe("pass");
+      expect(result.inner).toEqual(validPassInner());
+      const outputFile = path.join(fixture.outputDir, "evaluator_result.json");
+      expect(existsSync(outputFile)).toBe(true);
+      expect(JSON.parse(readFileSync(outputFile, "utf8"))).toEqual(result);
+    } finally {
+      if (tempRootToRestore !== undefined) chmodSync(tempRootToRestore, 0o700);
     }
   });
 
@@ -1338,9 +1736,12 @@ describe("runEvaluator", () => {
 });
 
 describe("validateContainerResult", () => {
-  test("accepts valid pass, command fail and apply fail results", () => {
+  test("accepts valid pass, command fail, integrity fail and apply fail results", () => {
     expect(validateContainerResult(validPassInner())).toEqual(validPassInner());
     expect(validateContainerResult(validFailInner())).toEqual(validFailInner());
+    expect(validateContainerResult(validIntegrityFailInner())).toEqual(
+      validIntegrityFailInner(),
+    );
     expect(validateContainerResult(validApplyFailInner())).toEqual(
       validApplyFailInner(),
     );
@@ -1394,6 +1795,40 @@ describe("validateContainerResult", () => {
         name: "fail applied with all commands ok",
         value: {
           ...validFailInner(),
+          commands: [validInnerCommand()],
+        },
+      },
+      {
+        name: "pass with integrity violations",
+        value: {
+          ...validPassInner(),
+          integrity_violations: ["existing test file modified: tests/a.test.ts"],
+        },
+      },
+      {
+        name: "fail applied with empty commands and no violations",
+        value: { ...validFailInner(), commands: [] },
+      },
+      {
+        name: "integrity violations not array",
+        value: { ...validIntegrityFailInner(), integrity_violations: "nope" },
+      },
+      {
+        name: "empty integrity violations array",
+        value: { ...validIntegrityFailInner(), integrity_violations: [] },
+      },
+      {
+        name: "empty integrity violation string",
+        value: { ...validIntegrityFailInner(), integrity_violations: [" "] },
+      },
+      {
+        name: "non-string integrity violation",
+        value: { ...validIntegrityFailInner(), integrity_violations: [7] },
+      },
+      {
+        name: "integrity violation with all-passing commands",
+        value: {
+          ...validIntegrityFailInner(),
           commands: [validInnerCommand()],
         },
       },

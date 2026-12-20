@@ -323,6 +323,8 @@ export class ArtifactStore {
 
     if (!existsSync(blob)) {
       atomicWrite(blob, data);
+    } else if (sha256Hex(readFileSync(blob)) !== hex) {
+      throw new ArtifactCorruptError(artifactRef(hex), "existing blob content hash mismatch");
     }
     // First writer wins: a concurrent/earlier run keeps its producer metadata.
     if (!existsSync(sidecar)) {
@@ -340,11 +342,27 @@ export class ArtifactStore {
   stat(ref: string): ArtifactStat {
     const hex = parseArtifactRef(ref);
     const blob = this.#blobPath(hex);
-    const sidecar = `${blob}.json`;
-    if (!existsSync(blob) || !existsSync(sidecar)) {
+    const sidecarPath = `${blob}.json`;
+    if (!existsSync(blob) || !existsSync(sidecarPath)) {
       throw new ArtifactNotFoundError(ref);
     }
-    return toStat(parseSidecar(readFileSync(sidecar, "utf8"), ref, hex), blob);
+    const sidecar = parseSidecar(readFileSync(sidecarPath, "utf8"), ref, hex);
+    let data: Buffer;
+    try {
+      data = readFileSync(blob);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        throw new ArtifactNotFoundError(ref);
+      }
+      throw error;
+    }
+    if (data.byteLength !== sidecar.bytes) {
+      corrupt(ref, "blob size mismatch");
+    }
+    if (sha256Hex(data) !== hex || sidecar.sha256 !== hex) {
+      corrupt(ref, "content hash mismatch");
+    }
+    return toStat(sidecar, blob);
   }
 
   get(ref: string): Uint8Array {

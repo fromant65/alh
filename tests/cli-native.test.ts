@@ -135,13 +135,113 @@ describe("alh CLI help", () => {
     }
   });
 
+  test("help documents all real command flags", () => {
+    const result = runCli(["--help"]);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+    for (const token of [
+      "artifact put --file <path> --kind <kind> --producer <name> [--run <id>] [--task <id>] [--media-type <type>]",
+      "--post-gate-command",
+      "--post-gate-command-id",
+      "--post-gate-timeout-ms",
+      "--allow-env",
+      "--clear-fallbacks",
+      "config backups list",
+      "config backups restore",
+      "--cwd",
+    ]) {
+      expect(result.stdout).toContain(token);
+    }
+  });
+
   test("unknown or missing command prints usage to stderr and exits 2", () => {
-    for (const args of [["bogus"], [], ["gate", "bogus"], ["ledger"], ["artifact"]]) {
+    for (const args of [
+      ["bogus"],
+      [],
+      ["gate", "bogus"],
+      ["ledger"],
+      ["artifact"],
+      ["config"],
+      ["config", "bogus"],
+      ["config", "backups", "bogus"],
+    ]) {
       const result = runCli(args);
       expect(result.status).toBe(2);
       expect(result.stdout).toBe("");
       expect(result.stderr).toContain("usage: alh <command> [options]");
     }
+  });
+});
+
+describe("CLI argument parsing", () => {
+  test("rejects duplicate flags in both syntaxes", () => {
+    const { repo } = initRepo();
+    expectError(
+      ["ledger", "start", "--run", "run-1", "--run", "run-2", "--goal", "g", "--cwd", repo],
+      /duplicate/i,
+    );
+    expectError(
+      ["ledger", "start", "--run=run-1", "--run=run-1", "--goal=g", "--cwd", repo],
+      /duplicate/i,
+    );
+    expectError(
+      ["ledger", "start", "--run", "run-1", "--goal=g", "--goal=g", "--cwd", repo],
+      /duplicate/i,
+    );
+    expectError(["runs", "--cwd", repo, "--cwd", repo], /duplicate/i);
+  });
+
+  test("accepts values starting with -- when they are not known options or a terminator", () => {
+    const { repo } = initRepo();
+    const started = runJson([
+      "ledger",
+      "start",
+      "--run",
+      "run-1",
+      "--goal",
+      "--fix bug",
+      "--cwd",
+      repo,
+    ]);
+    expect(started.goal).toBe("--fix bug");
+
+    const startedEquals = runJson([
+      "ledger",
+      "start",
+      "--run",
+      "run-2",
+      "--goal=--fix",
+      "--cwd",
+      repo,
+    ]);
+    expect(startedEquals.goal).toBe("--fix");
+  });
+
+  test("reports missing values when the next token is a known option or terminator", () => {
+    const { repo } = initRepo();
+    expectError(
+      ["ledger", "start", "--run", "run-1", "--goal", "--run", "run-2", "--cwd", repo],
+      /goal|requires|value/i,
+    );
+    expectError(
+      ["ledger", "start", "--run", "run-1", "--goal", "--", "--cwd", repo],
+      /goal|requires|value/i,
+    );
+    expectError(
+      [
+        "gate",
+        "run",
+        "--run",
+        "run-1",
+        "--command-id",
+        "c",
+        "--timeout-ms",
+        "--",
+        "--",
+        "true",
+      ],
+      /timeout|requires|value/i,
+    );
   });
 });
 
@@ -1834,15 +1934,23 @@ describe("alh runs, log, status", () => {
     expect(rawLog.stderr).toBe("");
     expect(rawLog.stdout).toBe(readFileSync(logFile, "utf8"));
 
-    const missingLog = runCli(["log", "--run", "missing-run", "--cwd", repo]);
-    expect(missingLog.status).toBe(0);
-    expect(missingLog.stderr).toBe("");
-    expect(missingLog.stdout).toBe("");
+    expectError(["log", "--run", "missing-run", "--cwd", repo], /run missing-run not found/i);
 
     const runs = runJson(["runs", "--cwd", repo]);
     expect(runs).toEqual({ store: storeRoot(repo), runs: ["run-1"] });
 
     expectError(["status", "--run", "missing-run", "--cwd", repo], /run missing-run not found/i);
     expectError(["status", "--cwd", repo], /--run|required/i);
+  });
+
+  test("log validates the ledger and fails on corrupt JSONL without printing raw bytes", () => {
+    const { repo } = initRepo();
+    startRun(repo, "run-1", "corrupt log");
+    const logFile = runLogPath(storeRoot(repo), "run-1");
+    const original = readFileSync(logFile, "utf8");
+    writeFileSync(logFile, `${original}{not-json}\n`);
+
+    const result = expectError(["log", "--run", "run-1", "--cwd", repo], /ledger|json/i);
+    expect(result.stdout).toBe("");
   });
 });

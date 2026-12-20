@@ -92,7 +92,11 @@ export function logCommand(args: readonly string[]): number {
   const runId = requireRunId(flags);
   const cwd = resolveCwd(flags);
   const file = runLogPath(storeRoot(cwd), runId);
-  process.stdout.write(existsSync(file) ? readFileSync(file, "utf8") : "");
+  if (!existsSync(file)) {
+    throw new Error(`run ${runId} not found`);
+  }
+  readEvents(file, runId);
+  process.stdout.write(readFileSync(file, "utf8"));
   return 0;
 }
 

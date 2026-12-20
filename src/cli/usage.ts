@@ -9,22 +9,27 @@ commands:
                           run and seal a gate in the current worktree
   gate verify --seal <path> --log <path>
                           re-derive sealed tree/test/env/cache/log hashes
-  artifact put --file <path> --kind <kind> --producer <name>
+  artifact put --file <path> --kind <kind> --producer <name> [--run <id>] [--task <id>] [--media-type <type>]
                           store an artifact in the artifact store
   artifact stat --ref <ref>
                           print artifact metadata
   artifact get --ref <ref> --out <path>
                           write artifact bytes to a file
   land --run <id> --task <id> --base <commit> --seal <path> --message <text>
+       [--post-gate-command <cmd> --post-gate-command-id <id> [--post-gate-timeout-ms <ms>]]
                           land a verified seal into alh/integration
+                          (--post-gate-command and --post-gate-command-id must be paired)
   publish --run <id> --to <branch> --commit <landedCommit>
+          [--post-gate-command <cmd> --post-gate-command-id <id> [--post-gate-timeout-ms <ms>]]
                           publish a landed commit to a branch
+                          (--post-gate-command and --post-gate-command-id must be paired)
   runs                    list runs in the store
   log --run <id>          print the raw event log
   status --run <id>       print a run summary
   config install-open-code [options]
                           install alh agents into the OpenCode config
-                          (default config: ~/.config/opencode/opencode.json)
+                          (options: --config, --core, --dry-run, --no-backup;
+                          default config: ~/.config/opencode/opencode.json)
   config tui [--core <dir>]
                           interactive TUI to inspect and edit config safely
   config roles [--core <dir>]
@@ -35,11 +40,11 @@ commands:
                           print parsed providers.yaml as JSON
   config validate [--core <dir>]
                           validate roles, models, and providers configuration
-  config set-role <role-id> [--model <ref>] [--tier <level>] [--active <true|false>] [--dry-run] [--no-backup]
+  config set-role <role-id> [--core <dir>] [--model <ref>] [--tier <level>] [--active <true|false>] [--dry-run] [--no-backup]
                           update a role field with diff preview and backup
-  config set-model <model-id> [--compaction <value>] [--fallbacks <id,id,...>] [--clear-fallbacks] [--dry-run] [--no-backup]
+  config set-model <model-id> [--core <dir>] [--compaction <value>] [--fallbacks <id,id,...>] [--clear-fallbacks] [--dry-run] [--no-backup]
                           update model compaction or fallbacks with diff preview and backup
-  config set-provider-enabled <provider-id> --enabled <true|false> [--dry-run] [--no-backup]
+  config set-provider-enabled <provider-id> [--core <dir>] --enabled <true|false> [--dry-run] [--no-backup]
                           enable or disable a provider with diff preview and backup
   config backups list [--core <dir>] [--all]
                           list stored config backups as JSON (core targets by default)

@@ -20,6 +20,7 @@ import {
   CONFIG_FILE_NAMES,
   validateCoreDir,
 } from "../config/validation";
+import { USAGE } from "./usage";
 
 export { runConfigTui };
 
@@ -159,7 +160,11 @@ function runConfigBackupsCommand(args: readonly string[]): number {
   const rest = args.slice(1);
   if (subcommand === "list") return runBackupsListCommand(rest);
   if (subcommand === "restore") return runBackupsRestoreCommand(rest);
-  throw new Error(`unknown config backups command: ${subcommand ?? "(missing)"}`);
+  if (subcommand === undefined) {
+    throw new Error("unknown config backups command: (missing)");
+  }
+  process.stderr.write(USAGE);
+  return 2;
 }
 
 function runReadConfigCommand(
@@ -355,5 +360,6 @@ export function runConfigCommand(args: readonly string[]): number {
     return runSetProviderEnabledCommand(rest);
   }
 
-  throw new Error(`unknown config command: ${subcommand ?? "(missing)"}`);
+  process.stderr.write(USAGE);
+  return 2;
 }

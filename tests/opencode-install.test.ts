@@ -636,6 +636,50 @@ describe("installAlhOpenCodeConfig", () => {
     expect(Object.keys(agents).sort()).toEqual([...AGENT_IDS, "existing-v2"].sort());
   });
 
+  test("parses JSONC comments and trailing commas while preserving unrelated keys and // in strings", () => {
+    const dir = tempDir("alh-opencode-jsonc-");
+    const configPath = path.join(dir, "opencode.json");
+    const source = `{
+  // top-level line comment
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "gentle-orchestrator",
+  /* block comment
+     spanning lines */
+  "note": "keep // not a comment",
+  "providers": {
+    "strata": { "baseURL": "http://127.0.0.1:8080" },
+  },
+  "agents": {
+    "existing-v2": { "mode": "primary", "prompt": "existing" },
+  },
+}
+`;
+    writeFileSync(configPath, source);
+
+    const result = installAlhOpenCodeConfig({
+      configPath,
+      coreDir,
+      timestamp: "20261219T170000Z",
+    });
+
+    expect(result.changed).toBe(true);
+    expect(result.createdConfig).toBe(false);
+    expect(typeof result.backupPath).toBe("string");
+    expect(readFileSync(result.backupPath!, "utf8")).toBe(source);
+
+    const installed = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, any>;
+    expect(installed.$schema).toBe("https://opencode.ai/config.json");
+    expect(installed.default_agent).toBe("gentle-orchestrator");
+    expect(installed.note).toBe("keep // not a comment");
+    expect(installed.providers).toEqual({ strata: { baseURL: "http://127.0.0.1:8080" } });
+    expect(installed.agents["existing-v2"]).toEqual({ mode: "primary", prompt: "existing" });
+    const expectedAgents = buildAlhAgents(coreDir).agents;
+    for (const id of AGENT_IDS) {
+      expect(installed.agents[id]).toEqual(expectedAgents[id]!);
+    }
+    expect(Object.keys(installed.agents).sort()).toEqual([...AGENT_IDS, "existing-v2"].sort());
+  });
+
   test("removes legacy managed harness agents and preserves everything else", () => {
     const dir = tempDir("alh-opencode-migration-");
     const configPath = path.join(dir, "opencode.json");
@@ -996,6 +1040,23 @@ describe("installAlhOpenCodeConfig", () => {
     ).toThrow(/invalid json/i);
     expect(readFileSync(configPath, "utf8")).toBe(invalid);
     expect(existsSync(`${configPath}.bak-pre-alh-20261219T170000Z`)).toBe(false);
+  });
+
+  test("throws on invalid JSONC without modifying the file", () => {
+    const dir = tempDir("alh-opencode-invalid-jsonc-");
+    const configPath = path.join(dir, "opencode.json");
+    const invalid = '{ "default_agent": "gentle", /* unterminated\n';
+    writeFileSync(configPath, invalid);
+
+    expect(() =>
+      installAlhOpenCodeConfig({
+        configPath,
+        coreDir,
+        timestamp: "20261219T170000Z",
+      }),
+    ).toThrow(/invalid json/i);
+    expect(readFileSync(configPath, "utf8")).toBe(invalid);
+    expect(backupsFor(configPath)).toEqual([]);
   });
 
   test("throws on non-object JSON configs without modifying the file", () => {

@@ -175,6 +175,20 @@ describe("putBytes", () => {
     expect(names).toEqual([base, `${base}.json`].sort());
   });
 
+  test("refuses to accept or overwrite a corrupted existing blob", () => {
+    const store = storeAt();
+    const bytes = bytesOf("keep me intact\n");
+    const first = store.putBytes(bytes, { kind: "file", producer: "first" });
+    const corruptBytes = Buffer.from("corrupted-content\n");
+    writeFileSync(first.path, corruptBytes);
+
+    expect(() =>
+      store.putBytes(bytes, { kind: "file", producer: "second" }),
+    ).toThrow(ArtifactCorruptError);
+    expect(readFileSync(first.path).equals(corruptBytes)).toBe(true);
+    expect(readJson(`${first.path}.json`)["producer"]).toBe("first");
+  });
+
   test("repairs a missing sidecar on put without rewriting the blob", () => {
     const store = storeAt();
     const bytes = bytesOf("repair me");
@@ -243,6 +257,33 @@ describe("get / stat / has", () => {
     sidecar["version"] = 2;
     writeFileSync(`${stat.path}.json`, JSON.stringify(sidecar));
 
+    expect(() => store.stat(stat.ref)).toThrow(ArtifactCorruptError);
+  });
+
+  test("get and stat reject a corrupt blob", () => {
+    const store = storeAt();
+    const stat = store.putBytes(bytesOf("integrity\n"), { kind: "report", producer: "runner" });
+    const corrupted = readFileSync(stat.path);
+    corrupted[0] = corrupted[0]! ^ 0xff;
+    writeFileSync(stat.path, corrupted);
+
+    expect(() => store.get(stat.ref)).toThrow(ArtifactCorruptError);
+    expect(() => store.stat(stat.ref)).toThrow(ArtifactCorruptError);
+  });
+
+  test("stat rejects a truncated blob and a sidecar byte-count mismatch", () => {
+    const store = storeAt();
+    const bytes = bytesOf("truncate me\n");
+    const stat = store.putBytes(bytes, { kind: "report", producer: "runner" });
+    const original = readFileSync(stat.path);
+
+    writeFileSync(stat.path, original.subarray(0, original.length - 1));
+    expect(() => store.stat(stat.ref)).toThrow(ArtifactCorruptError);
+
+    writeFileSync(stat.path, original);
+    const sidecar = readJson(`${stat.path}.json`);
+    sidecar["bytes"] = Number(sidecar["bytes"]) + 1;
+    writeFileSync(`${stat.path}.json`, JSON.stringify(sidecar));
     expect(() => store.stat(stat.ref)).toThrow(ArtifactCorruptError);
   });
 

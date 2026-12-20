@@ -8,6 +8,13 @@ export interface ParsedFlags {
   rest?: string[];
 }
 
+function isKnownOptionToken(token: string, allowedSet: ReadonlySet<string>): boolean {
+  if (token === "--") return true;
+  const equals = token.indexOf("=");
+  const name = equals === -1 ? token : token.slice(0, equals);
+  return allowedSet.has(name);
+}
+
 /** Parse `--flag value` / `--flag=value` options, optionally stopping at `--`. */
 export function parseFlags(
   args: readonly string[],
@@ -30,6 +37,9 @@ export function parseFlags(
     if (!allowedSet.has(name)) {
       throw new Error(`unknown option: ${name}`);
     }
+    if (Object.prototype.hasOwnProperty.call(flags, name)) {
+      throw new Error(`duplicate option: ${name}`);
+    }
     if (equals !== -1) {
       const value = arg.slice(equals + 1);
       if (value.length === 0) throw new Error(`option ${name} requires a value`);
@@ -37,7 +47,11 @@ export function parseFlags(
       continue;
     }
     const next = args[index + 1];
-    if (next === undefined || next.length === 0 || next.startsWith("--")) {
+    if (
+      next === undefined ||
+      next.length === 0 ||
+      (next.startsWith("--") && isKnownOptionToken(next, allowedSet))
+    ) {
       throw new Error(`option ${name} requires a value`);
     }
     flags[name] = next;

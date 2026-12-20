@@ -4,6 +4,17 @@ export interface ParsedConfigArgs {
   positionals: string[];
 }
 
+function isKnownOptionToken(
+  token: string,
+  valueFlagSet: ReadonlySet<string>,
+  booleanFlagSet: ReadonlySet<string>,
+): boolean {
+  if (token === "--") return true;
+  const equalsIndex = token.indexOf("=");
+  const name = equalsIndex === -1 ? token : token.slice(0, equalsIndex);
+  return valueFlagSet.has(name) || booleanFlagSet.has(name);
+}
+
 export function parseConfigArgs(
   args: readonly string[],
   valueFlags: readonly string[],
@@ -34,12 +45,18 @@ export function parseConfigArgs(
       if (equalsIndex !== -1) {
         throw new Error(`option ${name} does not take a value`);
       }
+      if (switches.has(name)) {
+        throw new Error(`duplicate option: ${name}`);
+      }
       switches.add(name);
       continue;
     }
 
     if (!valueFlagSet.has(name)) {
       throw new Error(`unknown option: ${name}`);
+    }
+    if (Object.prototype.hasOwnProperty.call(values, name)) {
+      throw new Error(`duplicate option: ${name}`);
     }
 
     const allowEmptyValue = allowEmptyValueFlagSet.has(name);
@@ -56,7 +73,8 @@ export function parseConfigArgs(
     if (
       next === undefined ||
       (next.length === 0 && !allowEmptyValue) ||
-      next.startsWith("--")
+      (next.startsWith("--") &&
+        isKnownOptionToken(next, valueFlagSet, booleanFlagSet))
     ) {
       throw new Error(`option ${name} requires a value`);
     }

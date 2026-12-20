@@ -353,12 +353,12 @@ function readExistingConfig(configPath: string): ExistingConfigState {
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(bytes.toString("utf8"));
+    parsed = Bun.JSONC.parse(bytes.toString("utf8"));
   } catch (error) {
-    throw new Error(`Invalid JSON in OpenCode config ${configPath}: ${messageOf(error)}`);
+    throw new Error(`Invalid JSON/JSONC in OpenCode config ${configPath}: ${messageOf(error)}`);
   }
   if (!isJsonObject(parsed)) {
-    throw new Error(`OpenCode config ${configPath} must be a JSON object`);
+    throw new Error(`OpenCode config ${configPath} must be a JSON/JSONC object`);
   }
   return {
     exists: true,
@@ -432,6 +432,7 @@ export function installAlhOpenCodeConfig(options: {
     mergedAgents[id] = agent;
   }
   const merged: JsonObject = { ...config, agents: mergedAgents };
+  // Rewrites normalize JSONC comments and trailing commas to pretty JSON.
   const writeOptions: AtomicWriteOptions = { createParent: true };
   if (existing.exists) writeOptions.mode = existing.mode;
   writeFileAtomic(

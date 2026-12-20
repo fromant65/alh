@@ -2,3 +2,5 @@ node_modules/
 dist/
 *.tsbuildinfo
 *.bak-pre-alh-*
+__pycache__/
+*.pyc

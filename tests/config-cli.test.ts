@@ -1928,11 +1928,84 @@ describe("config help and dispatch compatibility", () => {
     }
   });
 
-  test("unknown config subcommand keeps the existing error behavior", () => {
+  test("unknown config subcommand writes usage to stderr and exits 2", () => {
     const result = runConfig(["bogus"]);
-    expect(result.status).toBe(1);
+    expect(result.status).toBe(2);
     expect(result.stdout).toBe("");
-    expect(result.stderr).toMatch(/^error: /);
-    expect(result.stderr).toContain("unknown config command: bogus");
+    expect(result.stderr).toContain("usage: alh <command> [options]");
+  });
+});
+
+describe("config argument parsing", () => {
+  test("rejects duplicate value, boolean, and allow-empty options", () => {
+    const dir = makeCoreFixture();
+    expectCliError(runConfig(["roles", "--core", dir, "--core", dir]), /duplicate/i);
+    expectCliError(runConfig(["roles", `--core=${dir}`, `--core=${dir}`]), /duplicate/i);
+    expectCliError(
+      runConfig(["set-role", "orchestrator", "--tier", "lead", "--dry-run", "--dry-run", "--core", dir]),
+      /duplicate/i,
+    );
+    expectCliError(
+      runConfig([
+        "set-model",
+        "opencode-go/deepseek-v4.1-flash",
+        "--fallbacks",
+        "opencode-go/hy4-flash",
+        "--fallbacks",
+        "opencode-go/deepseek-v4-pro",
+        "--core",
+        dir,
+      ]),
+      /duplicate/i,
+    );
+    expectCliError(
+      runConfig([
+        "set-model",
+        "opencode-go/deepseek-v4.1-flash",
+        "--fallbacks=",
+        "--fallbacks=",
+        "--core",
+        dir,
+      ]),
+      /duplicate/i,
+    );
+  });
+
+  test("accepts values starting with -- when they are not known options", () => {
+    const dir = makeCoreFixture();
+    const result = runConfig([
+      "set-role",
+      "orchestrator",
+      "--model",
+      "--custom-model",
+      "--core",
+      dir,
+    ]);
+    expectCliError(result);
+    expect(result.stderr).not.toMatch(/requires a value/i);
+    expect(result.stderr).toMatch(/unknown model|roles\.unknown_model_ref/i);
+  });
+
+  test("reports missing values when the next token is a known value or boolean option", () => {
+    const dir = makeCoreFixture();
+    expectCliError(
+      runConfig(["set-role", "orchestrator", "--model", "--dry-run", "--core", dir]),
+      /--model.*requires|requires a value/i,
+    );
+    expectCliError(
+      runConfig(["set-role", "orchestrator", "--model", "--tier", "lead", "--core", dir]),
+      /--model.*requires|requires a value/i,
+    );
+    expectCliError(
+      runConfig(["set-role", "orchestrator", "--model", "--", "--core", dir]),
+      /--model.*requires|requires a value/i,
+    );
+  });
+
+  test("unknown config backups subcommand writes usage and exits 2", () => {
+    const result = runConfig(["backups", "bogus"]);
+    expect(result.status).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("usage: alh <command> [options]");
   });
 });

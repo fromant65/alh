@@ -4,32 +4,61 @@ Draft implementation of the external benchmark evaluator from
 `docs/benchmark-protocol.md` §4 / §4.1. It lives on the `harness-bench` side
 and is never imported by the runtime.
 
-> **Status: draft scaffolding, not a pilot decision.** Items marked
-> `TODO`/`ASSUMPTION` below are open; do not treat them as finalized.
+> **Status: draft scaffolding, not a pilot decision.** The C-02 hardening
+> (integrity baseline, hidden-source protection, non-root gate commands,
+> stdout result without an `/output` mount, timeout cleanup, bounded tmpfs,
+> symlink-preserving copy, snapshot exclusions) is implemented and covered by
+> direct/fake tests. No real Docker build/run has been exercised yet. Items
+> marked `TODO`/`ASSUMPTION` below are open; do not treat them as finalized.
 
 ## Files
 
-- `snapshot.ts` — host-side one-way worktree snapshot (`createWorktreePatch`).
+- `snapshot.ts` — host-side one-way worktree snapshot (`createWorktreePatch`),
+  excluding untracked secret/backup patterns while keeping tracked base files.
 - `container/evaluate.ts` — container entrypoint that applies the patch to a
-  clean base checkout, copies baked hidden tests, runs gate commands, and
-  writes `/output/result.json`.
+  clean base checkout, freezes/verifies test and test-infrastructure integrity,
+  protects hidden sources, copies baked hidden tests, runs gate commands as a
+  non-root command identity, and (in container mode) prints `ContainerResult`
+  JSON to stdout. Direct tests can still request a result file
+  (`writeResultFile` option, default `true`).
 - `container/Dockerfile` — provisional base image with Bun + git.
-- `run.ts` — host Docker runner, validation, result classification, and CLI.
+- `run.ts` — host Docker runner, validation, stdout result parsing, result
+  classification, timeout cleanup, host `evaluator_result.json` writing, and
+  CLI.
 
 ## One-way and isolation invariants
 
 - The agent worktree, ledger, and hidden tests are never mounted into the
   container. The host copies only patch bytes into a temp input directory and
-  mounts it read-only at `/input`; a separate temp output directory is mounted
-  at `/output`.
-- No network (`--network none`), read-only root filesystem, non-root user
-  (`--user 65534:65534` by default), `--cap-drop ALL`,
-  `--security-opt no-new-privileges`, and tmpfs scratch at `/workspace` and
-  `/tmp`.
+  mounts it read-only at `/input`. There is **no writable `/output` mount**:
+  the container entrypoint prints `ContainerResult` JSON to stdout, and the
+  host parses/validates it and writes `evaluator_result.json` itself.
+- No network (`--network none`), read-only root filesystem,
+  `--security-opt no-new-privileges`, and `--cap-drop ALL` plus only
+  `SETUID`, `SETGID`, and `CHOWN` for the root entrypoint. The entrypoint runs
+  as root so it can read root-only hidden sources and drop privileges for gate
+  commands; gate commands run as non-root `EVALUATOR_COMMAND_USER` (default
+  `65534:65534`). The host input `container_user` is validated as non-root
+  numeric `uid:gid` and passed as `EVALUATOR_COMMAND_USER`.
+- Hidden source protection: task images must
+  `chown -R root:root /evaluator/hidden && chmod -R go-rwx /evaluator/hidden`.
+  Running as root, the entrypoint fails closed unless `/evaluator/hidden` and
+  every hidden source file are root-owned and not group/other accessible;
+  after copying hidden files into the workspace it chowns the workspace to
+  the command identity so untrusted commands cannot read hidden sources. In
+  direct non-root entrypoint tests, hidden sources are restricted with
+  `chmod 000` before commands run.
+- Tmpfs scratch is bounded: `/workspace` at 512m and `/tmp` at 128m; the base
+  checkout copy preserves symlinks verbatim (`verbatimSymlinks: true`).
+- The host names the container with `--name alh-eval-<uuid>` and cleans it up
+  via `docker rm -f` on timeout, Docker/spawn error, non-zero exit, or thrown
+  runner error (best-effort cleanup that never masks the result); clean exits
+  are removed by `--rm`. Host temp cleanup is non-fatal so writing
+  `evaluator_result.json` always occurs.
 - The host never reads hidden tests; they are baked into the task image under
   `/evaluator/`.
-- The evaluator result is the truth. Harness logs are not consulted to decide
-  `pass`/`fail`.
+- The evaluator result (the host-validated container stdout result) is the
+  truth. Harness logs are not consulted to decide `pass`/`fail`.
 - The image reference must be immutable:
   `Repository@sha256:<64 lowercase hex>`. Mutable tags are rejected.
 - The evaluator never writes to the agent worktree.
@@ -53,19 +82,20 @@ and is never imported by the runtime.
 ```
 
 - Required: `version: 1`, non-empty `run_id` and `task_id`, digest-pinned
-  `image`, readable file `patch_path`, non-empty `output_dir`.
+  `image`, readable file `patch_path`, non-empty `output_dir` (host-side
+  result location; it is not mounted into the container).
 - Optional: `timeout_ms` (positive safe integer; no default is set — see
   `TODO T30`), `container_user` (non-root numeric `uid:gid`, default
-  `65534:65534`), `memory_mb` (positive integer), `cpus` (positive finite
-  number), `pids_limit` (positive integer).
+  `65534:65534`; exported as `EVALUATOR_COMMAND_USER`), `memory_mb` (positive
+  integer), `cpus` (positive finite number), `pids_limit` (positive integer).
 - Unknown fields and invalid values are rejected fail-closed.
 
 ## Host result (`EvaluatorResult`)
 
-`run.ts` writes `evaluator_result.json` into `output_dir` atomically
-(pretty JSON + trailing newline, temp file + rename). The CLI prints the same
-JSON and exits `0` for `pass`/`fail`, `2` for `gate_error`, and `1` for
-usage/validation errors.
+`run.ts` writes `evaluator_result.json` into host `output_dir` atomically
+(pretty JSON + trailing newline, temp file + rename) after temp cleanup. The
+CLI prints the same JSON and exits `0` for `pass`/`fail`, `2` for
+`gate_error`, and `1` for usage/validation errors.
 
 ```json
 {
@@ -80,20 +110,23 @@ usage/validation errors.
   "ended_at": "2026-01-01T00:00:01.000Z",
   "duration_ms": 1000,
   "container": { "exit_code": 0, "timed_out": false },
-  "inner": { "...": "validated ContainerResult when available" },
+  "inner": { "...": "validated ContainerResult parsed from container stdout when available" },
   "error": { "kind": "docker | timeout | invalid_result | io", "message": "..." }
 }
 ```
 
 Classification:
 
-- Container exit `0` and a valid `result.json` with `gate: "pass"` →
-  `outcome: "pass"`, `gate_result: "pass"`.
-- Container exit `0` and a valid `result.json` with `gate: "fail"` (command
-  failure or apply failure) → `outcome: "fail"`, `gate_result: "fail"`. This is
-  a task result, **not** a `gate_error`.
-- Timeout, Docker/spawn error, non-zero container exit, missing/malformed/
-  semantically invalid container result, or host I/O setup error →
+- Container exit `0` and a valid `ContainerResult` JSON on stdout with
+  `gate: "pass"` → `outcome: "pass"`, `gate_result: "pass"`. A passing result
+  must not include `integrity_violations` (host validation rejects it as
+  `invalid_result`).
+- Container exit `0` and a valid `ContainerResult` with `gate: "fail"`
+  (command failure, apply failure, or test-integrity violation) →
+  `outcome: "fail"`, `gate_result: "fail"`. This is a task result, **not** a
+  `gate_error`.
+- Timeout, Docker/spawn error, non-zero container exit, empty/malformed/
+  semantically invalid container stdout result, or host I/O setup error →
   `outcome: "gate_error"`, `gate_result: "error"` with `error.kind`.
 
 ## Worktree snapshot usage
@@ -110,25 +143,42 @@ const snapshot = createWorktreePatch({ worktree, baseCommit });
 `createWorktreePatch` uses a temporary `GIT_INDEX_FILE` under `os.tmpdir()`
 (same approach as `src/gate/tree.ts`): `git add -A` + `git write-tree` to capture
 tracked changes and untracked non-ignored files, respecting `.gitignore` and
-never including `.git/`. It validates `baseCommit` with
-`git rev-parse --verify <base>^{commit}` and produces the patch via
-`git diff --binary --full-index --no-color <base> <tree>`. The worktree and its
-real index are not modified; the temp index directory is removed in `finally`.
-An empty diff produces a 0-byte patch and matching hashes.
+never including `.git/`. Before `write-tree`, untracked additions matching
+conservative secret/backup patterns are force-removed from the temp index:
+`.env`, `.env.*` except `.env.example`, `*.pem`/`*.key`/`*.p12`/`*.pfx`,
+`id_rsa`/`id_ed25519`, ssh/aws/gnupg/secrets/credentials directories,
+credential dotfiles (`.git-credentials`, `.netrc`, `.npmrc`, `.pypirc`), and
+`*.bak-pre-alh-*` files or directory segments. Tracked base files are never
+removed, even when their names match (for example a committed `.env`). It
+validates `baseCommit` with `git rev-parse --verify <base>^{commit}` and
+produces the patch via `git diff --binary --full-index --no-color <base>
+<tree>`. The worktree and its real index are not modified; the temp index
+directory is removed in `finally`. An empty diff produces a 0-byte patch and
+matching hashes.
 
-## Container layout and draft `gate.json`
+## Container layout, integrity baseline, and draft `gate.json`
 
-Container defaults: input `/input`, output `/output`, evaluator `/evaluator`,
-scratch workspace `/workspace/repo`.
+Container defaults: input `/input` (read-only bind), evaluator `/evaluator`,
+scratch workspace `/workspace/repo` (tmpfs, 512m), scratch `/tmp` (tmpfs,
+128m). There is no `/output` mount; the container writes result JSON to stdout
+and the host writes `evaluator_result.json`.
 
 - `/input/patch.diff` — patch bytes copied by the host (read-only mount).
 - `/evaluator/gate.json` — draft gate config baked into the image.
 - `/evaluator/base/` — clean git checkout at `base_commit` baked into the
-  image. The entrypoint copies it into `/workspace/repo` and verifies
-  `git rev-parse HEAD` equals `base_commit`.
-- `/evaluator/hidden/...` — hidden test files baked into the image.
-- `/workspace/repo` — writable scratch workspace (tmpfs).
-- `/output/result.json` — container result written atomically.
+  image. The entrypoint copies it into `/workspace/repo` with
+  `verbatimSymlinks: true` and verifies `git rev-parse HEAD` equals
+  `base_commit`.
+- `/evaluator/hidden/...` — hidden test files baked into the image; task
+  images must make them root-owned and not group/other accessible (see above).
+- `/workspace/repo` — writable scratch workspace (tmpfs, 512m).
+- `/tmp` — writable scratch (tmpfs, 128m).
+
+Direct tests can call `runContainerEvaluation` with explicit
+`inputDir`/`outputDir`/`evaluatorDir`/`workspaceDir` and `writeResultFile:
+true` (the default) to write `/output/result.json`; the container `main`
+entrypoint calls `runContainerEvaluation({ writeResultFile: false })` and
+prints the JSON result to stdout.
 
 Draft `gate.json` shape (provisional; see `T08`/`T11`):
 
@@ -151,34 +201,51 @@ Draft `gate.json` shape (provisional; see `T08`/`T11`):
 - `commands` is non-empty with unique non-empty ids and non-empty string
   `argv` arrays; commands run directly via `spawnSync` (no shell parsing),
   sequentially, with a minimal environment (`PATH`, `HOME=/tmp`,
-  `LANG`/`LC_ALL=C.UTF-8`, `TZ=UTC`; host secrets are not forwarded). All
-  commands are recorded even after one fails.
+  `LANG`/`LC_ALL=C.UTF-8`, `TZ=UTC`; host secrets are not forwarded). When the
+  entrypoint runs as root, each command runs with the non-root
+  `EVALUATOR_COMMAND_USER` uid/gid. All commands are recorded even after one
+  fails.
 - `cwd` defaults to `.` and must stay inside the workspace (no absolute path
   or `..` escape).
 - Hidden `source` paths are relative to `/evaluator` and must resolve to an
   existing file inside it. Hidden `target` paths are relative to the workspace,
-  must stay inside it, and must not be under `.git`. Hidden files are copied
-  **after** the patch applies, overwriting any file the agent created at the
-  target path. If the patch does not apply, the container returns
-  `gate: "fail"`, `apply: "failed"`, no commands, and never copies hidden tests.
+  must stay inside it, must not be under `.git`, and must not be a symlink or
+  directory. Hidden files are copied **after** the patch applies and integrity
+  passes, overwriting any file the agent created at the target path. If the
+  patch does not apply, the container returns `gate: "fail"`,
+  `apply: "failed"`, no commands, and never copies hidden tests.
+- **Test-integrity freeze:** before applying the patch, the entrypoint scans
+  and freezes hashes/modes/targets of existing test files (broad multi-language
+  test dirs/patterns) and test-infrastructure files (for example
+  `package.json`, `bunfig.toml`, `.bunfig.toml`, `tsconfig.json`, known
+  lockfiles, pytest/tox/conftest, jest/vitest configs/setup, karma/mocha
+  configs, and CI workflow files). After the patch applies, it re-scans; if any
+  frozen test or test-infra file was modified/deleted/replaced or test infra
+  was added, it returns `gate: "fail"`, `apply: "applied"`, `commands: []`,
+  `error`, and optional `integrity_violations` (the gate remains a task fail,
+  not `gate_error`). Hidden tests are not copied on integrity failure.
 - Empty patches are a successful no-op apply.
-- Setup/config errors throw and exit non-zero from the CLI; the host maps that
-  to `gate_error`.
+- Setup/config errors throw and exit non-zero from the CLI/container; the host
+  maps that to `gate_error`.
 
-Container `result.json` (`ContainerResult`) records `version: 1`,
-`gate`, `apply`, `base_commit`, per-command `argv`/`exit_code`/timestamps/
-duration/stdout/stderr/optional `error`, and overall timings. The host
-validates its shape and semantics before trusting it.
+Container `ContainerResult` records `version: 1`, `gate`, `apply`,
+`base_commit`, per-command `argv`/`exit_code`/timestamps/duration/stdout/
+stderr/optional `error`, overall timings, optional top-level `error`, and
+optional `integrity_violations`. The host validates its shape and semantics
+before trusting it.
 
 ## Building a task image
 
 The Dockerfile here is a provisional evaluator base with Bun + git and the
-entrypoint `["bun", "/evaluator/evaluate.ts"]`. Task images extend the built
-evaluator image and bake:
+entrypoint `["bun", "/evaluator/evaluate.ts"]`; it runs as root at container
+start with capability dropping/reserved capabilities configured by the host.
+Task images extend the built evaluator image and bake:
 
 - `/evaluator/base` — clean git checkout at the task `base_commit`;
 - `/evaluator/gate.json` — the task gate config;
-- `/evaluator/hidden/...` — hidden tests.
+- `/evaluator/hidden/...` — hidden tests, protected with
+  `RUN chown -R root:root /evaluator/hidden && chmod -R go-rwx /evaluator/hidden`
+  (or equivalent).
 
 Sketch (draft):
 
@@ -187,6 +254,7 @@ FROM <evaluator-image-pinned-by-digest>
 COPY base /evaluator/base
 COPY gate.json /evaluator/gate.json
 COPY hidden /evaluator/hidden
+RUN chown -R root:root /evaluator/hidden && chmod -R go-rwx /evaluator/hidden
 ```
 
 After building/pushing, task images must be referenced by digest
@@ -203,10 +271,12 @@ These are **not** decided by this code:
 - `TODO (T09)` — isolation details and retry policy for `gate_error` (the
   container emits the error classification; retry/backoff policy is open). The
   hardening flags implement draft `ASSUMPTION (A9)`, not a fixed handoff
-  decision.
+  decision. The real Docker root entrypoint + non-root child UID path with
+  protected hidden sources has **not** been exercised in a real container/CI
+  yet; tests use direct calls/fake Docker runners.
 - `TODO (T11)` — severity ladder (`S0`–`S3`) is not implemented here; the
-  evaluator currently reports only gate/apply/commands. The exact mapping from
-  checks to severity and policy is open (`ASSUMPTION A10`).
+  evaluator reports gate/apply/commands and raw `integrity_violations`. The
+  exact mapping from checks to severity and policy is open (`ASSUMPTION A10`).
 - `TODO (T10)` — flake probe count/calibration repetitions are not set.
 - `TODO (T30)` — safety ceiling values. `timeout_ms` is optional with no
   default; wall-clock/token/GPU ceilings and the exact external ceiling rule
@@ -214,12 +284,15 @@ These are **not** decided by this code:
 - Image base pinning — `oven/bun:1` is provisional; task image bases must be
   digest-pinned when built/pushed.
 - Hidden-test copy semantics — the current literal copy-after-apply, overwrite
-  behavior is a draft implementation choice; final test integrity/hash and
-  hidden-test placement rules depend on `T08`/`T11`.
+  behavior (after integrity freeze, rejecting symlink/directory targets) is a
+  draft implementation choice; final hidden-test placement/hash rules depend on
+  `T08`/`T11`.
 
 ## Tests
 
 `tests/evaluator.test.ts` uses real temporary git repositories for snapshot and
 apply behavior, and an injected fake Docker runner plus direct entrypoint calls
-for the host/container logic. It performs no real Docker builds/runs and makes
-no network calls.
+for the host/container logic. It covers the integrity baseline/violations
+contract, hidden-source protection paths, stdout result parsing, timeout cleanup
+via `docker rm -f`, snapshot exclusions, and tmpfs/flag arguments. It performs
+no real Docker builds/runs and makes no network calls.

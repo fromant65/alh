@@ -1,7 +1,7 @@
 # Developing the harness with `alh`
 
 Dogfooding workflow for slices in this repo. Execution uses the native
-OpenCode agents (D-30/D-31) and the deterministic `alh` CLI; there is no
+OpenCode agents (D-30/D-31/D-33) and the deterministic `alh` CLI; there is no
 external driver, FSM, replay, or transition table.
 
 ## Flow
@@ -27,6 +27,12 @@ external driver, FSM, replay, or transition table.
      sh -c "python3 core/schemas/validate.py && bun test && bun run typecheck"
    ```
 
+   The gate child environment is filtered to the safe base names, curated
+   toolchain variables, and explicit `--allow-env <name[,name...]>` (or
+   `ALH_GATE_ENV_ALLOW`). If a check needs another variable, allow only that
+   name; never pass secrets. The orchestrator prompt requires asking the user
+   via `question` before adding `--allow-env`.
+
 6. **Verify seal against the commit** — after the gate passes, commit with a
    conventional message and compare the seal `tree_hash` with the git tree of
    the commit (`git rev-parse HEAD^{tree}`); the gated tree and the committed
@@ -37,64 +43,163 @@ external driver, FSM, replay, or transition table.
    alh gate verify --seal <path> --log <path>
    ```
 
+   `gate verify` checks `tree`, `test_files`, `env`, `cache_key`, `log`, and
+   `pinned`, and returns `valid: true` only when all integrity checks pass and
+   `result === "pass"`. v1 seals are legacy read-only and verify as
+   `valid: false`/`legacy: true`; `land`/`publish` reject them.
+
 7. **Finish run** —
 
    ```sh
    alh ledger finish --run dev-NNNN --outcome done
    ```
 
+8. **Land/publish (only when explicitly requested)** — `alh land --run <id>
+   --task <task-id> --base <commit> --seal <path> --message <msg>` verifies
+   the v2 seal chain (pinned tree, hashes, ArtifactStore, matching passing
+   `gate_sealed` event), enforces a safe `taskId`, lands into
+   `alh/integration` (post-gate required if the merge changes the tree),
+   stores unique post-gate logs/seals in ArtifactStore and updates
+   `refs/alh/landing/<task>` only after success. `alh publish --run <id> --to
+   <branch> --commit <landedCommit>` requires the commit to be landed in that
+   run with matching pinned tree/evidence and reachable from
+   `alh/integration`; `land`/`publish` accept paired
+   `--post-gate-command`/`--post-gate-command-id` and optional
+   `--post-gate-timeout-ms`. The run lock is held across side effect + append.
+   Never publish without an explicit user request.
+
 ## CLI and ledger behavior
 
 - Native commands print pretty JSON to stdout and exit 0 when the command
   completes; the domain outcome (for example a gate `pass`/`fail`/`invalid`)
   is inside the JSON. Usage/runtime errors go to stderr with exit 1; unknown
-  commands exit 2.
+  commands or subcommands (including `config`/`config backups`) exit 2 with
+  usage. Duplicate flags are rejected; `--flag=value` and values starting with
+  `--` (when not another known option or the terminator) are accepted via
+  lookahead. `USAGE` documents all real flags. `alh log --run <id>` fails on a
+  missing/corrupt run and validates the ledger before printing.
 - `gate run`, `land`, and `publish` require an active run: `run_started`
-  first and no `run_finished`.
-- `gate run` seals the worktree tree, log, test-file set, environment, and
-  cache key. It stores the log (kind `log`) and the seal (kind `evidence`) as
-  artifacts with producer `alh-gate`, and appends `gate_sealed` to the ledger.
-- `gate verify` re-derives tree, test_files, env, cache_key, and log hashes
-  from the seal, log, and worktree.
-- `land` and `publish` record `landed` and `published` events; `publish`
-  takes `--to <branch> --commit <landedCommit>`.
+  first and no `run_finished`. The per-run lock is held across their side
+  effect and event append.
+- `gate run` pins the tree at `refs/alh/gates/<tree>`, seals modules with
+  **GateSeal v2** (`command`, `exit_code`, `signal`, `started_at`, `ended_at`,
+  sorted `env_allow`, strict hash formats), and records `tree_hash`,
+  multi-language `test_files_hash`, `env_hash` (detected toolchains + all
+  root/nested known lockfiles + allowlisted env values), and `cache_key`. It
+  filters the child environment to base names + curated toolchain vars +
+  explicit allow-by-name; all passed values are hashed and no secrets are
+  inherited. It stores the log (kind `log`) and seal (kind `evidence`) in
+  ArtifactStore with producer `alh-gate`, and appends `gate_sealed` with
+  `seal_ref`/`log_ref`. Tree changes during execution, timeout, signal, spawn
+  error, or pin failure seal `invalid` (no seal if the tree cannot be pinned).
+- `gate verify` re-derives tree, test_files, env, cache_key, log, and pinned
+  hashes from the seal, log, and worktree; `valid` requires integrity_ok and
+  `result === "pass"`.
+- `land` verifies the seal is v2, passing, recorded in the run ledger and
+  artifact store, and matches pinned tree/hashes; strict `taskId`; integration
+  merges use post-gate when the merged tree differs; unique post-gate
+  logs/seals go to ArtifactStore and optional refs are recorded in
+  `landed`/`published`. `publish` verifies the commit is landed in the run,
+  tree/evidence are valid and reachable from `alh/integration` (library
+  `publish()` also checks ancestry), and supports `update-ref` CAS, `ff-merge`
+  on a clean checked-out target, or merge in a disposable worktree with
+  post-gate.
 - Ledger v2 (`v: 2`) events are `run_started`, `gate_sealed`, `landed`,
   `published`, and `run_finished`, validated strictly (`src/ledger/log.ts`).
-  There are no FSM states, counters, or replay.
-- Store: `<git-common-dir>/alh` (runs under `runs/<id>/events.jsonl`,
-  content-addressed artifacts under the same store). Gate refs live at
-  `refs/alh/gates/<tree>`; integration branch is `alh/integration`; landing
-  refs are `refs/alh/landing/<task>`; worktrees use `ALH_WORKTREE_ROOT` or
-  `$XDG_STATE_HOME/alh/worktrees` (default `~/.local/state/alh/worktrees`).
+  Each append takes the per-run lock, re-reads the ledger, enforces lifecycle
+  (`run_started` first, no events after `run_finished`), validates
+  `run_id`/timestamps, and writes O_APPEND + fsync. There are no FSM states,
+  counters, or replay.
+- ArtifactStore (`artifact://sha256/<hex>` + sidecar) verifies blob size and
+  SHA-256 in `stat()`/`get()`, and `putBytes()` verifies an existing blob
+  instead of accepting corruption. Store: `<git-common-dir>/alh` (runs under
+  `runs/<id>/events.jsonl`, content-addressed artifacts under the same store).
+  Gate refs live at `refs/alh/gates/<tree>`; integration branch is
+  `alh/integration`; landing refs are `refs/alh/landing/<task>`; worktrees use
+  `ALH_WORKTREE_ROOT` or `$XDG_STATE_HOME/alh/worktrees` (default
+  `~/.local/state/alh/worktrees`).
+- Tooling cleanup: `ajv` was removed from `package.json`/lock, `benchmark` is
+  included in `tsconfig.json`, and `.gitignore` covers `__pycache__/`/`*.pyc`
+  (tracked bytecode removed).
 
-## Config CLI and TUI (shipped subset)
+## Config CLI and TUI (shipped subset through dev-0063)
 
-`alh config` now includes the first external-configuration slice (dev-0047)
-and the interactive config TUI (dev-0049): the CLI keeps
-`roles|models|providers` read-only JSON, `validate`, and limited mutations
-`set-role`, `set-model`, `set-provider-enabled` for
-`core/{roles,models,providers}.yaml`, while `alh config tui [--core <dir>]`
-(TTY only) provides Home/Roles/Models/Providers/Validate screens over the same
-management/validation/diff layer. Both use surgical YAML edits preserving
-untouched bytes/comments, candidate validation, unified diff preview, explicit
-confirmation before write (TUI staged edits + Preview + `y`), sha256 hashes,
-default timestamped backup, `--dry-run`/`--no-backup` in CLI, and atomic write
-preserving mode; the TUI restores terminal state on all paths. Covered by
-`tests/config-cli.test.ts` and `tests/config-tui.test.ts`; doctor,
-`models.lock`/override provenance, catalog refresh, multi-file apply/locks/CAS,
-and provider health/preflight remain pending per `docs/tui-spec.md`. Config
-commands never execute sessions or touch run state; editing `roles.yaml` does
-not change installed native `alh-*` agent models.
+`alh config` includes the external-configuration CLI (dev-0047 and follow-ups
+dev-0054..dev-0063), backups store/restore, and the interactive config TUI
+(dev-0049, selectors dev-0052, hardening dev-0061):
+
+- `config install-open-code [--config <path>] [--core <dir>] [--dry-run]
+  [--no-backup]` parses JSONC (comments/trailing commas; rewrites normalize to
+  pretty JSON), requires `core/roles.yaml` and projects each homonymous role
+  `model_ref` into the agent `model` fail-closed, emits hardened V2
+  permissions (secret `read`/`edit` denies with `.env.example` exceptions,
+  `external_directory` ask+denies, git commit/push shell rules per role),
+  merges idempotently preserving other keys/agents, removes legacy
+  `harness-*`, never changes `default_agent` (`gentle-orchestrator`), backs up
+  original bytes to the external store (`$XDG_STATE_HOME/alh/backups`, default
+  `~/.local/state/alh/backups`), and writes atomically (temp+fsync+rename+dir
+  fsync) preserving mode/symlink. **The real global config has not been
+  re-applied since the projection/permission changes; reapply is pending.**
+- CLI keeps `roles|models|providers` read-only JSON, `validate`, and limited
+  mutations `set-role`, `set-model` (`compaction`, ordered `fallbacks`,
+  including empty via `--fallbacks ""` or `--clear-fallbacks`),
+  `set-provider-enabled` for `core/{roles,models,providers}.yaml`.
+  Validation checks YAML/shape/ids/refs, active bounds/`catalog.active_default`,
+  `fallbacks` (empty valid), `compaction` against selectable
+  `policies/profiles.yaml` values when present, `defaults.tier_provider`, and
+  emits non-blocking warnings `model.cloud_fallback_egress` and
+  `roles.disabled_provider`. No-op mutations validate and fail on a broken
+  config.
+- `alh config backups list [--core <dir>] [--all]` and `alh config backups
+  restore <id> [--core <dir> | --config <path>] [--dry-run] [--no-backup]`
+  manage backups outside the repo; restore validates candidates (semantic
+  cross-validation for core, valid JSON object for OpenCode config), shows a
+  unified diff for core (JSON contents/diff suppressed), creates a safety
+  backup unless `--no-backup`, and preserves/recreates mode. Backups use
+  collision-safe ids and `.json` sidecar metadata, preserving original
+  bytes/mode; the legacy `*.bak-pre-alh-*` pattern stays in `.gitignore`.
+- Both CLI and TUI use surgical YAML edits preserving untouched
+  bytes/comments/ordering/newlines, candidate validation, unified diff
+  preview, explicit confirmation before write (CLI `--dry-run`/`--no-backup`;
+  TUI staged changed-field edits + Preview + `y`), sha256 hashes, external
+  backups, and atomic durable writes preserving mode/symlink. CLI mutations
+  reject duplicate flags and accept `--flag=value`/`--`-leading values via
+  lookahead unless a known option/terminator. The TUI restores terminal state
+  on signals (`SIGINT`/`SIGTERM`/`SIGHUP`), uses preview CAS
+  (`expectedBeforeSha256`), a stateful ESC parser with 25ms lone-ESC timeout,
+  small-screen windowing, control/ESC sanitization and wide/combining width
+  measurement, always includes `unprofiled`, preserves an invalid stored role
+  tier unless deliberately cycled, and handles Error→Validate→ESC. No
+  free-text input fields exist in the config TUI.
+- Editing `core/roles.yaml` does not rewrite already-installed agents; re-run
+  `install-open-code` to project updated role models. Config commands never
+  execute sessions or touch run state.
+- The permission profile is policy, not a sandbox: `shell` runs with host
+  authority and can bypass `read`/`edit` denies. The generated secret/
+  external_directory/git-shell rules reduce risk but do not isolate the host.
+- Covered by `tests/config-cli.test.ts`, `tests/config-tui.test.ts`,
+  `tests/config-backups.test.ts`, `tests/config-validation.test.ts`,
+  `tests/config-yaml-edge.test.ts`, `tests/tui-robustness.test.ts`, and
+  `tests/opencode-install.test.ts`; the full suite is **441 tests across 19
+  files**. Doctor, `models.lock`/override provenance, catalog refresh,
+  provider health/preflight, multi-file apply/locks/GC/CAS/crash recovery,
+  active-session coordination, credentials UX, compaction/profile policy
+  editing, charter/skill/permission edit boundaries, a separate `alh-tui`
+  app, and a per-project test glob override for the gate remain pending per
+  `docs/tui-spec.md` / D-33.
 
 ## Roles
 
 - **Orchestrator** (`alh-orchestrator`): clarifies genuine user decisions
-  with `question`, writes the brief, delegates through the `subagent`
-  allowlist, inspects evidence, and owns conventional commits when the user
-  asks. It does not edit files.
+  with native `question`, writes the brief, delegates through the `subagent`
+  allowlist, inspects the builder's git diff/status and verifies evidence,
+  owns conventional commits when the user asks (push/land/publish only on
+  explicit request), and asks before allowing a missing gate env var by name.
+  It does not edit files.
 - **Worker** (`alh-builder`, plus read-only `alh-researcher`/`alh-architect`
   as needed): clean context per slice, scoped to allowed paths, test-first.
-  The worker never commits or pushes.
+  The worker never commits or pushes. Installed agents get their `model`
+  projected from the role `model_ref` (`core/roles.yaml`).
 - **Verifier** (`alh-verifier`): optional read-only second clean-context
   review for high-risk slices; can re-derive gate evidence with
   `alh gate verify`. Its verdict is binding for that evidence.
@@ -111,11 +216,30 @@ not change installed native `alh-*` agent models.
 - A timed-out gate uses `spawnSync` and may kill only the direct child
   process, not descendants; timeout seals `invalid`, so no false proof is
   kept. Timeout is opt-in via `--timeout-ms`.
-- Seal JSON is written with a plain write, not temp+rename+fsync. A crash
-  mid-write leaves an unreadable artifact, which readers/verifiers reject.
+- Seal JSON is still written with a plain write (not temp+rename+fsync) in
+  `sealGate`; a crash mid-write leaves an unreadable artifact, which
+  readers/verifiers reject. Backups/config writes/gate logs/artifacts are
+  durable, but the seal file itself is not yet atomic.
 - Gate refs accumulate one per distinct tree and are never evicted; a future
-  `alh gc` will be needed once the store grows.
-- The real native smoke has not yet exercised clarify/`question`, `land`/
-  `publish`, or the orchestrator calling `alh` CLI tools directly
-  (`dev/probes/0046-native-alh-smoke.md`); those CLI commands are covered by
-  tests.
+  `alh gc` will be needed once the store grows. Backup retention/GC is also
+  open (`TODO-TUI-04`).
+- **Real installer reapply is pending:** `~/.config/opencode/opencode.json`
+  was last updated before the dev-0060 projection/permission/prompt changes
+  and does not yet contain the projected role models or hardened rules.
+  Reapply with dry-run first; projected role defaults may pin local Strata
+  models for builder/verifier/researcher and cloud models for
+  orchestrator/architect.
+- The real native smoke (`dev/probes/0046-native-alh-smoke.md`) predates the
+  audit remediation and has not yet exercised clarify/`question`, `land`/
+  `publish`, or the orchestrator calling `alh` CLI tools directly; those CLI
+  commands are covered by tests. A re-smoke is pending.
+- Evaluator A tests are direct/fake only; no real Docker build/run has
+  exercised the root entrypoint + non-root child command identity + hidden
+  source permissions path (T08/T09/T10/T11/T30 draft).
+- Per-project test glob override for the gate is a future decision; current
+  test-file hashing uses broad built-in multi-language patterns.
+- `python3 core/schemas/validate.py` uses its builtin-subset fallback while
+  the Python `jsonschema` module is absent (format/unsupported keywords are
+  not enforced).
+- TUI interactive flows are covered by app/fake-stream tests and limited
+  manual PTY smokes, not an exhaustive automated PTY suite.

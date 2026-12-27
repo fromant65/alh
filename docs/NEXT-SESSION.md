@@ -1,6 +1,6 @@
 # Next session — alh handoff
 
-Fecha: 2026-12-19
+Fecha: 2026-12-27
 
 Leer primero este documento. Después: `docs/OPEN-DECISIONS.md` (en especial
 D-30/D-31/D-32/D-33), `README.md`, `core/README.md` y `dev/README.md`. Para la
@@ -119,9 +119,12 @@ adapter, brief/handoff JSON externos.
   cambia `default_agent`. Backup de los bytes originales en el store externo
   (`$XDG_STATE_HOME/alh/backups`, default `~/.local/state/alh/backups`;
   `--no-backup` lo omite) y escritura atómica (temp + fsync + rename + dir
-  fsync) preservando modo y symlink target. **La config global real
-  `~/.config/opencode/opencode.json` NO fue reaplicada desde los cambios de
-  proyección/permisos de dev-0060; reaplicar es pendiente (ver §2.3/§6).**
+  fsync) preservando modo y symlink target. La config global real
+  `~/.config/opencode/opencode.json` fue reaplicada el 2026-12-20 con los
+  modelos proyectados (`alh-orchestrator`/`alh-architect` →
+  `opencode-go/deepseek-v4.1-flash`; builder/verifier/researcher →
+  `strata/strata-qwen4-1m`) y los permisos nuevos; `default_agent` sigue
+  `gentle-orchestrator` (ver §2.3/§6).
 - CLI de configuración (`src/config/{management,validation,diff,backups,
   restore,atomic,args,opencode-install}.ts`, `src/cli/config.ts`; todos los
   comandos con `--core` aceptan `--core <dir>`/`--core=<dir>`, default `core`,
@@ -336,24 +339,21 @@ adapter, brief/handoff JSON externos.
   lock; `benchmark` está en `tsconfig.json`; `.gitignore` ignora
   `__pycache__/` y `*.pyc` (bytecode trackeado removido).
 
-### 2.3 Estado de la config global (aplicado 2026-12-19; reaplicación pendiente)
+### 2.3 Estado de la config global (reaplicada 2026-12-20)
 
-- La última aplicación real registrada de `alh config install-open-code` fue
-  previa a dev-0060, con backup en
-  `~/.config/opencode/opencode.json.bak-pre-alh-20261219T175401Z`;
-  en ese momento quedaron los cinco `alh-*` con la forma previa (sin `model`
-  proyectado ni reglas de permisos endurecidas), se conservó el mapa legacy
-  `agent`, se eliminaron los `harness-*` y `default_agent` siguió siendo
-  `gentle-orchestrator` (decisión del usuario: dejarlo así por ahora).
-- **La config global real NO fue reaplicada desde los cambios de proyección
-  de modelos/permisos/prompts/JSONC de dev-0060/dev-0063. Reaplicar con
-  `alh config install-open-code --dry-run` y luego aplicar es trabajo
-  pendiente**; no asumir que el archivo real ya contiene los `model`
-  proyectados ni las reglas nuevas. Tener en cuenta que los `model_ref`
-  default actuales de roles apuntan a Strata local para builder/verifier/
-  researcher (`strata/strata-qwen4-1m`) y a cloud para orchestrator/architect
-  (`opencode-go/deepseek-v4.1-flash`): reinstalar planta esos defaults como
-  modelos fijos de los agentes en vez de heredar el modelo de sesión.
+- `alh config install-open-code` fue reaplicado sobre
+  `~/.config/opencode/opencode.json` el 2026-12-20 con backup externo en
+  `~/.local/state/alh/backups/opencode.json-14a489b771aa/20261220T011953Z-8fab44e48e1e.bak`.
+  Los cinco agentes `alh-*` ahora tienen `model` proyectado y reglas de
+  permisos endurecidas; `default_agent` sigue siendo `gentle-orchestrator`
+  (decisión del usuario) y un dry-run posterior da `changed:false`.
+- Modelos fijados por `core/roles.yaml` al momento de aplicar:
+  `alh-orchestrator` y `alh-architect` → `opencode-go/deepseek-v4.1-flash`;
+  `alh-builder`, `alh-verifier`, `alh-researcher` → `strata/strata-qwen4-1m`.
+  Esos roles ya no heredan el modelo de sesión; para cambiarlos hay que editar
+  `core/roles.yaml` (CLI/TUI) y volver a correr `alh config install-open-code`.
+  El backup previo quedó en el store externo; el backup viejo
+  `~/.config/opencode/opencode.json.bak-pre-alh-20261219T175401Z` se conservó.
 
 ### 2.4 Providers y models configurados (2026-12-19)
 
@@ -434,7 +434,7 @@ adapter, brief/handoff JSON externos.
   - **dev-0062 (`3a701fd`)** `fix(evaluator): enforce test integrity, isolate hidden tests, clean up timeouts` — baseline de integridad tests/infra con `integrity_violations`, entrada root + `EVALUATOR_COMMAND_USER` no-root, protección hidden root-only, resultado por stdout sin `/output`, cleanup `--name`/`rm -f`, tmpfs 512m/128m, symlinks verbatim, limpieza de temp no fatal, exclusiones de secretos/backups en snapshot.
   - **dev-0063 (`6729355`)** `fix(cli): polish argument parsing, artifact integrity and cleanup` — subcomandos desconocidos exit 2, flags duplicados rechazados, valores `--*` por lookahead/`--flag=value`, `log` valida/falla en run faltante/corrupta, USAGE completo, ArtifactStore stat/put verifican hash/tamaño, JSONC en instalador, `ajv` fuera, `benchmark` en tsconfig, `.gitignore` pycache/pyc.
 - Gate del último slice (`6729355`): **441 tests pasan, 0 fallan** (`bun test`, 19 archivos, 6255 expect calls), `bun run typecheck` limpio (incluye `src`, `tests`, `benchmark`), `python3 core/schemas/validate.py` pasa con fallback builtin-subset (módulo Python `jsonschema` ausente). `alh config validate` sobre el core del worktree da `ok:true`, findings `[]`.
-- Config global aplicada y verificada antes de dev-0060 (ver §2.3); **reaplicación real pendiente**.
+- Config global reaplicada el 2026-12-20 con proyección de modelos, permisos y prompts nuevos (ver §2.3); dry-run posterior `changed:false`.
 - **Smoke nativo real pasado** el 2026-12-19 (ver
   `dev/probes/0046-native-alh-smoke.md`), previo a la remediación:
   `opencode run --standalone --agent alh-orchestrator --model
@@ -482,14 +482,12 @@ adapter, brief/handoff JSON externos.
 
 ## 6. Pendientes (próxima sesión)
 
-1. **Reaplicar el instalador real (pendiente desde dev-0060):** correr
-   `alh config install-open-code --dry-run` y luego aplicar sobre
-   `~/.config/opencode/opencode.json` para proyectar los `model_ref` de
-   `core/roles.yaml` y las reglas de permisos/prompts nuevas; revisar antes
-   que los defaults de rol (Strata local para builder/verifier/researcher,
-   cloud para orchestrator/architect) sean los deseados para los agentes
-   instalados. `default_agent` sigue siendo `gentle-orchestrator` (decisión
-   del usuario, no cambiar sin pedido).
+1. **Instalador real (aplicado 2026-12-20):** `~/.config/opencode/opencode.json`
+   ya tiene los `model_ref` de `core/roles.yaml` y las reglas de
+   permisos/prompts nuevas; ver §2.3. Si se cambia `roles.yaml` (por ejemplo
+   para que builder/verifier/researcher usen Muse en vez de Strata local), hay
+   que volver a correr `alh config install-open-code`. `default_agent` sigue
+   siendo `gentle-orchestrator` (decisión del usuario, no cambiar sin pedido).
 2. **CLI/TUI de configuración/management** según `docs/tui-spec.md`: siguen
    pendientes doctor/health/preflight (`TODO-TUI-02`/`TODO-TUI-07`,
    PV-1/PV-3), `models.lock` (`TODO-16`), override provenance, refresh de
@@ -519,6 +517,19 @@ adapter, brief/handoff JSON externos.
    end-to-end, y re-smoke tras los cambios de permisos/proyección.
 6. **Rename opcional del directorio local** del repo: queda a decisión del
    usuario (hoy `~/dev/local_harness`).
+7. **Observaciones de uso real (2026-12-27, a explorar más adelante):**
+   - **Contexto del orquestador concentrado en `shell`:** incluso con modelos
+     muy verborrágicos, la mayor parte del contexto de la sesión del
+     orquestador termina en salidas de `shell`; explorar optimizar el uso de
+     shell del orquestador (acotar/recortar salidas de `git diff`/logs/tests,
+     preferir `read`/`grep` con rangos o resúmenes, revisar las inspecciones
+     post-builder y comandos de verificación) y medir el impacto en contexto
+     y calidad.
+   - **Delegación en paralelo:** el orquestador no necesariamente delega en
+     paralelo aunque el plan se lo pida; revisar prompt/plan/allowlist y
+     evaluar cómo habilitar paralelismo seguro entre subagentes con paths
+     disjuntos (p. ej. researchers/verifier/builders que no se solapen), sin
+     romper la regla de un writer por workspace/paths disjuntos.
 
 ---
 
@@ -581,11 +592,12 @@ adapter, brief/handoff JSON externos.
   `shell` corre con autoridad del host y puede bypassar las reglas
   `read`/`edit`. Repo real/secretos requieren cuidado B/A. Nunca imprimir keys
   ni commitear secretos.
-- **Instalador real pendiente:** `~/.config/opencode/opencode.json` no tiene
-  aún la proyección de modelos ni los permisos/prompts nuevos (última
-  aplicación previa a dev-0060). Reaplicar con dry-run y revisar que los
-  defaults de rol no planten modelos locales no deseados (builder/verifier/
-  researcher → Strata local; orchestrator/architect → cloud).
+- **Instalador real aplicado el 2026-12-20:** `~/.config/opencode/opencode.json`
+  ya tiene los modelos proyectados (`alh-orchestrator`/`alh-architect` →
+  deepseek; builder/verifier/researcher → Strata local) y los permisos/prompts
+  nuevos. Si se editan roles, hay que reinstalar con
+  `alh config install-open-code`; ojo con los defaults que apuntan a modelos
+  locales (Strata) y con la RAM si se usan.
 - El smoke nativo (previo a la remediación) no cubrió clarify/`question`,
   land/publish ni invocación directa de la CLI `alh` por el orquestador; la
   CLI está cubierta por tests. Hace falta re-smoke tras dev-0060/0061/0063.

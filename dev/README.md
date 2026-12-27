@@ -138,8 +138,10 @@ dev-0054..dev-0063), backups store/restore, and the interactive config TUI
   `harness-*`, never changes `default_agent` (`gentle-orchestrator`), backs up
   original bytes to the external store (`$XDG_STATE_HOME/alh/backups`, default
   `~/.local/state/alh/backups`), and writes atomically (temp+fsync+rename+dir
-  fsync) preserving mode/symlink. **The real global config has not been
-  re-applied since the projection/permission changes; reapply is pending.**
+  fsync) preserving mode/symlink. The real global config was re-applied on
+  2026-12-20 with projected models (orchestrator/architect deepseek;
+  builder/verifier/researcher `strata/strata-qwen4-1m`) and hardened
+  permissions; `default_agent` remains `gentle-orchestrator`.
 - CLI keeps `roles|models|providers` read-only JSON, `validate`, and limited
   mutations `set-role`, `set-model` (`compaction`, ordered `fallbacks`,
   including empty via `--fallbacks ""` or `--clear-fallbacks`),
@@ -223,12 +225,13 @@ dev-0054..dev-0063), backups store/restore, and the interactive config TUI
 - Gate refs accumulate one per distinct tree and are never evicted; a future
   `alh gc` will be needed once the store grows. Backup retention/GC is also
   open (`TODO-TUI-04`).
-- **Real installer reapply is pending:** `~/.config/opencode/opencode.json`
-  was last updated before the dev-0060 projection/permission/prompt changes
-  and does not yet contain the projected role models or hardened rules.
-  Reapply with dry-run first; projected role defaults may pin local Strata
-  models for builder/verifier/researcher and cloud models for
-  orchestrator/architect.
+- **Real installer was re-applied on 2026-12-20:** `~/.config/opencode/opencode.json`
+  now contains projected role models (`alh-orchestrator`/`alh-architect`
+  → `opencode-go/deepseek-v4.1-flash`; builder/verifier/researcher →
+  `strata/strata-qwen4-1m`) and hardened rules, with an external backup.
+  Remember that those role defaults pin local Strata models for
+  builder/verifier/researcher; edit `core/roles.yaml` and re-run
+  `alh config install-open-code` to switch them (e.g. to Muse).
 - The real native smoke (`dev/probes/0046-native-alh-smoke.md`) predates the
   audit remediation and has not yet exercised clarify/`question`, `land`/
   `publish`, or the orchestrator calling `alh` CLI tools directly; those CLI

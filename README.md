@@ -78,9 +78,12 @@ Two separate branches plus the benchmark:
     legacy managed `harness-*` entries, never changes `default_agent` (still
     `gentle-orchestrator`), backs up original bytes in the external backup
     store by default, and writes atomically (temp + fsync + rename + dir fsync)
-    preserving mode and symlink target. **The real
-    `~/.config/opencode/opencode.json` has NOT been re-applied since the
-    model-projection/permission changes; reapply is pending.**
+    preserving mode and symlink target. The real
+    `~/.config/opencode/opencode.json` was re-applied on 2026-12-20: agents now
+    carry projected models (`alh-orchestrator`/`alh-architect` →
+    `opencode-go/deepseek-v4.1-flash`; builder/verifier/researcher →
+    `strata/strata-qwen4-1m`) and hardened permissions; `default_agent` remains
+    `gentle-orchestrator`.
   - Interactive TUI: `alh config tui [--core <dir>]` requires a TTY. It uses
     raw mode + alternate screen with a pure ANSI renderer (no new deps, no
     network/local models); keys ↑/↓ or `j`/`k` move, Enter selects, Esc goes

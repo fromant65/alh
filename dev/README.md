@@ -142,10 +142,9 @@ dev-0054..dev-0063), backups store/restore, and the interactive config TUI
   fsync) preserving mode/symlink. The real global config was re-applied on
   2026-12-20 with projected models (orchestrator/architect deepseek;
   builder/verifier/researcher `strata/strata-qwen4-1m`) and hardened
-  permissions; `default_agent` remains `gentle-orchestrator`. That install
-  predates the 2026-12-28 prompt/workflow adjustments (dev-0065..dev-0068);
-  re-run `alh config install-open-code` in a new session after merging to
-  project the updated prompts.
+  permissions, and re-applied on 2026-12-28 to project the
+  dev-0065..dev-0068 prompt/workflow updates (external backup; dry-run
+  afterward `changed:false`). `default_agent` remains `gentle-orchestrator`.
 - CLI keeps `roles|models|providers` read-only JSON, `validate`, and limited
   mutations `set-role`, `set-model` (`compaction`, ordered `fallbacks`,
   including empty via `--fallbacks ""` or `--clear-fallbacks`),
@@ -234,7 +233,8 @@ dev-0054..dev-0063), backups store/restore, and the interactive config TUI
   state/resources; otherwise serialize).
 - Gates: `python3 core/schemas/validate.py`, `bun test` (**445 tests pass** /
   0 fail, 19 files, 6360 expect calls), and `bun run typecheck` passed; all
-  slices committed and ledgers finished `done`.
+  slices committed, ledgers finished `done`, merged to `master`, and the
+  updated prompts were re-applied to the real OpenCode config on 2026-12-28.
 
 ## What we do not skip
 
@@ -257,19 +257,17 @@ dev-0054..dev-0063), backups store/restore, and the interactive config TUI
 - Gate refs accumulate one per distinct tree and are never evicted; a future
   `alh gc` will be needed once the store grows. Backup retention/GC is also
   open (`TODO-TUI-04`).
-- **Real installer was re-applied on 2026-12-20:** `~/.config/opencode/opencode.json`
-  now contains projected role models (`alh-orchestrator`/`alh-architect`
-  → `opencode-go/deepseek-v4.1-flash`; builder/verifier/researcher →
-  `strata/strata-qwen4-1m`) and hardened rules, with an external backup.
-  Remember that those role defaults pin local Strata models for
-  builder/verifier/researcher; edit `core/roles.yaml` and re-run
-  `alh config install-open-code` to switch them (e.g. to Muse). That install
-  predates the 2026-12-28 prompt/workflow adjustments (dev-0065..dev-0068):
-  re-run `alh config install-open-code` in a new session after merging to
-  project the updated prompts.
+- **Real installer was re-applied on 2026-12-20 and 2026-12-28:**
+  `~/.config/opencode/opencode.json` now contains projected role models
+  (`alh-orchestrator`/`alh-architect` → `opencode-go/deepseek-v4.1-flash`;
+  builder/verifier/researcher → `strata/strata-qwen4-1m`), hardened rules, and
+  the dev-0065..dev-0068 prompts (external backup on each apply; dry-run
+  afterward `changed:false`). Remember that those role defaults pin local
+  Strata models for builder/verifier/researcher; edit `core/roles.yaml` and
+  re-run `alh config install-open-code` to switch them (e.g. to Muse).
 - The shell-context measurement protocol is prepared in
   `dev/probes/0067-orchestrator-shell-context.md`; before/after real-session
-  measurement awaits the prompt reinstall/new sessions.
+  measurement awaits new sessions running with the updated prompts.
 - The real native smoke (`dev/probes/0046-native-alh-smoke.md`) predates the
   audit remediation and has not yet exercised clarify/`question`, `land`/
   `publish`, or the orchestrator calling `alh` CLI tools directly; those CLI

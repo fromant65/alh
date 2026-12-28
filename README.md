@@ -88,13 +88,13 @@ Two separate branches plus the benchmark:
     `gentle-orchestrator`), backs up original bytes in the external backup
     store by default, and writes atomically (temp + fsync + rename + dir fsync)
     preserving mode and symlink target. The real
-    `~/.config/opencode/opencode.json` was re-applied on 2026-12-20: agents
-    carry projected models (`alh-orchestrator`/`alh-architect` →
-    `opencode-go/deepseek-v4.1-flash`; builder/verifier/researcher →
-    `strata/strata-qwen4-1m`) and hardened permissions; `default_agent` remains
-    `gentle-orchestrator`. That install predates the 2026-12-28 prompt/workflow
-    adjustments (dev-0065..dev-0068): re-run `alh config install-open-code` in
-    a new session after merging to project the updated prompts.
+    `~/.config/opencode/opencode.json` was re-applied on 2026-12-20 and again
+    on 2026-12-28 to project the dev-0065..dev-0068 prompt/workflow
+    adjustments (backup in the external store; dry-run afterward reports
+    `changed:false`). Agents carry projected models
+    (`alh-orchestrator`/`alh-architect` → `opencode-go/deepseek-v4.1-flash`;
+    builder/verifier/researcher → `strata/strata-qwen4-1m`) and hardened
+    permissions; `default_agent` remains `gentle-orchestrator`.
   - Interactive TUI: `alh config tui [--core <dir>]` requires a TTY. It uses
     raw mode + alternate screen with a pure ANSI renderer (no new deps, no
     network/local models); keys ↑/↓ or `j`/`k` move, Enter selects, Esc goes

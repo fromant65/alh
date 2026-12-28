@@ -539,6 +539,18 @@ adapter, brief/handoff JSON externos.
    con motivo) y, si aplica, verificación de los docs afectados
    (`README.md`, `docs/NEXT-SESSION.md`, `docs/OPEN-DECISIONS.md`, specs) sin
    inventar ni registrar decisiones no tomadas.
+9. **Uso de herramientas orientado a calidad (pendiente de diseño):** los
+   subagentes tienen MCPs/navegador disponibles pero no suelen usarlos para
+   verificar resultados (p. ej. workers en UI sin screenshots); en vez de un
+   prompt parche con recetas fijas, diseñar una instrucción de proceso que
+   haga al agente razonar explícitamente sobre qué herramientas disponibles le
+   conviene usar para completar la tarea de la forma más precisa posible,
+   optimizando calidad y no costo/tokens (asumiendo tokens no limitantes).
+   Debe decidirlo según la categoría del feature/fix (los ejemplos como lógica
+   vs UI/componentes son ilustrativos, no una lista taxativa ni texto fijo del
+   prompt), verificar contra lineamientos del proyecto/principios de diseño/
+   sentido común cuando corresponda, y poder solicitar permiso para instalar
+   tools/MCPs adicionales si mejoran sustancialmente la calidad del trabajo.
 
 ---
 

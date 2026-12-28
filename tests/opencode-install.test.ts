@@ -1240,6 +1240,30 @@ describe("prompt hardening", () => {
     );
   });
 
+  test("orchestrator and builder prompts allow safe parallel delegation on disjoint paths", () => {
+    const { agents } = buildAlhAgents(coreDir);
+    const orchestrator = agents["alh-orchestrator"]!.system;
+    const lower = orchestrator.toLowerCase();
+    expect(lower).not.toContain("allow at most one `alh-builder` at a time per workspace");
+    expect(lower).toContain("one writer per file/path");
+    expect(lower).toContain("partitions independent work");
+    expect(lower).toContain("disjoint allowed paths");
+    expect(lower).toContain("shared mutable files");
+    expect(lower).toContain("no dependency between tasks");
+    expect(lower).toContain("otherwise serialize");
+    expect(lower).toContain("read-only subagents may run concurrently");
+    expect(lower).toContain("dispatch independent tasks in parallel");
+    expect(lower).toContain("if paths overlap");
+    expect(lower).toContain("unsure, serialize");
+
+    const builder = agents["alh-builder"]!.system;
+    const builderLower = builder.toLowerCase();
+    expect(builderLower).toContain("single writer for one bounded task's allowed paths");
+    expect(builderLower).toContain("disjoint paths");
+    expect(builderLower).toContain("do not revert");
+    expect(builderLower).toContain("shared generated files");
+  });
+
   test("orchestrator prompt disciplines shell output to preserve context", () => {
     const lower = buildAlhAgents(coreDir).agents["alh-orchestrator"]!.system.toLowerCase();
     expect(lower).toContain("context discipline");

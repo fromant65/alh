@@ -1240,6 +1240,46 @@ describe("prompt hardening", () => {
     );
   });
 
+  test("all prompts include quality-oriented tool selection process guidance", () => {
+    const { agents } = buildAlhAgents(coreDir);
+    for (const id of AGENT_IDS) {
+      const lower = agents[id]!.system.toLowerCase();
+      expect(lower).toContain("tool selection");
+      expect(lower).toContain("available tools");
+      expect(lower).toContain("task category");
+      expect(lower).toContain("optimize for quality");
+      expect(lower).toContain("token cost");
+      expect(lower).toContain("non-limiting");
+      expect(lower).toContain("fixed recipe");
+      expect(lower).toContain("substantially improve");
+      expect(lower).toContain("mcp");
+      expect(lower).toContain("permission");
+    }
+
+    const builder = agents["alh-builder"]!.system.toLowerCase();
+    expect(builder).toContain("strongest applicable evidence");
+    expect(builder).toContain("unverified behavior");
+
+    const verifier = agents["alh-verifier"]!.system.toLowerCase();
+    expect(verifier).toContain("independent probes");
+    expect(verifier).toContain("untested");
+    expect(verifier).toContain("browser");
+    expect(verifier).toContain("mcp");
+
+    const researcher = agents["alh-researcher"]!.system.toLowerCase();
+    expect(researcher).toContain("repository search first");
+    expect(researcher).toContain("browser/web");
+    expect(researcher).toContain("references");
+
+    const architect = agents["alh-architect"]!.system.toLowerCase();
+    expect(architect).toContain("permitted analysis tools");
+    expect(architect).toContain("parent");
+
+    const orchestrator = agents["alh-orchestrator"]!.system.toLowerCase();
+    expect(orchestrator).toContain("strongest applicable evidence");
+    expect(orchestrator).toContain("ask before installing");
+  });
+
   test("documentation closure and handoff docs field are part of the native workflow", () => {
     const { agents } = buildAlhAgents(coreDir);
     const orchestrator = agents["alh-orchestrator"]!.system;

@@ -1,8 +1,9 @@
 # alh — native OpenCode orchestrator with deterministic execution evidence
 
-`alh` is a native OpenCode coding harness (D-30/D-31; audit remediation D-33):
-agents coordinate and implement work inside OpenCode, while a deterministic CLI
-records run evidence (ledger, sealed gates, artifacts, landing).
+`alh` is a native OpenCode coding harness (D-30/D-31; audit remediation D-33;
+native workflow adjustments D-34): agents coordinate and implement work inside
+OpenCode, while a deterministic CLI records run evidence (ledger, sealed gates,
+artifacts, landing).
 
 ## Architecture
 
@@ -26,6 +27,14 @@ Two separate branches plus the benchmark:
     (orchestrator: commit allow, push deny; other agents: deny both), edit
     denies for orchestrator/verifier/researcher/architect, and architect
     `shell * deny`. Prompts include untrusted-input/prompt-injection guidance,
+    quality-oriented tool selection (choose available tools/evidence by task
+    category, optimize quality over token cost, request approval for extra
+    tools/MCPs when materially useful), context discipline for bounded shell
+    output in the orchestrator, an explicit documentation-closure stage with a
+    builder handoff `docs` field, safe parallel delegation (read-only
+    subagents concurrently when independent; multiple builders only for
+    independent tasks with disjoint allowed paths and no shared mutable
+    state/resources, otherwise serialize; one writer per file/path),
     post-builder git inspection, and gate-env approval flow. C+ is policy, not
     a sandbox: `shell` runs with host authority and can bypass `read`/`edit`
     rules; permissions must not be presented as a security boundary.
@@ -79,11 +88,13 @@ Two separate branches plus the benchmark:
     `gentle-orchestrator`), backs up original bytes in the external backup
     store by default, and writes atomically (temp + fsync + rename + dir fsync)
     preserving mode and symlink target. The real
-    `~/.config/opencode/opencode.json` was re-applied on 2026-12-20: agents now
+    `~/.config/opencode/opencode.json` was re-applied on 2026-12-20: agents
     carry projected models (`alh-orchestrator`/`alh-architect` →
     `opencode-go/deepseek-v4.1-flash`; builder/verifier/researcher →
     `strata/strata-qwen4-1m`) and hardened permissions; `default_agent` remains
-    `gentle-orchestrator`.
+    `gentle-orchestrator`. That install predates the 2026-12-28 prompt/workflow
+    adjustments (dev-0065..dev-0068): re-run `alh config install-open-code` in
+    a new session after merging to project the updated prompts.
   - Interactive TUI: `alh config tui [--core <dir>]` requires a TTY. It uses
     raw mode + alternate screen with a pure ANSI renderer (no new deps, no
     network/local models); keys ↑/↓ or `j`/`k` move, Enter selects, Esc goes
@@ -205,7 +216,7 @@ validation result without normalization. Mutations return JSON
 `{changed, file, dryRun, diff, beforeSha256, afterSha256, backupPath?, warnings?}`
 with a unified diff; usage/runtime errors go to stderr with exit 1 and do not
 write or back up; unknown `config`/`backups` subcommands exit 2 with usage;
-duplicate flags are rejected. The suite has 441 tests across 19 files,
+duplicate flags are rejected. The suite has 445 tests across 19 files,
 including `tests/config-cli.test.ts`, `tests/config-tui.test.ts`,
 `tests/config-backups.test.ts`, `tests/config-validation.test.ts`,
 `tests/tui-robustness.test.ts`, and `tests/opencode-install.test.ts`.
@@ -251,11 +262,13 @@ driver, or counters.
 ## Docs
 
 - `docs/NEXT-SESSION.md` — current handoff.
-- `docs/OPEN-DECISIONS.md` — decision log (D-30/D-31/D-32/D-33 current
-  architecture and audit remediation).
+- `docs/OPEN-DECISIONS.md` — decision log (D-30/D-31/D-32/D-33 architecture,
+  audit remediation, and D-34 native workflow adjustments).
 - `docs/tui-spec.md` — management/configuration TUI spec (draft; config TUI MVP
   shipped, registry/TODO intact).
 - `benchmark/evaluator/README.md` — Evaluator A draft.
 - `dev/README.md` — dogfooding workflow.
 - `dev/probes/0046-native-alh-smoke.md` — native smoke evidence.
+- `dev/probes/0067-orchestrator-shell-context.md` — shell-context
+  before/after measurement protocol.
 - `core/README.md` — contracts and native prompt location note.

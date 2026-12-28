@@ -1,9 +1,9 @@
 # Next session — alh handoff
 
-Fecha: 2026-12-27
+Fecha: 2026-12-28
 
 Leer primero este documento. Después: `docs/OPEN-DECISIONS.md` (en especial
-D-30/D-31/D-32/D-33), `README.md`, `core/README.md` y `dev/README.md`. Para la
+D-30/D-31/D-32/D-33/D-34), `README.md`, `core/README.md` y `dev/README.md`. Para la
 rama de configuración/management: `docs/tui-spec.md`. `docs/driver-design.md`,
 `docs/fsm-spec.md` y `docs/runtime-spec.md` son referencias históricas
 pre-D-30 (el driver/FSM/Go/adapter/brief están retirados) y no describen el
@@ -62,7 +62,7 @@ adapter, brief/handoff JSON externos.
 
 ## 2. Arquitectura y comandos actuales
 
-### 2.1 Agentes e instalador (D-30/D-31/D-33)
+### 2.1 Agentes e instalador (D-30/D-31/D-33/D-34)
 
 - Config V2 `agents` con exactamente cinco agentes `alh-*`:
   - `alh-orchestrator`: `mode: primary`, visible; `model` proyectado del rol
@@ -99,15 +99,28 @@ adapter, brief/handoff JSON externos.
   instalador falla cerrado si `roles.yaml` falta, es inválido, tiene roles
   duplicados/faltantes o `model_ref` vacío.
 - Prompts: `core/opencode/{orchestrator,builder,verifier,researcher,architect}.md`.
-  Todos incluyen guía de input no confiable/anti prompt-injection, secretos y
-  autoridad del shell; el orquestador usa `question` para decisiones genuinas,
-  inspecciona `git status --porcelain`, `git diff --stat`, `git diff` y
-  `git rev-parse HEAD` tras el builder, usa `subagent` con allowlist, no edita
+  Todos incluyen guía de input no confiable/anti prompt-injection, secretos,
+  autoridad del shell y una sección de **tool selection** orientada a calidad
+  (elegir herramientas/evidencia disponibles según categoría/riesgo de la
+  tarea, optimizar calidad y no costo/tokens, pedir permiso antes de instalar
+  tools/MCPs extra; proceso de juicio, no receta fija). El orquestador además
+  aplica **context discipline** (salidas de `shell` acotadas/filtradas,
+  `git diff --stat`/scoped, refs/JSON compactos de `alh gate run` sin volcar
+  logs, sin saltear checks esenciales), usa `question` para decisiones
+  genuinas, inspecciona `git status --porcelain`, `git diff --stat`, `git diff`
+  acotado y `git rev-parse HEAD` tras el builder, usa `subagent` con allowlist
+  y permite paralelismo seguro (read-only concurrentes independientes;
+  builders concurrentes sólo para tareas independientes con allowed paths
+  disjuntos, sin estado/recursos compartidos ni dependencias, si no
+  serializa; un writer por archivo/path), y cierra documentación tras la
+  verificación (campo `docs` del handoff del builder: `updated`/`not required`
+  con motivo; verifica docs afectados sin inventar decisiones). No edita
   archivos y pide aprobación por `question` antes de re-ejecutar `alh gate
   run --allow-env <NAME>` (nombre solamente, nunca valor/secreto). No hace
   commit/push salvo pedido explícito del usuario y no hace land/publish salvo
-  pedido explícito. El verifier es read-only y usa `alh gate verify` para
-  re-derivar evidencia sellada.
+  pedido explícito. El builder reporta `docs` en el handoff, el verifier es
+  read-only y usa `alh gate verify` para re-derivar evidencia sellada y revisa
+  docs afectados cuando corresponde.
 - Instalador: `src/config/opencode-install.ts` (`buildAlhAgents`,
   `installAlhOpenCodeConfig`), invocado por
   `alh config install-open-code [--config <path>] [--core <dir>] [--dry-run]
@@ -124,7 +137,9 @@ adapter, brief/handoff JSON externos.
   modelos proyectados (`alh-orchestrator`/`alh-architect` →
   `opencode-go/deepseek-v4.1-flash`; builder/verifier/researcher →
   `strata/strata-qwen4-1m`) y los permisos nuevos; `default_agent` sigue
-  `gentle-orchestrator` (ver §2.3/§6).
+  `gentle-orchestrator`. Esa aplicación es previa a los ajustes de prompts
+  dev-0065..dev-0068 (2026-12-28): reinstalar con `alh config install-open-code`
+  en sesión nueva tras el merge para proyectarlos (ver §2.3/§6).
 - CLI de configuración (`src/config/{management,validation,diff,backups,
   restore,atomic,args,opencode-install}.ts`, `src/cli/config.ts`; todos los
   comandos con `--core` aceptan `--core <dir>`/`--core=<dir>`, default `core`,
@@ -339,14 +354,20 @@ adapter, brief/handoff JSON externos.
   lock; `benchmark` está en `tsconfig.json`; `.gitignore` ignora
   `__pycache__/` y `*.pyc` (bytecode trackeado removido).
 
-### 2.3 Estado de la config global (reaplicada 2026-12-20)
+### 2.3 Estado de la config global (reaplicada 2026-12-20; prompts dev-0065..0068 pendientes)
 
 - `alh config install-open-code` fue reaplicado sobre
   `~/.config/opencode/opencode.json` el 2026-12-20 con backup externo en
   `~/.local/state/alh/backups/opencode.json-14a489b771aa/20261220T011953Z-8fab44e48e1e.bak`.
-  Los cinco agentes `alh-*` ahora tienen `model` proyectado y reglas de
-  permisos endurecidas; `default_agent` sigue siendo `gentle-orchestrator`
-  (decisión del usuario) y un dry-run posterior da `changed:false`.
+  Los cinco agentes `alh-*` tienen `model` proyectado y reglas de permisos
+  endurecidas; `default_agent` sigue siendo `gentle-orchestrator` (decisión
+  del usuario) y un dry-run posterior da `changed:false`.
+- Los ajustes de prompts/workflow dev-0065..dev-0068 (tool selection,
+  context discipline, docs closure, paralelismo seguro) están en la rama
+  `feat/native-workflow-adjustments` pero **todavía no fueron proyectados a la
+  config global real**; después de mergear, correr
+  `alh config install-open-code --dry-run` y aplicar en sesión nueva (o
+  `/reload`) para que OpenCode cargue los prompts actualizados.
 - Modelos fijados por `core/roles.yaml` al momento de aplicar:
   `alh-orchestrator` y `alh-architect` → `opencode-go/deepseek-v4.1-flash`;
   `alh-builder`, `alh-verifier`, `alh-researcher` → `strata/strata-qwen4-1m`.
@@ -411,7 +432,7 @@ adapter, brief/handoff JSON externos.
 
 ---
 
-## 4. Estado completado (hasta dev-0063)
+## 4. Estado completado (hasta dev-0068)
 
 - Migración nativa D-30/D-31 completada en tres commits:
   - `843d707` `refactor: retire legacy driver and adopt native ledger v2` (dev-0043)
@@ -433,8 +454,14 @@ adapter, brief/handoff JSON externos.
   - **dev-0061 (`73caedc`)** `fix(tui): harden preview apply, input parsing, signals and rendering` — CAS `expectedBeforeSha256`, señales SIGINT/SIGTERM/SIGHUP, parser ESC con estado/25ms, Error→Validate→ESC, windowing chico, `compactionOptions` con `unprofiled`, tier inválido preservado, sanitización/anchos.
   - **dev-0062 (`3a701fd`)** `fix(evaluator): enforce test integrity, isolate hidden tests, clean up timeouts` — baseline de integridad tests/infra con `integrity_violations`, entrada root + `EVALUATOR_COMMAND_USER` no-root, protección hidden root-only, resultado por stdout sin `/output`, cleanup `--name`/`rm -f`, tmpfs 512m/128m, symlinks verbatim, limpieza de temp no fatal, exclusiones de secretos/backups en snapshot.
   - **dev-0063 (`6729355`)** `fix(cli): polish argument parsing, artifact integrity and cleanup` — subcomandos desconocidos exit 2, flags duplicados rechazados, valores `--*` por lookahead/`--flag=value`, `log` valida/falla en run faltante/corrupta, USAGE completo, ArtifactStore stat/put verifican hash/tamaño, JSONC en instalador, `ajv` fuera, `benchmark` en tsconfig, `.gitignore` pycache/pyc.
-- Gate del último slice (`6729355`): **441 tests pasan, 0 fallan** (`bun test`, 19 archivos, 6255 expect calls), `bun run typecheck` limpio (incluye `src`, `tests`, `benchmark`), `python3 core/schemas/validate.py` pasa con fallback builtin-subset (módulo Python `jsonschema` ausente). `alh config validate` sobre el core del worktree da `ok:true`, findings `[]`.
-- Config global reaplicada el 2026-12-20 con proyección de modelos, permisos y prompts nuevos (ver §2.3); dry-run posterior `changed:false`.
+- Ajustes del workflow nativo (rama `feat/native-workflow-adjustments`; todos gateados/verificados y ledgers dev `done`):
+  - **dev-0065 (`b889c37`)** `feat(agents): add documentation closure to native workflow` — paso de cierre documental en el orquestador tras verificar, campo `docs` en el handoff del builder (`updated`/`not required` con motivo) y chequeo de docs afectados por el verifier sin inventar decisiones.
+  - **dev-0066 (`5f0b285`)** `feat(agents): guide quality-oriented tool selection` — guía de proceso de tool selection en los cinco prompts (elegir herramientas/evidencia por categoría/riesgo, calidad sobre costo/tokens, pedir permiso para tools/MCPs extra; sin receta fija).
+  - **dev-0067 (`7b72418`)** `feat(agents): bound orchestrator shell context` — context discipline en el orquestador (salidas acotadas/filtradas, diffs scoped, JSON/refs de `alh gate run`, sin saltear checks) y protocolo de medición en `dev/probes/0067-orchestrator-shell-context.md`.
+  - **dev-0068 (`5be2acb`)** `feat(agents): allow safe parallel delegation on disjoint paths` — paralelismo seguro (read-only concurrentes independientes; builders concurrentes sólo con tasks independientes, allowed paths disjuntos, sin estado/recursos compartidos ni dependencias; si no, serializar; un writer por archivo/path).
+- Gate de la remediación (`6729355`): **441 tests pasan, 0 fallan** (`bun test`, 19 archivos, 6255 expect calls), `bun run typecheck` limpio, `python3 core/schemas/validate.py` pasa con fallback builtin-subset.
+- Gate de los ajustes de workflow (`dev-0068` / `5be2acb`; mismo resultado en 0065..0068): **445 tests pasan, 0 fallan** (`bun test`, 19 archivos, 6360 expect calls), `bun run typecheck` limpio (incluye `src`, `tests`, `benchmark`), `python3 core/schemas/validate.py` pasa con fallback builtin-subset (módulo Python `jsonschema` ausente).
+- Config global reaplicada el 2026-12-20 con proyección de modelos, permisos y prompts de dev-0060 (ver §2.3); dry-run posterior `changed:false`. Los prompts dev-0065..dev-0068 aún no están proyectados a la config global.
 - **Smoke nativo real pasado** el 2026-12-19 (ver
   `dev/probes/0046-native-alh-smoke.md`), previo a la remediación:
   `opencode run --standalone --agent alh-orchestrator --model
@@ -444,7 +471,7 @@ adapter, brief/handoff JSON externos.
   `ses_d708e4e23ffei77821yMQ0pqSg`, telemetría 14578/975/0 tokens, costo 0,
   ~24.2 s. No ejercitó clarify/`question`, `land`/`publish` ni invocación
   directa de la CLI `alh` por el orquestador (usó read/shell; CLI cubierta por
-  tests). Tampoco fue corrido de nuevo tras dev-0060/0061/0063.
+  tests). Tampoco fue corrido de nuevo tras dev-0060/0061/0063/0068.
 - Evaluator A: tests directos/fake cubren snapshot, apply, integridad,
   protección hidden, stdout y limpieza de timeout; no hubo build/run real con
   Docker.
@@ -482,11 +509,12 @@ adapter, brief/handoff JSON externos.
 
 ## 6. Pendientes (próxima sesión)
 
-1. **Instalador real (aplicado 2026-12-20):** `~/.config/opencode/opencode.json`
+1. **Instalador real (aplicado 2026-12-20; prompts dev-0065..0068 pendientes):** `~/.config/opencode/opencode.json`
    ya tiene los `model_ref` de `core/roles.yaml` y las reglas de
-   permisos/prompts nuevas; ver §2.3. Si se cambia `roles.yaml` (por ejemplo
-   para que builder/verifier/researcher usen Muse en vez de Strata local), hay
-   que volver a correr `alh config install-open-code`. `default_agent` sigue
+   permisos/prompts de dev-0060; ver §2.3. Si se cambia `roles.yaml` (por
+   ejemplo para que builder/verifier/researcher usen Muse en vez de Strata
+   local) o se mergean los prompts dev-0065..0068, hay que volver a correr
+   `alh config install-open-code` en sesión nueva. `default_agent` sigue
    siendo `gentle-orchestrator` (decisión del usuario, no cambiar sin pedido).
 2. **CLI/TUI de configuración/management** según `docs/tui-spec.md`: siguen
    pendientes doctor/health/preflight (`TODO-TUI-02`/`TODO-TUI-07`,
@@ -517,47 +545,19 @@ adapter, brief/handoff JSON externos.
    end-to-end, y re-smoke tras los cambios de permisos/proyección.
 6. **Rename opcional del directorio local** del repo: queda a decisión del
    usuario (hoy `~/dev/local_harness`).
-7. **Observaciones de uso real (2026-12-27, a explorar más adelante):**
-   - **Contexto del orquestador concentrado en `shell`:** incluso con modelos
-     muy verborrágicos, la mayor parte del contexto de la sesión del
-     orquestador termina en salidas de `shell`; explorar optimizar el uso de
-     shell del orquestador (acotar/recortar salidas de `git diff`/logs/tests,
-     preferir `read`/`grep` con rangos o resúmenes, revisar las inspecciones
-     post-builder y comandos de verificación) y medir el impacto en contexto
-     y calidad.
-   - **Delegación en paralelo:** el orquestador no necesariamente delega en
-     paralelo aunque el plan se lo pida; revisar prompt/plan/allowlist y
-     evaluar cómo habilitar paralelismo seguro entre subagentes con paths
-     disjuntos (p. ej. researchers/verifier/builders que no se solapen), sin
-     romper la regla de un writer por workspace/paths disjuntos.
-8. **Etapa de cierre de documentación (pendiente de diseño/implementación):**
-   el harness actual no tiene una etapa específica de actualización de docs al
-   terminar el trabajo; las actualizaciones se hacen como slices manuales.
-   Agregar al workflow nativo un paso de cierre (por ejemplo en
-   `core/opencode/orchestrator.md` después de verificar y antes de cerrar),
-   un campo `docs` en el handoff del builder (`actualizadas` / `no requeridas`
-   con motivo) y, si aplica, verificación de los docs afectados
-   (`README.md`, `docs/NEXT-SESSION.md`, `docs/OPEN-DECISIONS.md`, specs) sin
-   inventar ni registrar decisiones no tomadas.
-9. **Uso de herramientas orientado a calidad (pendiente de diseño):** los
-   subagentes tienen MCPs/navegador disponibles pero no suelen usarlos para
-   verificar resultados (p. ej. workers en UI sin screenshots); en vez de un
-   prompt parche con recetas fijas, diseñar una instrucción de proceso que
-   haga al agente razonar explícitamente sobre qué herramientas disponibles le
-   conviene usar para completar la tarea de la forma más precisa posible,
-   optimizando calidad y no costo/tokens (asumiendo tokens no limitantes).
-   Debe decidirlo según la categoría del feature/fix (los ejemplos como lógica
-   vs UI/componentes son ilustrativos, no una lista taxativa ni texto fijo del
-   prompt), verificar contra lineamientos del proyecto/principios de diseño/
-   sentido común cuando corresponda, y poder solicitar permiso para instalar
-   tools/MCPs adicionales si mejoran sustancialmente la calidad del trabajo.
+7. **Ajustes de workflow nativo (dev-0065..dev-0068, rama `feat/native-workflow-adjustments`):** implementados y gateados en la rama aislada; **pendientes de merge a `master`, reinstalación y re-smoke en sesión nueva**:
+   - cierre documental explícito (campo `docs` del builder + verificación de docs afectados; no inventar decisiones);
+   - tool selection orientado a calidad en los cinco prompts (proceso de juicio, no receta fija; permiso para tools/MCPs extra);
+   - context discipline del orquestador para acotar salidas de `shell` (protocolo de medición en `dev/probes/0067-orchestrator-shell-context.md`; medición real antes/después pendiente de reinstalar y abrir sesiones nuevas);
+   - paralelismo seguro con allowed paths disjuntos (un writer por archivo/path; serializar ante solapamiento/estado compartido/duda).
+   La config global real todavía tiene los prompts previos a dev-0065..0068; correr `alh config install-open-code` tras mergear y validar en una sesión nueva (`/reload` si aplica).
 
 ---
 
 ## 7. Archivos
 
 - `README.md` — overview actual, comandos y mapa de ramas.
-- `docs/OPEN-DECISIONS.md` — decisiones (D-30/D-31/D-32/D-33 actuales;
+- `docs/OPEN-DECISIONS.md` — decisiones (D-30/D-31/D-32/D-33/D-34 actuales;
   historia previa).
 - `docs/NEXT-SESSION.md` — este handoff.
 - `docs/tui-spec.md` — spec draft de la rama de configuración/management
@@ -565,8 +565,9 @@ adapter, brief/handoff JSON externos.
   intacto).
 - `docs/driver-design.md`, `docs/fsm-spec.md`, `docs/runtime-spec.md` —
   históricos pre-D-30 con banner de estado.
-- `core/opencode/*.md` — prompts nativos de agentes (con guía de input no
-  confiable/inspección git/`--allow-env`).
+- `core/opencode/*.md` — prompts nativos de agentes (input no confiable,
+  tool selection orientado a calidad, context discipline del orquestador,
+  cierre documental, paralelismo seguro, inspección git/`--allow-env`).
 - `src/config/opencode-install.ts` — instalador V2 idempotente con JSONC,
   proyección de modelos de rol, permisos endurecidos, backup externo y
   escritura atómica durable.
@@ -594,8 +595,9 @@ adapter, brief/handoff JSON externos.
   draft con endurecimiento C-02; `benchmark/metrics-spec.md`;
   `docs/benchmark-protocol.md` (brazos nativos post-D-30).
 - `dev/README.md` — flujo de dogfooding nativo; `dev/tasks/`;
-  `dev/probes/0046-native-alh-smoke.md`.
-- `tests/` — 441 tests en 19 archivos (incluye `tests/config-cli.test.ts`,
+  `dev/probes/0046-native-alh-smoke.md`;
+  `dev/probes/0067-orchestrator-shell-context.md`.
+- `tests/` — 445 tests en 19 archivos (incluye `tests/config-cli.test.ts`,
   `tests/config-tui.test.ts`, `tests/config-backups.test.ts`,
   `tests/config-validation.test.ts`, `tests/config-yaml-edge.test.ts`,
   `tests/tui-robustness.test.ts`, `tests/opencode-install.test.ts`,
@@ -614,11 +616,19 @@ adapter, brief/handoff JSON externos.
   `read`/`edit`. Repo real/secretos requieren cuidado B/A. Nunca imprimir keys
   ni commitear secretos.
 - **Instalador real aplicado el 2026-12-20:** `~/.config/opencode/opencode.json`
-  ya tiene los modelos proyectados (`alh-orchestrator`/`alh-architect` →
-  deepseek; builder/verifier/researcher → Strata local) y los permisos/prompts
-  nuevos. Si se editan roles, hay que reinstalar con
-  `alh config install-open-code`; ojo con los defaults que apuntan a modelos
-  locales (Strata) y con la RAM si se usan.
+  tiene los modelos proyectados (`alh-orchestrator`/`alh-architect` →
+  deepseek; builder/verifier/researcher → Strata local), permisos y prompts de
+  dev-0060. Los prompts dev-0065..dev-0068 (rama
+  `feat/native-workflow-adjustments`) todavía no están proyectados; reinstalar
+  con `alh config install-open-code` en sesión nueva tras el merge. Si se
+  editan roles, hay que reinstalar también; ojo con los defaults que apuntan
+  a modelos locales (Strata) y con la RAM si se usan.
+- **Medición de context discipline pendiente:** el protocolo quedó en
+  `dev/probes/0067-orchestrator-shell-context.md`; la comparación real
+  antes/después (share de salidas `shell` en contexto y calidad: gate/verifier/
+  repairs) requiere reinstalar prompts y abrir sesiones nuevas. El
+  paralelismo seguro de builders sólo aplica con allowed paths disjuntos,
+  sin estado/recursos compartidos ni dependencias; ante duda, serializar.
 - El smoke nativo (previo a la remediación) no cubrió clarify/`question`,
   land/publish ni invocación directa de la CLI `alh` por el orquestador; la
   CLI está cubierta por tests. Hace falta re-smoke tras dev-0060/0061/0063.

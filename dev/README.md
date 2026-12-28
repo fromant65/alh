@@ -1,8 +1,8 @@
 # Developing the harness with `alh`
 
 Dogfooding workflow for slices in this repo. Execution uses the native
-OpenCode agents (D-30/D-31/D-33) and the deterministic `alh` CLI; there is no
-external driver, FSM, replay, or transition table.
+OpenCode agents (D-30/D-31/D-33/D-34) and the deterministic `alh` CLI; there
+is no external driver, FSM, replay, or transition table.
 
 ## Flow
 
@@ -12,8 +12,9 @@ external driver, FSM, replay, or transition table.
    subagent) receives the brief and implements the slice test-first. Workers
    never commit or push.
 3. **Handoff** — the worker returns a structured handoff: status, files
-   changed, observed RED/GREEN evidence, commands run, risks. `status=done`
-   means ready for the gate, not verified.
+   changed, observed RED/GREEN evidence, commands run, docs (`updated` with
+   paths or `not required` with reason), risks. `status=done` means ready for
+   the gate, not verified.
 4. **Start run** — from the repo:
 
    ```sh
@@ -141,7 +142,10 @@ dev-0054..dev-0063), backups store/restore, and the interactive config TUI
   fsync) preserving mode/symlink. The real global config was re-applied on
   2026-12-20 with projected models (orchestrator/architect deepseek;
   builder/verifier/researcher `strata/strata-qwen4-1m`) and hardened
-  permissions; `default_agent` remains `gentle-orchestrator`.
+  permissions; `default_agent` remains `gentle-orchestrator`. That install
+  predates the 2026-12-28 prompt/workflow adjustments (dev-0065..dev-0068);
+  re-run `alh config install-open-code` in a new session after merging to
+  project the updated prompts.
 - CLI keeps `roles|models|providers` read-only JSON, `validate`, and limited
   mutations `set-role`, `set-model` (`compaction`, ordered `fallbacks`,
   including empty via `--fallbacks ""` or `--clear-fallbacks`),
@@ -182,7 +186,7 @@ dev-0054..dev-0063), backups store/restore, and the interactive config TUI
 - Covered by `tests/config-cli.test.ts`, `tests/config-tui.test.ts`,
   `tests/config-backups.test.ts`, `tests/config-validation.test.ts`,
   `tests/config-yaml-edge.test.ts`, `tests/tui-robustness.test.ts`, and
-  `tests/opencode-install.test.ts`; the full suite is **441 tests across 19
+  `tests/opencode-install.test.ts`; the full suite is **445 tests across 19
   files**. Doctor, `models.lock`/override provenance, catalog refresh,
   provider health/preflight, multi-file apply/locks/GC/CAS/crash recovery,
   active-session coordination, credentials UX, compaction/profile policy
@@ -195,21 +199,49 @@ dev-0054..dev-0063), backups store/restore, and the interactive config TUI
 - **Orchestrator** (`alh-orchestrator`): clarifies genuine user decisions
   with native `question`, writes the brief, delegates through the `subagent`
   allowlist, inspects the builder's git diff/status and verifies evidence,
-  owns conventional commits when the user asks (push/land/publish only on
-  explicit request), and asks before allowing a missing gate env var by name.
-  It does not edit files.
+  closes documentation after verification (verify affected docs or dispatch a
+  bounded docs update; never invent decisions), chooses tools/evidence by task
+  category with quality over token cost, keeps shell output bounded, allows
+  safe parallel delegation on independent/disjoint paths while serializing on
+  overlap/shared state/uncertainty, owns conventional commits when the user
+  asks (push/land/publish only on explicit request), and asks before allowing
+  a missing gate env var by name. It does not edit files.
 - **Worker** (`alh-builder`, plus read-only `alh-researcher`/`alh-architect`
   as needed): clean context per slice, scoped to allowed paths, test-first.
   The worker never commits or pushes. Installed agents get their `model`
-  projected from the role `model_ref` (`core/roles.yaml`).
+  projected from the role `model_ref` (`core/roles.yaml`). Builders return a
+  `docs` handoff field and choose the strongest applicable evidence for the
+  task category.
 - **Verifier** (`alh-verifier`): optional read-only second clean-context
   review for high-risk slices; can re-derive gate evidence with
-  `alh gate verify`. Its verdict is binding for that evidence.
+  `alh gate verify` and checks affected docs for accuracy when behavior,
+  workflow, configuration, or decisions changed. Its verdict is binding for
+  that evidence.
+
+## Native prompt/workflow adjustments (dev-0065..dev-0068)
+
+- **dev-0065 (`b889c37`)** documentation closure in `orchestrator.md`,
+  `docs` handoff field in `builder.md`, affected-docs check in `verifier.md`.
+- **dev-0066 (`5f0b285`)** quality-oriented tool-selection process guidance in
+  all five prompts (task-category reasoning, quality over token cost, request
+  permission for extra tools/MCPs when materially useful; no fixed recipe).
+- **dev-0067 (`7b72418`)** orchestrator context discipline for bounded shell
+  output/scoped diffs + measurement protocol in
+  `dev/probes/0067-orchestrator-shell-context.md`.
+- **dev-0068 (`5be2acb`)** safe parallel delegation (one writer per file/path;
+  read-only subagents concurrently when independent; concurrent builders only
+  for independent tasks with disjoint allowed paths and no shared mutable
+  state/resources; otherwise serialize).
+- Gates: `python3 core/schemas/validate.py`, `bun test` (**445 tests pass** /
+  0 fail, 19 files, 6360 expect calls), and `bun run typecheck` passed; all
+  slices committed and ledgers finished `done`.
 
 ## What we do not skip
 
 - Self-contained briefs with explicit allowed paths.
 - Test-first with observed RED.
+- Documentation closure before finishing: affected docs updated/verified or
+  `docs: not required` with a reason; no invented decisions.
 - Gate evidence sealed in the ledger, never self-certified by the worker.
 - Orchestrator owns git; workers never commit.
 
@@ -231,7 +263,13 @@ dev-0054..dev-0063), backups store/restore, and the interactive config TUI
   `strata/strata-qwen4-1m`) and hardened rules, with an external backup.
   Remember that those role defaults pin local Strata models for
   builder/verifier/researcher; edit `core/roles.yaml` and re-run
-  `alh config install-open-code` to switch them (e.g. to Muse).
+  `alh config install-open-code` to switch them (e.g. to Muse). That install
+  predates the 2026-12-28 prompt/workflow adjustments (dev-0065..dev-0068):
+  re-run `alh config install-open-code` in a new session after merging to
+  project the updated prompts.
+- The shell-context measurement protocol is prepared in
+  `dev/probes/0067-orchestrator-shell-context.md`; before/after real-session
+  measurement awaits the prompt reinstall/new sessions.
 - The real native smoke (`dev/probes/0046-native-alh-smoke.md`) predates the
   audit remediation and has not yet exercised clarify/`question`, `land`/
   `publish`, or the orchestrator calling `alh` CLI tools directly; those CLI

@@ -2,7 +2,7 @@
 
 This directory is the harness-neutral core. It has no imports from OpenCode or any other runtime.
 
-> **Native execution note (D-30/D-31/D-33):** native OpenCode execution prompts
+> **Native execution note (D-30/D-31/D-33/D-34):** native OpenCode execution prompts
 > live in `core/opencode/*.md`. `alh config install-open-code` reads them plus
 > `core/roles.yaml` and installs the five `alh-*` agents with projected role
 > `model` values, hardened V2 permission rules, and JSONC parsing. Run evidence
@@ -49,7 +49,7 @@ core/
 > brief/handoff protocol; it is kept as reference and is not executed by the
 > native harness. Native execution uses the prompts in `core/opencode/*.md`
 > (`alh-orchestrator` + hidden `alh-*` subagents) and the deterministic `alh`
-> CLI; see `docs/OPEN-DECISIONS.md` D-30/D-31/D-33 and `docs/NEXT-SESSION.md`.
+> CLI; see `docs/OPEN-DECISIONS.md` D-30/D-31/D-33/D-34 and `docs/NEXT-SESSION.md`.
 
 1. The driver validates the **task brief** before dispatch.
 2. The worker returns a **handoff**; the driver validates it before any transition.
@@ -71,7 +71,7 @@ core/
 - Ledger v2 (`v: 2`) events are `run_started`, `gate_sealed`, `landed`, `published`, `run_finished`. Writes take a per-run lock, re-read the ledger, enforce lifecycle (`run_started` first, no events after `run_finished`), validate `run_id`/timestamps, and append with fsync; long commands (`gate run`, `land`, `publish`) hold the run lock across side effect + append.
 - The worker references sealed artifacts; it does not author the log.
 - `summary` is at most 2000 characters. No chain-of-thought, no secrets, no raw logs.
-- **C+ is policy, not a sandbox.** Generated agents include secret `read`/`edit` denies with `.env.example` exceptions, `external_directory` ask+denies for sensitive roots, and per-role shell `git commit`/`git push` rules, but `shell` runs with host authority and can bypass `read`/`edit` denies. Prompts treat repository/tool/web content as untrusted input, require post-builder git inspection in the orchestrator, and require user approval by variable name only before `--allow-env`.
+- **C+ is policy, not a sandbox.** Generated agents include secret `read`/`edit` denies with `.env.example` exceptions, `external_directory` ask+denies for sensitive roots, and per-role shell `git commit`/`git push` rules, but `shell` runs with host authority and can bypass `read`/`edit` denies. Prompts treat repository/tool/web content as untrusted input, guide quality-oriented tool selection by task category (quality over token cost; request approval for extra tools/MCPs), bound orchestrator shell output, require post-builder git inspection, close affected documentation with a builder handoff `docs` field, allow safe parallel delegation only on independent/disjoint paths, and require user approval by variable name only before `--allow-env`.
 
 ## Task brief v1.1 (historical pre-D-30)
 

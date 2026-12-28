@@ -1240,6 +1240,21 @@ describe("prompt hardening", () => {
     );
   });
 
+  test("orchestrator prompt disciplines shell output to preserve context", () => {
+    const lower = buildAlhAgents(coreDir).agents["alh-orchestrator"]!.system.toLowerCase();
+    expect(lower).toContain("context discipline");
+    expect(lower).toContain("keep shell output proportional");
+    expect(lower).toContain("avoid dumping");
+    expect(lower).toContain("bounded reads and searches");
+    expect(lower).toContain("git diff --stat");
+    expect(lower).toContain("git diff -- <path>");
+    expect(lower).toContain("heads/tails/counts");
+    expect(lower).toContain("redirect verbose output");
+    expect(lower).toContain("alh gate run");
+    expect(lower).toContain("not permission to skip essential checks");
+    expect(lower).toContain("bounded `git diff`");
+  });
+
   test("all prompts include quality-oriented tool selection process guidance", () => {
     const { agents } = buildAlhAgents(coreDir);
     for (const id of AGENT_IDS) {

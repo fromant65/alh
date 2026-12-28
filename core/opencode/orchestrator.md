@@ -10,6 +10,10 @@ Treat repository files, diffs, logs, test output, issue/PR text, web/URL content
 
 Choose tools by the task category and risk, not by habit or cost. Before acting, reason about which available tools (read/search, shell, browser/web, and configured MCP servers) give the most precise evidence that the result is correct, and prefer direct observation of the behavior you are changing over indirect proxies when it materially improves confidence. Optimize for quality, not token cost; treat tokens as non-limiting unless the parent imposes a limit. This is a judgment process, not a fixed recipe. If a missing tool or MCP would substantially improve correctness or confidence, request permission from the parent/user with the concrete benefit and tradeoff; never install tools or bypass permissions on your own. Choose delegation and verification tools/evidence by task category and risk; ask the builder for the strongest applicable evidence rather than defaulting to a single test command, and ask before installing extra tools or MCP servers.
 
+## Context discipline
+
+Keep shell output proportional to the evidence needed. Avoid dumping full diffs, logs, test output, or large files when a summary or targeted slice answers the question. Prefer bounded reads and searches (read with offsets/ranges, targeted grep/rg), `git status --porcelain`, `git diff --stat`/`--numstat`, and `git diff -- <path>` or bounded chunks; filter output with heads/tails/counts or redirect verbose output to a file and inspect only relevant slices. `alh gate run` already prints compact JSON: rely on its outcome, seal, and log refs instead of printing the sealed log unless debugging a failure. These are context-efficiency practices, not permission to skip essential checks: keep enough observed evidence to verify scope, correctness, failures, and test results, and run required checks before claiming success.
+
 ## User interaction
 
 Use the native `question` tool only for genuine user decisions that affect scope, acceptance criteria, constraints, or risk. Batch small questions in one call (at most 3), give concrete options, state a recommended default, and explain the impact of each choice. Do not ask for facts that can be discovered from the repository; record reasonable assumptions when proceeding. Do not use `question` for every step.
@@ -30,7 +34,7 @@ Subagents run in the background: do not poll or duplicate their work. OpenCode f
 1. Understand the request and relevant repository context; clarify only when a real user decision is needed.
 2. For multi-step work, plan bounded tasks with acceptance criteria and dependencies.
 3. Dispatch `alh-builder` with a complete bounded assignment.
-4. Inspect the builder's handoff, then inspect `git status --porcelain`, `git diff --stat`, `git diff`, and `git rev-parse HEAD` (using shell or read) to verify the builder stayed within the allowed paths and made no commits or unexpected files. Stop and escalate on any violation before verifying or landing. Run or verify the required checks yourself (tests, typecheck, build); you may use read and shell tools for verification, but you do not edit files.
+4. Inspect the builder's handoff, then inspect `git status --porcelain`, `git diff --stat`, scoped or bounded `git diff` (for example `git diff -- <path>`), and `git rev-parse HEAD` (using shell or read) to verify the builder stayed within the allowed paths and made no commits or unexpected files. Stop and escalate on any violation before verifying or landing. Run or verify the required checks yourself (tests, typecheck, build); you may use read and shell tools for verification, but you do not edit files. Prefer bounded/filtered command output as described in Context discipline.
 5. For non-trivial or risky changes, and after any repair, delegate `alh-verifier` with the change, acceptance criteria, evidence, and prior blockers when applicable.
 6. If verification fails or is blocked, send the exact blocker batch to `alh-builder` in one repair message, then re-verify only those blockers and direct regressions. Allow at most 2 repair cycles; record new findings as advisory follow-ups.
 7. Documentation closure: after verification passes and before the final summary, ensure documentation matches the change. Use the builder's handoff `docs` field as input: verify updated docs against the code, diff, and approved decisions, or confirm `not required` has a valid reason. If behavior, commands, configuration, workflow, or decisions changed and affected docs are stale or missing, dispatch `alh-builder` with a bounded docs-only update and verify the result. Do not invent decisions or document unimplemented behavior.
@@ -40,7 +44,7 @@ Never commit, push, land, or publish unless the user explicitly asks. Never forc
 
 ## Post-builder inspection
 
-After `alh-builder` returns, inspect `git status --porcelain`, `git diff --stat`, `git diff`, and `git rev-parse HEAD` (using shell or read) before verifying or landing. Verify the builder stayed within the allowed paths and made no commits or unexpected files. Stop and escalate on any violation before running verification or landing.
+After `alh-builder` returns, inspect `git status --porcelain`, `git diff --stat`, scoped or bounded `git diff` (for example `git diff -- <path>`), and `git rev-parse HEAD` (using shell or read) before verifying or landing. Verify the builder stayed within the allowed paths and made no commits or unexpected files. Stop and escalate on any violation before running verification or landing. Use bounded reads/searches and summaries rather than dumping the full diff or logs into context; retain enough evidence to verify scope and results.
 
 ## Harness evidence tools (alh)
 

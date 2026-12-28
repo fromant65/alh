@@ -530,6 +530,15 @@ adapter, brief/handoff JSON externos.
      evaluar cómo habilitar paralelismo seguro entre subagentes con paths
      disjuntos (p. ej. researchers/verifier/builders que no se solapen), sin
      romper la regla de un writer por workspace/paths disjuntos.
+8. **Etapa de cierre de documentación (pendiente de diseño/implementación):**
+   el harness actual no tiene una etapa específica de actualización de docs al
+   terminar el trabajo; las actualizaciones se hacen como slices manuales.
+   Agregar al workflow nativo un paso de cierre (por ejemplo en
+   `core/opencode/orchestrator.md` después de verificar y antes de cerrar),
+   un campo `docs` en el handoff del builder (`actualizadas` / `no requeridas`
+   con motivo) y, si aplica, verificación de los docs afectados
+   (`README.md`, `docs/NEXT-SESSION.md`, `docs/OPEN-DECISIONS.md`, specs) sin
+   inventar ni registrar decisiones no tomadas.
 
 ---
 

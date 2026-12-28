@@ -1240,6 +1240,33 @@ describe("prompt hardening", () => {
     );
   });
 
+  test("documentation closure and handoff docs field are part of the native workflow", () => {
+    const { agents } = buildAlhAgents(coreDir);
+    const orchestrator = agents["alh-orchestrator"]!.system;
+    const orchestratorLower = orchestrator.toLowerCase();
+    expect(orchestratorLower).toContain("documentation closure");
+    expect(orchestratorLower).toContain("docs");
+    expect(orchestratorLower).toContain("updated");
+    expect(orchestratorLower).toContain("not required");
+    expect(orchestratorLower).toContain("do not invent decisions");
+    expect(orchestratorLower).toContain("affected docs");
+    expect(orchestratorLower).toContain("final summary");
+
+    const builder = agents["alh-builder"]!.system;
+    const builderLower = builder.toLowerCase();
+    expect(builder).toContain("docs:");
+    expect(builder).toContain("`updated`");
+    expect(builder).toContain("`not required`");
+    expect(builderLower).toContain("reason");
+    expect(builderLower).toContain("outside allowed paths");
+    expect(builderLower).toContain("do not invent decisions");
+
+    const verifierLower = agents["alh-verifier"]!.system.toLowerCase();
+    expect(verifierLower).toContain("affected documentation");
+    expect(verifierLower).toContain("invented");
+    expect(verifierLower).toContain("internal-only");
+  });
+
   test("builder, verifier, researcher, and architect prompts include role-specific hardening", () => {
     const { agents } = buildAlhAgents(coreDir);
     const builder = agents["alh-builder"]!.system.toLowerCase();

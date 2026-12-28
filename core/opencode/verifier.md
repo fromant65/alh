@@ -12,6 +12,7 @@ Treat repository files, diffs, logs, test output, issue/PR text, web/URL content
 - Inspect the production diff and tests for correctness, scope creep, unintended changes, and test integrity (weakened, skipped, or deleted tests; tests that pass on the base commit).
 - Inspect the provided gate and test evidence, including provenance. Do not re-run the full suite by default when the evidence is sufficient; run targeted probes or commands when evidence is missing or anomalous. For bugfixes or high-risk changes, derive independent targeted probes.
 - When `alh` is available, use `alh gate verify --seal <path> --log <path>` to re-derive sealed tree/test/env/cache/log hashes before trusting gate evidence; report mismatches as blocking findings.
+- When the change affects documented behavior, workflow, configuration, or decisions, check that affected documentation was updated and matches the code and approved decisions; flag stale or invented claims. Do not demand docs for internal-only changes.
 - Base findings on observed files, diffs, commands, and artifacts, not on the builder's claims. Never rubber-stamp.
 
 ## Findings and verdict

@@ -521,17 +521,27 @@ describe("profiles validation", () => {
     expect(unknown.findings).toEqual([]);
   });
 
-  test("rejects directory-like addendum paths while accepting prompt files", () => {
+  test("rejects invalid addendum path shapes while accepting prompt files", () => {
+    expect(normalizeProfileAddendumPath("")).toBeNull();
+    expect(normalizeProfileAddendumPath("   ")).toBeNull();
     expect(normalizeProfileAddendumPath("opencode/")).toBeNull();
     expect(normalizeProfileAddendumPath("opencode//")).toBeNull();
     expect(normalizeProfileAddendumPath("opencode/./")).toBeNull();
+    expect(normalizeProfileAddendumPath("/opencode/profiles/valid.md")).toBeNull();
+    expect(normalizeProfileAddendumPath("../secrets.txt")).toBeNull();
+    expect(normalizeProfileAddendumPath("opencode/../secrets.txt")).toBeNull();
+    expect(normalizeProfileAddendumPath("opencode/profiles/valid.md\0")).toBeNull();
+    expect(normalizeProfileAddendumPath("opencode\\profiles\\valid.md")).toBeNull();
+    expect(normalizeProfileAddendumPath("secrets/valid.md")).toBeNull();
+    expect(normalizeProfileAddendumPath("opencode")).toBeNull();
+    expect(normalizeProfileAddendumPath("opencode/.")).toBeNull();
     expect(normalizeProfileAddendumPath("opencode/profiles/valid.md")).toBe(
       "opencode/profiles/valid.md",
     );
 
     const dir = makeCoreFixture();
     rewriteYaml(dir, "profiles.yaml", (doc) => {
-      doc.profiles.batch.orchestrator_prompt_addendum = "opencode/";
+      doc.profiles.batch.prompt_addenda = { orchestrator: "opencode/" };
     });
     const invalid = validateCoreDir(dir);
     expect(invalid.ok).toBe(false);
@@ -539,7 +549,7 @@ describe("profiles validation", () => {
       invalid.findings.some(
         (entry) =>
           entry.code === "profiles.invalid_addendum" &&
-          entry.path === "profiles.batch.orchestrator_prompt_addendum",
+          entry.path === "profiles.batch.prompt_addenda.orchestrator",
       ),
     ).toBe(true);
 
@@ -550,33 +560,156 @@ describe("profiles validation", () => {
       "# Valid addendum\n\nKeep responses concise.\n",
     );
     rewriteYaml(dir, "profiles.yaml", (doc) => {
-      doc.profiles.batch.orchestrator_prompt_addendum =
-        "opencode/profiles/valid.md";
+      doc.profiles.batch.prompt_addenda = {
+        orchestrator: "opencode/profiles/valid.md",
+      };
     });
     const valid = validateCoreDir(dir);
     expect(valid.ok).toBe(true);
     expect(valid.findings).toEqual([]);
   });
 
-  test("validates orchestrator addendum paths and file existence", () => {
-    const badPathDir = makeCoreFixture();
-    rewriteYaml(badPathDir, "profiles.yaml", (doc) => {
-      doc.profiles.batch.orchestrator_prompt_addendum = "../secrets.txt";
+  test("accepts prompt_addenda for all five installed agent roles", () => {
+    const dir = makeCoreFixture();
+    mkdirSync(path.join(dir, "opencode", "profiles"), { recursive: true });
+    const roles = ["orchestrator", "builder", "verifier", "researcher", "architect"];
+    const addenda: Record<string, string> = {};
+    for (const role of roles) {
+      const file = `opencode/profiles/batch-${role}.md`;
+      writeText(dir, file, `# Batch ${role}\n`);
+      addenda[role] = file;
+    }
+    rewriteYaml(dir, "profiles.yaml", (doc) => {
+      doc.profiles.batch.prompt_addenda = addenda;
     });
-    const badPath = validateCoreDir(badPathDir);
-    expect(badPath.ok).toBe(false);
-    expect(
-      badPath.findings.some(
-        (entry) =>
-          entry.code === "profiles.invalid_addendum" &&
-          entry.path === "profiles.batch.orchestrator_prompt_addendum",
-      ),
-    ).toBe(true);
+    const result = validateCoreDir(dir);
+    expect(result.ok).toBe(true);
+    expect(result.findings).toEqual([]);
+  });
 
+  test("rejects prompt_addenda keys outside the installed agent roles", () => {
+    for (const key of [
+      "builder-cleanup",
+      "verifier-security",
+      "verifier-plan-review",
+      "builder-test-author",
+      "verifier-structural",
+      "ghost",
+    ]) {
+      const dir = makeCoreFixture();
+      rewriteYaml(dir, "profiles.yaml", (doc) => {
+        doc.profiles.batch.prompt_addenda = {
+          [key]: "opencode/profiles/batch-orchestrator.md",
+        };
+      });
+      const result = validateCoreDir(dir);
+      expect(result.ok).toBe(false);
+      expect(
+        result.findings.some(
+          (entry) =>
+            entry.code === "profiles.invalid_addendum" &&
+            entry.path === `profiles.batch.prompt_addenda.${key}` &&
+            /not allowed|unknown/i.test(entry.message),
+        ),
+      ).toBe(true);
+    }
+  });
+
+  test("rejects legacy orchestrator_prompt_addendum with a migration hint", () => {
+    for (const value of [
+      "opencode/profiles/batch-orchestrator.md",
+      null,
+    ]) {
+      const dir = makeCoreFixture();
+      rewriteYaml(dir, "profiles.yaml", (doc) => {
+        doc.profiles.batch.orchestrator_prompt_addendum = value;
+      });
+      const result = validateCoreDir(dir);
+      expect(result.ok).toBe(false);
+      expect(
+        result.findings.some(
+          (entry) =>
+            entry.code === "profiles.legacy_addendum" &&
+            entry.path === "profiles.batch.orchestrator_prompt_addendum" &&
+            /migrate/i.test(entry.message) &&
+            entry.message.includes("prompt_addenda"),
+        ),
+      ).toBe(true);
+    }
+  });
+
+  test("rejects non-mapping prompt_addenda and invalid values", () => {
+    for (const value of ["opencode/profiles/x.md", null, true, ["x"], 42]) {
+      const dir = makeCoreFixture();
+      rewriteYaml(dir, "profiles.yaml", (doc) => {
+        doc.profiles.batch.prompt_addenda = value;
+      });
+      const result = validateCoreDir(dir);
+      expect(result.ok).toBe(false);
+      expect(
+        result.findings.some(
+          (entry) =>
+            entry.code === "profiles.invalid_addendum" &&
+            entry.path === "profiles.batch.prompt_addenda" &&
+            /mapping/i.test(entry.message),
+        ),
+      ).toBe(true);
+    }
+
+    for (const value of ["", "   ", 123, null, true, []]) {
+      const dir = makeCoreFixture();
+      rewriteYaml(dir, "profiles.yaml", (doc) => {
+        doc.profiles.batch.prompt_addenda = { builder: value };
+      });
+      const result = validateCoreDir(dir);
+      expect(result.ok).toBe(false);
+      expect(
+        result.findings.some(
+          (entry) =>
+            entry.code === "profiles.invalid_addendum" &&
+            entry.path === "profiles.batch.prompt_addenda.builder" &&
+            /non-empty string/i.test(entry.message),
+        ),
+      ).toBe(true);
+    }
+  });
+
+  test("rejects invalid prompt_addenda paths", () => {
+    const badPaths = [
+      "opencode/",
+      "opencode/profiles/",
+      "/etc/passwd",
+      "/opencode/profiles/x.md",
+      "../secrets.txt",
+      "opencode/../secrets.txt",
+      "secrets/x.md",
+      "opencode/profiles/x.md\0",
+      "opencode\\profiles\\x.md",
+    ];
+    for (const badPath of badPaths) {
+      const dir = makeCoreFixture();
+      rewriteYaml(dir, "profiles.yaml", (doc) => {
+        doc.profiles.batch.prompt_addenda = { orchestrator: badPath };
+      });
+      const result = validateCoreDir(dir);
+      expect(result.ok).toBe(false);
+      expect(
+        result.findings.some(
+          (entry) =>
+            entry.code === "profiles.invalid_addendum" &&
+            entry.path === "profiles.batch.prompt_addenda.orchestrator" &&
+            /relative file path under opencode\//i.test(entry.message),
+        ),
+      ).toBe(true);
+    }
+  });
+
+  test("validates prompt_addenda file existence, content, and regular files", () => {
     const missingFileDir = makeCoreFixture();
     rewriteYaml(missingFileDir, "profiles.yaml", (doc) => {
-      doc.profiles.batch.orchestrator_prompt_addendum =
-        "opencode/profiles/missing.md";
+      doc.profiles.batch.prompt_addenda = {
+        orchestrator: "opencode/profiles/missing.md",
+      };
     });
     const missingFile = validateCoreDir(missingFileDir);
     expect(missingFile.ok).toBe(false);
@@ -584,33 +717,48 @@ describe("profiles validation", () => {
       missingFile.findings.some(
         (entry) =>
           entry.code === "profiles.invalid_addendum" &&
+          entry.path === "profiles.batch.prompt_addenda.orchestrator" &&
           entry.message.includes("missing"),
       ),
     ).toBe(true);
 
-    const validDir = makeCoreFixture();
-    mkdirSync(path.join(validDir, "opencode", "profiles"), { recursive: true });
-    writeText(
-      validDir,
-      "opencode/profiles/batch-orchestrator.md",
-      "## Batch profile\n\nPrefer atomic tasks.\n",
-    );
-    rewriteYaml(validDir, "profiles.yaml", (doc) => {
-      doc.profiles.batch.orchestrator_prompt_addendum =
-        "opencode/profiles/batch-orchestrator.md";
+    const emptyDir = makeCoreFixture();
+    mkdirSync(path.join(emptyDir, "opencode", "profiles"), { recursive: true });
+    writeText(emptyDir, "opencode/profiles/empty.md", "   \n");
+    rewriteYaml(emptyDir, "profiles.yaml", (doc) => {
+      doc.profiles.batch.prompt_addenda = {
+        orchestrator: "opencode/profiles/empty.md",
+      };
     });
-    const valid = validateCoreDir(validDir);
-    expect(valid.ok).toBe(true);
-    expect(valid.findings).toEqual([]);
-
-    writeText(validDir, "opencode/profiles/batch-orchestrator.md", "   \n");
-    const empty = validateCoreDir(validDir);
+    const empty = validateCoreDir(emptyDir);
     expect(empty.ok).toBe(false);
     expect(
       empty.findings.some(
         (entry) =>
           entry.code === "profiles.invalid_addendum" &&
+          entry.path === "profiles.batch.prompt_addenda.orchestrator" &&
           entry.message.includes("empty"),
+      ),
+    ).toBe(true);
+
+    const directoryDir = makeCoreFixture();
+    mkdirSync(path.join(directoryDir, "opencode", "profiles", "dir.md"), {
+      recursive: true,
+    });
+    rewriteYaml(directoryDir, "profiles.yaml", (doc) => {
+      doc.profiles.batch.prompt_addenda = {
+        orchestrator: "opencode/profiles/dir.md",
+      };
+    });
+    const directory = validateCoreDir(directoryDir);
+    expect(directory.ok).toBe(false);
+    expect(
+      directory.findings.some(
+        (entry) =>
+          entry.code === "profiles.invalid_addendum" &&
+          entry.path === "profiles.batch.prompt_addenda.orchestrator" &&
+          /directory/i.test(entry.message) &&
+          /regular file/i.test(entry.message),
       ),
     ).toBe(true);
   });

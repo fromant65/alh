@@ -9,9 +9,12 @@ import {
 } from "./atomic";
 import { createBackup, type CreateBackupInput } from "./backups";
 import {
+  PROMPT_ADDENDA_ROLE_KEYS,
   isHarnessProfileId,
+  isPromptAddendaRoleKey,
   normalizeProfileAddendumPath,
   type HarnessProfileId,
+  type PromptAddendaRoleKey,
 } from "./profiles";
 
 export interface OpenCodePermissionRule {
@@ -189,7 +192,7 @@ function readRoleModels(coreDir: string): Record<string, string> {
 interface InstallProfileSelection {
   active: HarnessProfileId;
   models: Record<string, string>;
-  orchestratorAddendum?: string;
+  promptAddenda: Partial<Record<PromptAddendaRoleKey, string>>;
 }
 
 function readHarnessProfile(coreDir: string): InstallProfileSelection {
@@ -259,38 +262,68 @@ function readHarnessProfile(coreDir: string): InstallProfileSelection {
     models[roleId] = value.trim();
   }
 
-  let orchestratorAddendum: string | undefined;
-  const rawAddendum = profileValue["orchestrator_prompt_addendum"];
-  if (rawAddendum !== undefined) {
-    if (typeof rawAddendum !== "string" || rawAddendum.trim().length === 0) {
-      throw new Error(
-        `Invalid orchestrator_prompt_addendum in profile "${active}" of ${profilesPath}: expected a non-empty string`,
-      );
-    }
-    const normalized = normalizeProfileAddendumPath(rawAddendum);
-    if (normalized === null) {
-      throw new Error(
-        `Invalid orchestrator_prompt_addendum in profile "${active}" of ${profilesPath}: expected a relative path under opencode/`,
-      );
-    }
-    const addendumPath = path.join(coreDir, ...normalized.split("/"));
-    let content: string;
-    try {
-      content = readFileSync(addendumPath, "utf8");
-    } catch {
-      throw new Error(`Missing or unreadable alh prompt addendum: ${addendumPath}`);
-    }
-    if (content.trim().length === 0) {
-      throw new Error(`Empty alh prompt addendum: ${addendumPath}`);
-    }
-    orchestratorAddendum = content;
+  if (Object.prototype.hasOwnProperty.call(profileValue, "orchestrator_prompt_addendum")) {
+    throw new Error(
+      `Invalid profile "${active}" in alh profiles file ${profilesPath}: legacy orchestrator_prompt_addendum is not supported; migrate it to prompt_addenda with an "orchestrator" key`,
+    );
   }
 
-  const result: InstallProfileSelection = { active, models };
-  if (orchestratorAddendum !== undefined) {
-    result.orchestratorAddendum = orchestratorAddendum;
+  const promptAddenda: Partial<Record<PromptAddendaRoleKey, string>> = {};
+  if (Object.prototype.hasOwnProperty.call(profileValue, "prompt_addenda")) {
+    const rawAddenda = profileValue["prompt_addenda"];
+    if (!isJsonObject(rawAddenda)) {
+      throw new Error(
+        `Invalid prompt_addenda in profile "${active}" of ${profilesPath}: expected a mapping of role to relative path under opencode/`,
+      );
+    }
+    for (const [roleId, rawAddendum] of Object.entries(rawAddenda)) {
+      if (!isPromptAddendaRoleKey(roleId)) {
+        throw new Error(
+          `Invalid prompt_addenda role "${roleId}" in profile "${active}" of ${profilesPath}: allowed roles are ${PROMPT_ADDENDA_ROLE_KEYS.join(", ")}`,
+        );
+      }
+      if (typeof rawAddendum !== "string" || rawAddendum.trim().length === 0) {
+        throw new Error(
+          `Invalid prompt_addenda path for role "${roleId}" in profile "${active}" of ${profilesPath}: expected a non-empty string`,
+        );
+      }
+      const normalized = normalizeProfileAddendumPath(rawAddendum);
+      if (normalized === null) {
+        throw new Error(
+          `Invalid prompt_addenda path for role "${roleId}" in profile "${active}" of ${profilesPath}: expected a relative file path under opencode/`,
+        );
+      }
+      const addendumPath = path.join(coreDir, ...normalized.split("/"));
+      let stats: ReturnType<typeof statSync>;
+      try {
+        stats = statSync(addendumPath);
+      } catch {
+        throw new Error(
+          `Missing or unreadable alh prompt addendum for role "${roleId}": ${addendumPath}`,
+        );
+      }
+      if (!stats.isFile()) {
+        const kind = stats.isDirectory() ? "directory" : "special file";
+        throw new Error(
+          `Invalid alh prompt addendum for role "${roleId}": path is a ${kind}, expected a readable regular file: ${addendumPath}`,
+        );
+      }
+      let content: string;
+      try {
+        content = readFileSync(addendumPath, "utf8");
+      } catch {
+        throw new Error(
+          `Missing or unreadable alh prompt addendum for role "${roleId}": ${addendumPath}`,
+        );
+      }
+      if (content.trim().length === 0) {
+        throw new Error(`Empty alh prompt addendum for role "${roleId}": ${addendumPath}`);
+      }
+      promptAddenda[roleId] = content;
+    }
   }
-  return result;
+
+  return { active, models, promptAddenda };
 }
 
 function secretPermissionRules(allowExampleEdit: boolean): OpenCodePermissionRule[] {
@@ -338,21 +371,25 @@ function shellGitPermissionRules(agentId: keyof typeof AGENT_ROLE_IDS): OpenCode
 }
 
 export function buildAlhAgents(coreDir: string): AlhAgentSet {
-  const orchestratorPrompt = readPrompt(coreDir, PROMPT_FILES["alh-orchestrator"]);
-  const builderPrompt = readPrompt(coreDir, PROMPT_FILES["alh-builder"]);
-  const verifierPrompt = readPrompt(coreDir, PROMPT_FILES["alh-verifier"]);
-  const researcherPrompt = readPrompt(coreDir, PROMPT_FILES["alh-researcher"]);
-  const architectPrompt = readPrompt(coreDir, PROMPT_FILES["alh-architect"]);
+  const basePrompts: Record<keyof typeof AGENT_ROLE_IDS, string> = {
+    "alh-orchestrator": readPrompt(coreDir, PROMPT_FILES["alh-orchestrator"]),
+    "alh-builder": readPrompt(coreDir, PROMPT_FILES["alh-builder"]),
+    "alh-verifier": readPrompt(coreDir, PROMPT_FILES["alh-verifier"]),
+    "alh-researcher": readPrompt(coreDir, PROMPT_FILES["alh-researcher"]),
+    "alh-architect": readPrompt(coreDir, PROMPT_FILES["alh-architect"]),
+  };
   const roleModels = readRoleModels(coreDir);
   const profile = readHarnessProfile(coreDir);
   const modelFor = (agentId: keyof typeof AGENT_ROLE_IDS): string => {
     const roleId = AGENT_ROLE_IDS[agentId];
     return profile.models[roleId] ?? roleModels[roleId]!;
   };
-  const orchestratorSystem =
-    profile.orchestratorAddendum === undefined
-      ? orchestratorPrompt
-      : `${orchestratorPrompt.trimEnd()}\n\n${profile.orchestratorAddendum.trimEnd()}\n`;
+  const systemFor = (agentId: keyof typeof AGENT_ROLE_IDS): string => {
+    const basePrompt = basePrompts[agentId];
+    const addendum = profile.promptAddenda[AGENT_ROLE_IDS[agentId]];
+    if (addendum === undefined) return basePrompt;
+    return `${basePrompt.trimEnd()}\n\n${addendum.trimEnd()}\n`;
+  };
 
   const agents: Record<string, OpenCodeAgentConfig> = {
     "alh-orchestrator": {
@@ -360,7 +397,7 @@ export function buildAlhAgents(coreDir: string): AlhAgentSet {
         "Coordinates coding work in OpenCode: clarifies user decisions, plans, delegates to alh subagents, verifies outcomes, and reports results.",
       mode: "primary",
       model: modelFor("alh-orchestrator"),
-      system: orchestratorSystem,
+      system: systemFor("alh-orchestrator"),
       permissions: [
         { action: "question", resource: "*", effect: "allow" },
         { action: "subagent", resource: "*", effect: "deny" },
@@ -380,7 +417,7 @@ export function buildAlhAgents(coreDir: string): AlhAgentSet {
       mode: "subagent",
       hidden: true,
       model: modelFor("alh-builder"),
-      system: builderPrompt,
+      system: systemFor("alh-builder"),
       permissions: [
         { action: "question", resource: "*", effect: "deny" },
         { action: "subagent", resource: "*", effect: "deny" },
@@ -395,7 +432,7 @@ export function buildAlhAgents(coreDir: string): AlhAgentSet {
       mode: "subagent",
       hidden: true,
       model: modelFor("alh-verifier"),
-      system: verifierPrompt,
+      system: systemFor("alh-verifier"),
       permissions: [
         { action: "question", resource: "*", effect: "deny" },
         { action: "subagent", resource: "*", effect: "deny" },
@@ -410,7 +447,7 @@ export function buildAlhAgents(coreDir: string): AlhAgentSet {
       mode: "subagent",
       hidden: true,
       model: modelFor("alh-researcher"),
-      system: researcherPrompt,
+      system: systemFor("alh-researcher"),
       permissions: [
         { action: "question", resource: "*", effect: "deny" },
         { action: "subagent", resource: "*", effect: "deny" },
@@ -426,7 +463,7 @@ export function buildAlhAgents(coreDir: string): AlhAgentSet {
       mode: "subagent",
       hidden: true,
       model: modelFor("alh-architect"),
-      system: architectPrompt,
+      system: systemFor("alh-architect"),
       permissions: [
         { action: "question", resource: "*", effect: "deny" },
         { action: "subagent", resource: "*", effect: "deny" },

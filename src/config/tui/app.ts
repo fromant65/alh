@@ -103,7 +103,6 @@ interface ModelEntry {
 interface ProfileEntry {
   id: HarnessProfileId;
   models: Record<string, string>;
-  addendum: string;
   defined: boolean;
 }
 
@@ -530,7 +529,6 @@ function readLoadedData(coreDir: string): LoadedData {
     return {
       id: profileId,
       models,
-      addendum: stringValue(record["orchestrator_prompt_addendum"]),
       defined:
         Object.prototype.hasOwnProperty.call(rawProfiles, profileId) &&
         isPlainObject(rawEntry),

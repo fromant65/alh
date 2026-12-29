@@ -7,10 +7,29 @@ export function isHarnessProfileId(value: unknown): value is HarnessProfileId {
   return value === "deep" || value === "batch";
 }
 
+export const PROMPT_ADDENDA_ROLE_KEYS = [
+  "orchestrator",
+  "builder",
+  "verifier",
+  "researcher",
+  "architect",
+] as const;
+export type PromptAddendaRoleKey = (typeof PROMPT_ADDENDA_ROLE_KEYS)[number];
+
+export function isPromptAddendaRoleKey(
+  value: unknown,
+): value is PromptAddendaRoleKey {
+  return (
+    typeof value === "string" &&
+    (PROMPT_ADDENDA_ROLE_KEYS as readonly string[]).includes(value)
+  );
+}
+
 /**
  * Validate a `core/`-relative prompt addendum path. Returns the normalized
  * POSIX path (under `opencode/`) or null when the path is empty, absolute,
- * directory-like (trailing slash), or escapes the allowed directory.
+ * directory-like (trailing slash), contains `..` segments or NUL/backslash,
+ * or escapes the allowed directory.
  */
 export function normalizeProfileAddendumPath(value: string): string | null {
   const trimmed = value.trim();
@@ -20,6 +39,10 @@ export function normalizeProfileAddendumPath(value: string): string | null {
     trimmed.includes("\\") ||
     trimmed.startsWith("/")
   ) {
+    return null;
+  }
+  const segments = trimmed.split("/");
+  if (segments.includes("..")) {
     return null;
   }
   const normalized = path.posix.normalize(trimmed);

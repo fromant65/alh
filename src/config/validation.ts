@@ -1,9 +1,11 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { parse, parseDocument } from "yaml";
 import {
   HARNESS_PROFILE_IDS,
+  PROMPT_ADDENDA_ROLE_KEYS,
   isHarnessProfileId,
+  isPromptAddendaRoleKey,
   normalizeProfileAddendumPath,
 } from "./profiles";
 import {
@@ -611,53 +613,115 @@ function validateProfiles(
       continue;
     }
 
-    const addendum = entry["orchestrator_prompt_addendum"];
-    if (addendum !== undefined) {
-      const addendumPath = `${entryPath}.orchestrator_prompt_addendum`;
-      if (!isNonEmptyString(addendum)) {
+    if (Object.prototype.hasOwnProperty.call(entry, "orchestrator_prompt_addendum")) {
+      findings.push(
+        makeFinding(
+          "profiles.legacy_addendum",
+          file,
+          `profile "${profileId}" uses legacy orchestrator_prompt_addendum; migrate it to prompt_addenda with an "orchestrator" key`,
+          `${entryPath}.orchestrator_prompt_addendum`,
+        ),
+      );
+    }
+
+    if (Object.prototype.hasOwnProperty.call(entry, "prompt_addenda")) {
+      const rawAddenda = entry["prompt_addenda"];
+      const addendaPath = `${entryPath}.prompt_addenda`;
+      if (!isPlainObject(rawAddenda)) {
         findings.push(
           makeFinding(
             "profiles.invalid_addendum",
             file,
-            `profile "${profileId}" orchestrator_prompt_addendum must be a non-empty string`,
-            addendumPath,
+            `profile "${profileId}" prompt_addenda must be a mapping of role to relative path under opencode/`,
+            addendaPath,
           ),
         );
       } else {
-        const normalized = normalizeProfileAddendumPath(addendum);
-        if (normalized === null) {
-          findings.push(
-            makeFinding(
-              "profiles.invalid_addendum",
-              file,
-              `profile "${profileId}" orchestrator_prompt_addendum must be a relative path under opencode/`,
-              addendumPath,
-            ),
-          );
-        } else if (options.coreDir !== undefined) {
+        for (const [roleId, addendum] of Object.entries(rawAddenda)) {
+          const rolePath = `${addendaPath}.${roleId}`;
+          if (!isPromptAddendaRoleKey(roleId)) {
+            findings.push(
+              makeFinding(
+                "profiles.invalid_addendum",
+                file,
+                `profile "${profileId}" prompt_addenda role "${roleId}" is not allowed (allowed: ${PROMPT_ADDENDA_ROLE_KEYS.join(", ")})`,
+                rolePath,
+              ),
+            );
+            continue;
+          }
+          if (!isNonEmptyString(addendum)) {
+            findings.push(
+              makeFinding(
+                "profiles.invalid_addendum",
+                file,
+                `profile "${profileId}" prompt_addenda.${roleId} must be a non-empty string`,
+                rolePath,
+              ),
+            );
+            continue;
+          }
+          const normalized = normalizeProfileAddendumPath(addendum);
+          if (normalized === null) {
+            findings.push(
+              makeFinding(
+                "profiles.invalid_addendum",
+                file,
+                `profile "${profileId}" prompt_addenda.${roleId} must be a relative file path under opencode/`,
+                rolePath,
+              ),
+            );
+            continue;
+          }
+          if (options.coreDir === undefined) continue;
           const addendumFile = path.join(options.coreDir, ...normalized.split("/"));
-          let content: string | undefined;
+          let stats: ReturnType<typeof statSync>;
+          try {
+            stats = statSync(addendumFile);
+          } catch {
+            findings.push(
+              makeFinding(
+                "profiles.invalid_addendum",
+                file,
+                `profile "${profileId}" prompt_addenda.${roleId} file is missing or unreadable: ${normalized}`,
+                rolePath,
+              ),
+            );
+            continue;
+          }
+          if (!stats.isFile()) {
+            const kind = stats.isDirectory() ? "directory" : "special file";
+            findings.push(
+              makeFinding(
+                "profiles.invalid_addendum",
+                file,
+                `profile "${profileId}" prompt_addenda.${roleId} must be a readable regular file (not a ${kind}): ${normalized}`,
+                rolePath,
+              ),
+            );
+            continue;
+          }
+          let content: string;
           try {
             content = readFileSync(addendumFile, "utf8");
           } catch {
-            content = undefined;
-          }
-          if (content === undefined) {
             findings.push(
               makeFinding(
                 "profiles.invalid_addendum",
                 file,
-                `profile "${profileId}" orchestrator_prompt_addendum file is missing: ${normalized}`,
-                addendumPath,
+                `profile "${profileId}" prompt_addenda.${roleId} file is missing or unreadable: ${normalized}`,
+                rolePath,
               ),
             );
-          } else if (content.trim().length === 0) {
+            continue;
+          }
+          if (content.trim().length === 0) {
             findings.push(
               makeFinding(
                 "profiles.invalid_addendum",
                 file,
-                `profile "${profileId}" orchestrator_prompt_addendum file is empty: ${normalized}`,
-                addendumPath,
+                `profile "${profileId}" prompt_addenda.${roleId} file is empty: ${normalized}`,
+                rolePath,
               ),
             );
           }

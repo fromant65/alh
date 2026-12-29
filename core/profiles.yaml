@@ -3,7 +3,9 @@
 # `active` selecciona el perfil que `alh config install-open-code` proyecta a los agentes `alh-*`.
 # Cada perfil puede fijar el modelo de cualquiera de los 10 roles del catálogo; si falta un rol,
 # se usa el `model_ref` de `core/roles.yaml` como fallback.
-# `orchestrator_prompt_addendum` es una ruta relativa a este core y solo puede apuntar bajo `opencode/`.
+# `prompt_addenda` es un mapa opcional rol -> ruta relativa a este core bajo `opencode/`;
+# claves permitidas: orchestrator, builder, verifier, researcher, architect (solo los 5 agentes instalados);
+# cada archivo debe existir, ser un archivo regular legible y no estar vacío.
 version: 1
 status: draft
 active: deep
@@ -21,7 +23,11 @@ profiles:
       builder-test-author: strata/strata-qwen4-1m
       verifier-plan-review: opencode-go/deepseek-v4.1-flash
   batch:
-    orchestrator_prompt_addendum: opencode/profiles/batch-orchestrator.md
+    prompt_addenda:
+      orchestrator: opencode/profiles/batch-orchestrator.md
+      builder: opencode/profiles/batch-builder.md
+      verifier: opencode/profiles/batch-verifier.md
+      researcher: opencode/profiles/batch-researcher.md
     models:
       orchestrator: opencode-go/deepseek-v4.1-flash
       builder: strata/strata-qwen4-256k-p4

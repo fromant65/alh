@@ -292,7 +292,10 @@ function writeCustomProfiles(
     active?: string;
     deep?: Record<string, string>;
     batch?: Record<string, string>;
-    addendum?: string;
+    promptAddenda?: {
+      deep?: Record<string, string>;
+      batch?: Record<string, string>;
+    };
   } = {},
 ): void {
   const active = options.active ?? "deep";
@@ -300,8 +303,17 @@ function writeCustomProfiles(
   for (const profileId of ["deep", "batch"] as const) {
     const models = profileId === "deep" ? options.deep ?? {} : options.batch ?? {};
     lines.push(`  ${profileId}:`);
-    if (profileId === "batch" && options.addendum !== undefined) {
-      lines.push(`    orchestrator_prompt_addendum: ${options.addendum}`);
+    const addenda = options.promptAddenda?.[profileId];
+    if (addenda !== undefined) {
+      const addendaEntries = Object.entries(addenda);
+      if (addendaEntries.length === 0) {
+        lines.push("    prompt_addenda: {}");
+      } else {
+        lines.push("    prompt_addenda:");
+        for (const [roleId, addendumPath] of addendaEntries) {
+          lines.push(`      ${roleId}: ${JSON.stringify(addendumPath)}`);
+        }
+      }
     }
     const entries = Object.entries(models);
     if (entries.length === 0) {
@@ -604,7 +616,7 @@ describe("buildAlhAgents", () => {
     }
   });
 
-  test("deep profile model overrides apply without an orchestrator addendum", () => {
+  test("deep profile model overrides apply with base prompts and no addenda on any agent", () => {
     const core = makeCustomCore(customRolesYaml(DEFAULT_ROLE_MODELS));
     writeCustomProfiles(core, {
       active: "deep",
@@ -619,19 +631,24 @@ describe("buildAlhAgents", () => {
     expect(agents["alh-verifier"]!.model).toBe(DEFAULT_ROLE_MODELS.verifier);
     expect(agents["alh-researcher"]!.model).toBe(DEFAULT_ROLE_MODELS.researcher);
     expect(agents["alh-architect"]!.model).toBe(DEFAULT_ROLE_MODELS.architect);
-    expect(agents["alh-orchestrator"]!.system).toBe(
-      "prompt from custom core: orchestrator.md\n",
-    );
+    for (const [id, promptFile] of Object.entries(PROMPT_FILES)) {
+      expect(agents[id]!.system).toBe(`prompt from custom core: ${promptFile}\n`);
+    }
   });
 
-  test("batch profile projects its models and appends the addendum only to the orchestrator", () => {
+  test("batch profile projects its models and appends each addendum only to its matching agent", () => {
     const core = makeCustomCore(customRolesYaml(DEFAULT_ROLE_MODELS));
     mkdirSync(path.join(core, "opencode", "profiles"), { recursive: true });
-    const addendum = "## Batch profile\n\n- Prefer atomic tasks.\n";
-    writeFileSync(
-      path.join(core, "opencode", "profiles", "batch-orchestrator.md"),
-      addendum,
-    );
+    const roles = ["orchestrator", "builder", "verifier", "researcher", "architect"] as const;
+    const addendumContent: Record<string, string> = {};
+    const addendaPaths: Record<string, string> = {};
+    for (const role of roles) {
+      const content = `## Batch ${role}\n\n- Rule for ${role}.\n`;
+      const relativePath = `opencode/profiles/batch-${role}.md`;
+      addendumContent[role] = content;
+      addendaPaths[role] = relativePath;
+      writeFileSync(path.join(core, ...relativePath.split("/")), content);
+    }
     writeCustomProfiles(core, {
       active: "batch",
       batch: {
@@ -640,7 +657,7 @@ describe("buildAlhAgents", () => {
         verifier: "profile/batch-verifier",
         researcher: "profile/batch-researcher",
       },
-      addendum: "opencode/profiles/batch-orchestrator.md",
+      promptAddenda: { batch: addendaPaths },
     });
     const { agents } = buildAlhAgents(core);
     expect(agents["alh-orchestrator"]!.model).toBe("profile/batch-orchestrator");
@@ -648,19 +665,23 @@ describe("buildAlhAgents", () => {
     expect(agents["alh-verifier"]!.model).toBe("profile/batch-verifier");
     expect(agents["alh-researcher"]!.model).toBe("profile/batch-researcher");
     expect(agents["alh-architect"]!.model).toBe(DEFAULT_ROLE_MODELS.architect);
-    expect(agents["alh-orchestrator"]!.system).toBe(
-      `prompt from custom core: orchestrator.md\n\n${addendum.trimEnd()}\n`,
-    );
-    expect(agents["alh-orchestrator"]!.system).toContain("atomic tasks");
-    for (const id of ["alh-builder", "alh-verifier", "alh-researcher", "alh-architect"]) {
+    for (const [id, role] of Object.entries(ROLE_IDS)) {
+      const base = `prompt from custom core: ${PROMPT_FILES[id]}\n`;
       expect(agents[id]!.system).toBe(
-        `prompt from custom core: ${PROMPT_FILES[id]}\n`,
+        `${base.trimEnd()}\n\n${addendumContent[role]!.trimEnd()}\n`,
       );
-      expect(agents[id]!.system).not.toContain("Batch profile");
+      for (const otherRole of roles) {
+        if (otherRole === role) continue;
+        expect(agents[id]!.system).not.toContain(`Rule for ${otherRole}`);
+      }
     }
   });
 
   test("fails closed on missing or invalid profiles config and addendum", () => {
+    const profilesWithBody = (body: string): string =>
+      `version: 1\nactive: deep\nprofiles:\n  deep:\n${body}    models: {}\n`;
+    const profilesWithAddenda = (entries: string): string =>
+      profilesWithBody(`    prompt_addenda:\n${entries}`);
     const cases: Array<{ name: string; setup: (core: string) => void; pattern: RegExp }> = [
       {
         name: "missing profiles file",
@@ -734,18 +755,68 @@ describe("buildAlhAgents", () => {
         pattern: /invalid model_ref.*builder/i,
       },
       {
-        name: "invalid addendum path",
+        name: "legacy orchestrator_prompt_addendum",
         setup: (core) => writeFileSync(
           path.join(core, "profiles.yaml"),
-          "version: 1\nactive: deep\nprofiles:\n  deep:\n    orchestrator_prompt_addendum: ../secrets.txt\n    models: {}\n",
+          profilesWithBody(
+            "    orchestrator_prompt_addendum: opencode/profiles/batch-orchestrator.md\n",
+          ),
         ),
-        pattern: /invalid orchestrator_prompt_addendum.*opencode\//i,
+        pattern: /legacy orchestrator_prompt_addendum.*migrate.*prompt_addenda/i,
+      },
+      {
+        name: "legacy orchestrator_prompt_addendum null",
+        setup: (core) => writeFileSync(
+          path.join(core, "profiles.yaml"),
+          profilesWithBody("    orchestrator_prompt_addendum: null\n"),
+        ),
+        pattern: /legacy orchestrator_prompt_addendum.*migrate.*prompt_addenda/i,
+      },
+      {
+        name: "unknown catalog role in prompt_addenda",
+        setup: (core) => writeFileSync(
+          path.join(core, "profiles.yaml"),
+          profilesWithAddenda("      builder-cleanup: opencode/profiles/x.md\n"),
+        ),
+        pattern: /prompt_addenda role "builder-cleanup"/i,
+      },
+      {
+        name: "unknown role in prompt_addenda",
+        setup: (core) => writeFileSync(
+          path.join(core, "profiles.yaml"),
+          profilesWithAddenda("      ghost: opencode/profiles/x.md\n"),
+        ),
+        pattern: /prompt_addenda role "ghost"/i,
+      },
+      {
+        name: "non-mapping prompt_addenda",
+        setup: (core) => writeFileSync(
+          path.join(core, "profiles.yaml"),
+          profilesWithBody("    prompt_addenda: [opencode/profiles/x.md]\n"),
+        ),
+        pattern: /invalid prompt_addenda.*mapping/i,
+      },
+      {
+        name: "empty prompt_addenda value",
+        setup: (core) => writeFileSync(
+          path.join(core, "profiles.yaml"),
+          profilesWithAddenda('      builder: ""\n'),
+        ),
+        pattern: /prompt_addenda path for role "builder".*non-empty string/i,
+      },
+      {
+        name: "non-string prompt_addenda value",
+        setup: (core) => writeFileSync(
+          path.join(core, "profiles.yaml"),
+          profilesWithAddenda("      builder: 123\n"),
+        ),
+        pattern: /prompt_addenda path for role "builder".*non-empty string/i,
       },
       {
         name: "missing addendum file",
         setup: (core) => writeFileSync(
           path.join(core, "profiles.yaml"),
-          "version: 1\nactive: deep\nprofiles:\n  deep:\n    orchestrator_prompt_addendum: opencode/profiles/missing.md\n    models: {}\n",
+          profilesWithAddenda("      orchestrator: opencode/profiles/missing.md\n"),
         ),
         pattern: /missing or unreadable alh prompt addendum/i,
       },
@@ -759,12 +830,46 @@ describe("buildAlhAgents", () => {
           );
           writeFileSync(
             path.join(core, "profiles.yaml"),
-            "version: 1\nactive: deep\nprofiles:\n  deep:\n    orchestrator_prompt_addendum: opencode/profiles/empty.md\n    models: {}\n",
+            profilesWithAddenda("      orchestrator: opencode/profiles/empty.md\n"),
           );
         },
         pattern: /empty alh prompt addendum/i,
       },
+      {
+        name: "directory addendum path",
+        setup: (core) => {
+          mkdirSync(path.join(core, "opencode", "profiles", "dir-addendum.md"), {
+            recursive: true,
+          });
+          writeFileSync(
+            path.join(core, "profiles.yaml"),
+            profilesWithAddenda(
+              "      orchestrator: opencode/profiles/dir-addendum.md\n",
+            ),
+          );
+        },
+        pattern: /path is a directory.*regular file/i,
+      },
     ];
+
+    const invalidPathCases: Array<[string, string]> = [
+      ["directory-like opencode/", '"opencode/"'],
+      ["trailing slash", '"opencode/profiles/"'],
+      ["absolute path", '"/etc/passwd"'],
+      ["parent escape", '"../secrets.txt"'],
+      ["NUL byte", '"opencode/profiles/bad\\0.md"'],
+      ["backslash", "'opencode\\profiles\\bad.md'"],
+    ];
+    for (const [name, yamlValue] of invalidPathCases) {
+      cases.push({
+        name: `invalid prompt_addenda path: ${name}`,
+        setup: (core) => writeFileSync(
+          path.join(core, "profiles.yaml"),
+          profilesWithAddenda(`      orchestrator: ${yamlValue}\n`),
+        ),
+        pattern: /prompt_addenda path for role "orchestrator".*relative file path under opencode/i,
+      });
+    }
 
     for (const testCase of cases) {
       const core = makeCustomCore(customRolesYaml(DEFAULT_ROLE_MODELS));
@@ -1689,12 +1794,16 @@ describe("alh config install-open-code CLI", () => {
 
 
 describe("profile installer projection", () => {
-  test("installs batch profile models and orchestrator addendum idempotently", () => {
+  test("installs batch profile models and per-role addenda idempotently", () => {
     const core = makeCustomCore(customRolesYaml(DEFAULT_ROLE_MODELS));
     mkdirSync(path.join(core, "opencode", "profiles"), { recursive: true });
     writeFileSync(
       path.join(core, "opencode", "profiles", "batch-orchestrator.md"),
       "## Batch profile\n\nPrefer atomic tasks.\n",
+    );
+    writeFileSync(
+      path.join(core, "opencode", "profiles", "batch-builder.md"),
+      "## Batch builder\n\n- Run focused tests.\n",
     );
     writeCustomProfiles(core, {
       active: "batch",
@@ -1702,7 +1811,12 @@ describe("profile installer projection", () => {
         orchestrator: "opencode-go/deepseek-v4.1-pro",
         builder: "strata/strata-qwen4-256k-p4",
       },
-      addendum: "opencode/profiles/batch-orchestrator.md",
+      promptAddenda: {
+        batch: {
+          orchestrator: "opencode/profiles/batch-orchestrator.md",
+          builder: "opencode/profiles/batch-builder.md",
+        },
+      },
     });
     const dir = tempDir("alh-opencode-profile-install-");
     const configPath = path.join(dir, "opencode.json");
@@ -1734,7 +1848,18 @@ describe("profile installer projection", () => {
     expect(parsed.agents["alh-orchestrator"].system).toContain(
       "Prefer atomic tasks.",
     );
-    expect(parsed.agents["alh-builder"].system).not.toContain("Prefer atomic tasks.");
+    expect(parsed.agents["alh-orchestrator"].system).not.toContain(
+      "Run focused tests.",
+    );
+    expect(parsed.agents["alh-builder"].system).toContain("Run focused tests.");
+    expect(parsed.agents["alh-builder"].system).not.toContain(
+      "Prefer atomic tasks.",
+    );
+    for (const id of ["alh-verifier", "alh-researcher", "alh-architect"]) {
+      expect(parsed.agents[id].system).toBe(
+        `prompt from custom core: ${PROMPT_FILES[id]}\n`,
+      );
+    }
 
     const second = installAlhOpenCodeConfig({
       configPath,

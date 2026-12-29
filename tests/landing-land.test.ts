@@ -196,6 +196,78 @@ describe("landTask", () => {
     expect(existsSync(path.join(root, "store", "locks", "proj-1"))).toBe(false);
   });
 
+  test("resolves symbolic and abbreviated baseCommit refs to full OIDs", () => {
+    for (const kind of ["branch", "tag", "abbreviated"] as const) {
+      const root = tempRoot();
+      const { repo, base } = initRepo(root);
+      git(repo, "tag", "base-tag", base);
+      const task = addTaskWorktree(root, repo, "task-1", base);
+      writeFile(task, "feature.txt", "hello\n");
+      const tree = gitTreeHash(task);
+      const ref =
+        kind === "branch" ? "main" : kind === "tag" ? "base-tag" : base.slice(0, 12);
+
+      const result = landTask(
+        landParams(root, repo, {
+          baseCommit: ref,
+          verifiedTree: tree,
+          taskId: "task-1",
+          message: "add feature",
+        }),
+      );
+
+      const integration = integrationPath(root);
+      expect(result.baseCommit).toBe(base);
+      expect(result.reusedGate).toBe(true);
+      expect(result.treeHash).toBe(tree);
+      expect(git(integration, "rev-list", "--parents", "-n", "1", "HEAD")).toBe(
+        `${result.landedCommit} ${base}`,
+      );
+      expect(git(repo, "rev-parse", "refs/heads/alh/integration")).toBe(
+        result.landedCommit,
+      );
+    }
+  });
+
+  test("rejects option-like, non-string, and unknown base commits before side effects", () => {
+    const root = tempRoot();
+    const { repo, base } = initRepo(root);
+    const task = addTaskWorktree(root, repo, "task-1", base);
+    writeFile(task, "feature.txt", "hello\n");
+    const tree = gitTreeHash(task);
+    const before = mainState(repo);
+    const badBases: unknown[] = [
+      "-n",
+      "--help",
+      "--output=/tmp/escaped",
+      "",
+      "   ",
+      "not-a-commit",
+      "0".repeat(40),
+      "HEAD^{tree}",
+      42,
+      null,
+      undefined,
+    ];
+
+    for (const bad of badBases) {
+      expect(() =>
+        landTask(
+          landParams(root, repo, {
+            baseCommit: bad as string,
+            verifiedTree: tree,
+            taskId: "task-1",
+            message: "bad base",
+          }),
+        ),
+      ).toThrow(/baseCommit/i);
+      expect(existsSync(integrationPath(root))).toBe(false);
+      expect(existsSync(path.join(root, "store", "locks", "proj-1"))).toBe(false);
+      expect(refExists(repo, "refs/heads/alh/integration")).toBe(false);
+    }
+    expect(mainState(repo)).toEqual(before);
+  });
+
   test("merges a second task and re-gates when the merge changes the tree", () => {
     const root = tempRoot();
     const { repo, base, result1, integration } = setupFirstTask(root);

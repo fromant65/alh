@@ -5,7 +5,7 @@ import {
   type PublishMethod,
   type RunOutcome,
 } from "../ledger/events";
-import { RunLog, readEvents } from "../ledger/log";
+import { RunLog, parseEventsText, readEvents } from "../ledger/log";
 import { runLogPath, runsDir, storeRoot } from "../store/paths";
 import {
   parseFlags,
@@ -95,8 +95,9 @@ export function logCommand(args: readonly string[]): number {
   if (!existsSync(file)) {
     throw new Error(`run ${runId} not found`);
   }
-  readEvents(file, runId);
-  process.stdout.write(readFileSync(file, "utf8"));
+  const text = readFileSync(file, "utf8");
+  parseEventsText(text, runId);
+  process.stdout.write(text);
   return 0;
 }
 

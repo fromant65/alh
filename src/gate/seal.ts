@@ -121,13 +121,15 @@ function parseGateSealV2(record: Record<string, unknown>, source: string): GateS
   const command_id = sealStringField(record, "command_id", source);
 
   const commandRaw = record["command"];
+  const commandError = `${source}: 'command' must be a non-empty array of strings whose first element is non-empty`;
   if (!Array.isArray(commandRaw) || commandRaw.length === 0) {
-    throw new Error(`${source}: 'command' must be a non-empty array of non-empty strings`);
+    throw new Error(commandError);
   }
   const command: string[] = [];
-  for (const arg of commandRaw) {
-    if (typeof arg !== "string" || arg.length === 0) {
-      throw new Error(`${source}: 'command' must be a non-empty array of non-empty strings`);
+  for (let index = 0; index < commandRaw.length; index += 1) {
+    const arg = commandRaw[index];
+    if (typeof arg !== "string" || (index === 0 && arg.length === 0)) {
+      throw new Error(commandError);
     }
     command.push(arg);
   }

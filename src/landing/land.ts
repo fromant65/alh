@@ -25,6 +25,7 @@ export class PostGateFailedError extends Error {
 }
 
 export interface LandResult {
+  baseCommit: string;
   landedCommit: string;
   integrationRef: string; // "refs/heads/alh/integration"
   treeHash: string;
@@ -44,6 +45,7 @@ const INTEGRATION_BRANCH = "alh/integration";
 const INTEGRATION_REF = `refs/heads/${INTEGRATION_BRANCH}`;
 const GIT_MAX_BUFFER = 256 * 1024 * 1024;
 const LANDING_TASK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const FULL_COMMIT_OID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /** Strictly validate a landing task id before it can be used in refs or paths. */
 export function assertLandingTaskId(taskId: string): void {
@@ -85,6 +87,37 @@ function spawnGit(cwd: string, args: readonly string[]) {
     stdio: ["ignore", "pipe", "pipe"],
     maxBuffer: GIT_MAX_BUFFER,
   });
+}
+
+function resolveBaseCommit(projectRoot: string, raw: unknown): string {
+  if (typeof raw !== "string" || raw.trim().length === 0) {
+    throw new Error("baseCommit must be a non-empty commit reference");
+  }
+  if (raw.startsWith("-")) {
+    throw new Error(
+      `baseCommit must be a commit reference that does not start with "-": ${JSON.stringify(raw)}`,
+    );
+  }
+  let resolved: string;
+  try {
+    resolved = runGit(projectRoot, [
+      "rev-parse",
+      "--verify",
+      "--end-of-options",
+      `${raw}^{commit}`,
+    ]);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `baseCommit ${JSON.stringify(raw)} does not resolve to a commit in ${projectRoot}: ${detail}`,
+    );
+  }
+  if (!FULL_COMMIT_OID_RE.test(resolved)) {
+    throw new Error(
+      `baseCommit ${JSON.stringify(raw)} does not resolve to a full commit OID in ${projectRoot}`,
+    );
+  }
+  return resolved;
 }
 
 function refExists(cwd: string, ref: string): boolean {
@@ -193,6 +226,7 @@ export function landTask(input: {
   postGate?: { command: string[]; commandId: string; timeoutMs?: number };
 }): LandResult {
   assertLandingTaskId(input.taskId);
+  const baseCommit = resolveBaseCommit(input.projectRoot, input.baseCommit);
   const lock = ProjectLock.acquire({
     lockDir: path.join(input.storeRoot, "locks", input.projectId),
   });
@@ -201,14 +235,14 @@ export function landTask(input: {
       projectRoot: input.projectRoot,
       worktreeRoot: input.worktreeRoot,
       projectId: input.projectId,
-      baseCommit: input.baseCommit,
+      baseCommit,
     });
 
     const taskCommit = runGit(integration, [
       "commit-tree",
       input.verifiedTree,
       "-p",
-      input.baseCommit,
+      baseCommit,
       "-m",
       input.message,
     ]);
@@ -228,7 +262,7 @@ export function landTask(input: {
         }
       | undefined;
 
-    if (tip === input.baseCommit) {
+    if (tip === baseCommit) {
       runGit(integration, ["merge", "--ff-only", taskCommit]);
       const tree = runGit(integration, ["rev-parse", "HEAD^{tree}"]);
       if (tree !== input.verifiedTree) {
@@ -349,6 +383,7 @@ export function landTask(input: {
     runGit(integration, ["update-ref", `refs/alh/landing/${input.taskId}`, taskCommit]);
 
     const result: LandResult = {
+      baseCommit,
       landedCommit,
       integrationRef: INTEGRATION_REF,
       treeHash,

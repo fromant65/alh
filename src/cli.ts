@@ -14,11 +14,8 @@ import {
   statusCommand,
 } from "./cli/ledger";
 import { landCommand, publishCommand } from "./cli/landing";
+import { messageOf } from "./cli/args";
 import { USAGE } from "./cli/usage";
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 async function dispatch(argv: readonly string[]): Promise<number> {
   const command = argv[0];

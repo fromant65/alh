@@ -189,6 +189,24 @@ describe("putBytes", () => {
     expect(readJson(`${first.path}.json`)["producer"]).toBe("first");
   });
 
+  test("rejects empty optional run_id and task_id metadata", () => {
+    const store = storeAt();
+    const cases: Array<{
+      kind: "log";
+      producer: string;
+      run_id?: string;
+      task_id?: string;
+    }> = [
+      { kind: "log", producer: "runner", run_id: "" },
+      { kind: "log", producer: "runner", task_id: "" },
+    ];
+    for (const meta of cases) {
+      expect(() => store.putBytes(bytesOf("bad metadata\n"), meta)).toThrow(
+        /run_id|task_id|non-empty/i,
+      );
+    }
+  });
+
   test("repairs a missing sidecar on put without rewriting the blob", () => {
     const store = storeAt();
     const bytes = bytesOf("repair me");
@@ -285,6 +303,28 @@ describe("get / stat / has", () => {
     sidecar["bytes"] = Number(sidecar["bytes"]) + 1;
     writeFileSync(`${stat.path}.json`, JSON.stringify(sidecar));
     expect(() => store.stat(stat.ref)).toThrow(ArtifactCorruptError);
+  });
+
+  test("stat rejects sidecars with empty optional ids or invalid created_at", () => {
+    const store = storeAt();
+    const stat = store.putBytes(bytesOf("sidecar validation\n"), {
+      kind: "report",
+      producer: "runner",
+    });
+    const sidecarPath = `${stat.path}.json`;
+    const original = readJson(sidecarPath);
+    const tampers: Array<Record<string, unknown>> = [
+      { run_id: "" },
+      { task_id: "" },
+      { created_at: "" },
+      { created_at: "not-a-timestamp" },
+    ];
+    for (const tamper of tampers) {
+      writeFileSync(sidecarPath, JSON.stringify({ ...original, ...tamper }));
+      expect(() => store.stat(stat.ref)).toThrow(ArtifactCorruptError);
+    }
+    writeFileSync(sidecarPath, JSON.stringify(original));
+    expect(store.stat(stat.ref).created_at).toBe(stat.created_at);
   });
 
   test("has is false for malformed refs and missing sidecars", () => {

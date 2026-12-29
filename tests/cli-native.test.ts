@@ -1177,6 +1177,39 @@ describe("alh gate verify", () => {
     expect(moved.checks.tree.ok).toBe(true);
   });
 
+  test("returns structured JSON when the sealed tree hash is missing", () => {
+    const { root: repoRoot, repo, gate } = setupGate();
+    const seal = JSON.parse(readFileSync(gate.seal_path, "utf8"));
+    const missingSealPath = path.join(repoRoot, "missing-tree-seal.json");
+    writeFileSync(
+      missingSealPath,
+      `${JSON.stringify({ ...seal, tree_hash: "e".repeat(40) }, null, 2)}\n`,
+    );
+
+    const result = runJson([
+      "gate",
+      "verify",
+      "--seal",
+      missingSealPath,
+      "--log",
+      gate.log_path,
+      "--cwd",
+      repo,
+    ]);
+    expect(result.valid).toBe(false);
+    expect(result.version).toBe(2);
+    expect(result.integrity_ok).toBe(false);
+    expect(result.checks.tree.ok).toBe(false);
+    expect(result.checks.tree.expected).toBe("e".repeat(40));
+    expect(result.checks.tree.actual).toMatch(/^[0-9a-f]{40}$/);
+    expect(result.checks.test_files.ok).toBe(false);
+    expect(result.checks.test_files.actual).toBe("");
+    expect(result.checks.env.ok).toBe(false);
+    expect(result.checks.env.actual).toBe("");
+    expect(result.checks.pinned.ok).toBe(false);
+    expect(result.checks.pinned.actual).toBe("");
+  });
+
   test("inspects v1 legacy seals read-only with legacy true and valid false", () => {
     const { root: repoRoot, repo, gate } = setupGate();
     const v2 = JSON.parse(readFileSync(gate.seal_path, "utf8"));
@@ -1303,7 +1336,7 @@ describe("alh gate verify", () => {
     expect(missing.checks.env.ok).toBe(false);
   });
 
-  test("errors on missing or malformed seal, unreadable log, or non-repo worktree", () => {
+  test("errors on missing or malformed seal or unreadable log and reports non-repo worktree as invalid", () => {
     const { root: repoRoot, repo, gate } = setupGate();
     const seal = JSON.parse(readFileSync(gate.seal_path, "utf8"));
 
@@ -1373,10 +1406,27 @@ describe("alh gate verify", () => {
 
     const notRepo = path.join(repoRoot, "not-repo");
     mkdirSync(notRepo);
-    expectError(
-      ["gate", "verify", "--seal", gate.seal_path, "--log", gate.log_path, "--cwd", notRepo],
-      /git/i,
-    );
+    const notRepoResult = runJson([
+      "gate",
+      "verify",
+      "--seal",
+      gate.seal_path,
+      "--log",
+      gate.log_path,
+      "--cwd",
+      notRepo,
+    ]);
+    expect(notRepoResult.valid).toBe(false);
+    expect(notRepoResult.version).toBe(2);
+    expect(notRepoResult.integrity_ok).toBe(false);
+    expect(notRepoResult.checks.tree.ok).toBe(false);
+    expect(notRepoResult.checks.tree.actual).toBe("");
+    expect(notRepoResult.checks.test_files.ok).toBe(false);
+    expect(notRepoResult.checks.test_files.actual).toBe("");
+    expect(notRepoResult.checks.env.ok).toBe(false);
+    expect(notRepoResult.checks.env.actual).toBe("");
+    expect(notRepoResult.checks.pinned.ok).toBe(false);
+    expect(notRepoResult.checks.pinned.actual).toBe("");
     expectError(
       ["gate", "verify", "--seal", gate.seal_path, "--cwd", repo],
       /--log|required/i,
@@ -1658,6 +1708,111 @@ describe("alh land and publish", () => {
       { env },
     );
     expect(readEvents(ledgerFile)).toHaveLength(4);
+  });
+
+  test("resolves symbolic --base refs to the full OID in the ledger event", () => {
+    const { root: repoRoot, repo, base } = initRepo();
+    writeFile(repo, "src/app.txt", "changed\n");
+    startRun(repo, "run-1", "symbolic base");
+    const gate = runJson([
+      "gate",
+      "run",
+      "--run",
+      "run-1",
+      "--command-id",
+      "unit",
+      "--cwd",
+      repo,
+      "--",
+      "sh",
+      "-c",
+      "true",
+    ]);
+    const env = landEnv(repoRoot);
+
+    const land = runJson(
+      [
+        "land",
+        "--run",
+        "run-1",
+        "--task",
+        "T-1",
+        "--base",
+        "main",
+        "--seal",
+        gate.seal_path,
+        "--message",
+        "land T-1",
+        "--cwd",
+        repo,
+      ],
+      { env },
+    );
+
+    expect(land.baseCommit).toBe(base);
+    expect(land.reusedGate).toBe(true);
+    expect(git(repo, "rev-parse", `${land.landedCommit}^`)).toBe(base);
+    const events = readEvents(runLogPath(storeRoot(repo), "run-1"));
+    expect(events[2]).toMatchObject({
+      type: "landed",
+      task_id: "T-1",
+      base_commit: base,
+      landed_commit: land.landedCommit,
+    });
+  });
+
+  test("rejects option-like or unknown --base before landing", () => {
+    const { root: repoRoot, repo, base } = initRepo();
+    writeFile(repo, "src/app.txt", "changed\n");
+    startRun(repo, "run-1", "bad base");
+    const gate = runJson([
+      "gate",
+      "run",
+      "--run",
+      "run-1",
+      "--command-id",
+      "unit",
+      "--cwd",
+      repo,
+      "--",
+      "sh",
+      "-c",
+      "true",
+    ]);
+    const env = landEnv(repoRoot);
+    const ledgerFile = runLogPath(storeRoot(repo), "run-1");
+    const countBefore = readEvents(ledgerFile).length;
+
+    for (const badBase of ["-n", "--help", "--output=/tmp/escaped", "does-not-exist"]) {
+      expectError(
+        [
+          "land",
+          "--run",
+          "run-1",
+          "--task",
+          "T-1",
+          "--base",
+          badBase,
+          "--seal",
+          gate.seal_path,
+          "--message",
+          "land T-1",
+          "--cwd",
+          repo,
+        ],
+        /baseCommit|commit/i,
+        { env },
+      );
+      const ref = spawnSync(
+        "git",
+        ["show-ref", "--verify", "--quiet", "refs/heads/alh/integration"],
+        { cwd: repo, encoding: "utf8" },
+      );
+      expect(ref.status).not.toBe(0);
+      expect(existsSync(path.join(repoRoot, "worktrees"))).toBe(false);
+      expect(readEvents(ledgerFile)).toHaveLength(countBefore);
+    }
+    expect(base).toMatch(/^[0-9a-f]{40}$/);
   });
 
   test("rejects non-pass seals before landing", () => {

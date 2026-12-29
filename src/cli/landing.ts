@@ -111,7 +111,7 @@ export function landCommand(args: readonly string[]): number {
     locked.append({
       type: "landed",
       task_id: taskId,
-      base_commit: baseCommit,
+      base_commit: result.baseCommit,
       tree_hash: result.treeHash,
       landed_commit: result.landedCommit,
       integration_ref: result.integrationRef,

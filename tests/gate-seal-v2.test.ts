@@ -109,6 +109,15 @@ describe("parseGateSeal v2", () => {
     expect(parsed.tree_hash).toBe("f".repeat(64));
   });
 
+  test("accepts empty trailing command arguments", () => {
+    const parsed = parseGateSeal(
+      validV2({ command: ["python3", "-c", ""] }),
+      "test seal",
+    );
+    if (parsed.version !== 2) throw new Error("expected v2");
+    expect(parsed.command).toEqual(["python3", "-c", ""]);
+  });
+
   test("accepts v1 legacy seals for read-only inspection", () => {
     const v1: GateSeal = {
       version: 1,
@@ -134,8 +143,9 @@ describe("parseGateSeal v2", () => {
     ["non-string command_id", { command_id: 4 }],
     ["missing command", { command: undefined }],
     ["empty command", { command: [] }],
-    ["command with empty arg", { command: ["sh", ""] }],
+    ["command with empty program", { command: [""] }],
     ["command with non-string arg", { command: ["sh", 1] }],
+    ["command with non-string trailing arg", { command: ["sh", "-c", 1] }],
     ["negative exit_code", { exit_code: -1 }],
     ["fractional exit_code", { exit_code: 1.5 }],
     ["string exit_code", { exit_code: "0" }],
@@ -270,6 +280,32 @@ describe("sealGate v2", () => {
     expect(JSON.parse(text) as unknown).toEqual(seal);
     expect(parseGateSeal(JSON.parse(text))).toEqual(seal);
     expect(Number.isNaN(Date.parse(seal.created_at))).toBe(false);
+  });
+
+  test("seals and reads a command with empty trailing arguments", () => {
+    const dir = tempDir();
+    const logPath = writeFile(dir, "logs/empty-arg.log", "empty arg ok\n");
+    const sealPath = path.join(dir, "seals", "empty-arg.json");
+
+    const seal = sealGate({
+      sealPath,
+      commandId: "test.empty-arg",
+      command: ["python3", "-c", ""],
+      treeHash: TREE_HASH,
+      testFilesHash: HASH_A,
+      envHash: HASH_B,
+      logPath,
+      result: "pass",
+      exitCode: 0,
+      signal: null,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      endedAt: "2026-01-01T00:00:01.000Z",
+      envAllow: ["PATH"],
+    });
+
+    expect(seal.command).toEqual(["python3", "-c", ""]);
+    expect(readGateSeal(sealPath)).toEqual(seal);
+    expect(parseGateSeal(JSON.parse(readFileSync(sealPath, "utf8")))).toEqual(seal);
   });
 
   test("rejects invalid env_allow names and metadata when sealing", () => {

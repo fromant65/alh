@@ -474,6 +474,55 @@ describe("runGate", () => {
     expect(readFileSync(logPath, "utf8")).toBe("");
   });
 
+  test("kills the whole process group on timeout so grandchildren cannot write later", async () => {
+    const repo = tempRepo();
+    writeFile(repo, "src/app.ts", "app\n");
+    const outDir = tempDir();
+    const logPath = path.join(outDir, "logs", "timeout-group.log");
+    const sealPath = path.join(outDir, "seals", "timeout-group.json");
+    const leaked = path.join(repo, "leaked.txt");
+
+    const result = runGate({
+      worktree: repo,
+      command: ["sh", "-c", "(sleep 0.6; echo late > leaked.txt) & sleep 5"],
+      commandId: "test.unit",
+      logPath,
+      sealPath,
+      timeoutMs: 150,
+    });
+
+    expect(result.outcome).toBe("invalid");
+    expect(result.reason).toMatch(/timed out/i);
+    expect(result.seal?.result).toBe("invalid");
+    expect(result.seal?.exit_code).toBeNull();
+
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(existsSync(leaked)).toBe(false);
+  });
+
+  test("cleans up background descendants after a normal completion", async () => {
+    const repo = tempRepo();
+    writeFile(repo, "src/app.ts", "app\n");
+    const outDir = tempDir();
+    const logPath = path.join(outDir, "logs", "background.log");
+    const sealPath = path.join(outDir, "seals", "background.json");
+    const leaked = path.join(repo, "leaked.txt");
+
+    const result = runGate({
+      worktree: repo,
+      command: ["sh", "-c", "(sleep 0.6; echo late > leaked.txt) &"],
+      commandId: "test.unit",
+      logPath,
+      sealPath,
+    });
+
+    expect(result.outcome).toBe("pass");
+    expect(result.seal?.result).toBe("pass");
+
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(existsSync(leaked)).toBe(false);
+  });
+
   test("is invalid with a reason when the command cannot spawn", () => {
     const repo = tempRepo();
     writeFile(repo, "src/app.ts", "app\n");

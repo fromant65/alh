@@ -115,11 +115,17 @@ function validateMeta(meta: ArtifactMetaInput): void {
   ) {
     throw new Error("artifact media_type must be a non-empty string");
   }
-  if (meta.run_id !== undefined && typeof meta.run_id !== "string") {
-    throw new Error("artifact run_id must be a string");
+  if (
+    meta.run_id !== undefined &&
+    (typeof meta.run_id !== "string" || meta.run_id.length === 0)
+  ) {
+    throw new Error("artifact run_id must be a non-empty string");
   }
-  if (meta.task_id !== undefined && typeof meta.task_id !== "string") {
-    throw new Error("artifact task_id must be a string");
+  if (
+    meta.task_id !== undefined &&
+    (typeof meta.task_id !== "string" || meta.task_id.length === 0)
+  ) {
+    throw new Error("artifact task_id must be a non-empty string");
   }
 }
 
@@ -181,7 +187,11 @@ function parseSidecar(text: string, ref: string, expectedHex: string): Sidecar {
   }
 
   const createdAt = raw["created_at"];
-  if (typeof createdAt !== "string" || createdAt.length === 0) {
+  if (
+    typeof createdAt !== "string" ||
+    createdAt.length === 0 ||
+    Number.isNaN(Date.parse(createdAt))
+  ) {
     corrupt(ref, "sidecar created_at is invalid");
   }
 
@@ -202,13 +212,17 @@ function parseSidecar(text: string, ref: string, expectedHex: string): Sidecar {
 
   const runId = raw["run_id"];
   if (runId !== undefined) {
-    if (typeof runId !== "string") corrupt(ref, "sidecar run_id is invalid");
+    if (typeof runId !== "string" || runId.length === 0) {
+      corrupt(ref, "sidecar run_id is invalid");
+    }
     sidecar.run_id = runId;
   }
 
   const taskId = raw["task_id"];
   if (taskId !== undefined) {
-    if (typeof taskId !== "string") corrupt(ref, "sidecar task_id is invalid");
+    if (typeof taskId !== "string" || taskId.length === 0) {
+      corrupt(ref, "sidecar task_id is invalid");
+    }
     sidecar.task_id = taskId;
   }
 

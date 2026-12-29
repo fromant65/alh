@@ -242,6 +242,44 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+const PROCESS_GROUP_WAIT_MS = 2_000;
+
+function sleepSync(ms: number): void {
+  if (ms <= 0) return;
+  const bun = (globalThis as { Bun?: { sleepSync?: (ms: number) => void } }).Bun;
+  if (typeof bun?.sleepSync === "function") {
+    bun.sleepSync(ms);
+    return;
+  }
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function processGroupAlive(pgid: number): boolean {
+  if (!Number.isInteger(pgid) || pgid <= 0) return false;
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** Kill the detached gate command's process group and wait for it to exit. */
+function terminateProcessGroup(pgid: number | undefined): void {
+  if (process.platform === "win32") return;
+  if (pgid === undefined || !Number.isInteger(pgid) || pgid <= 0) return;
+  try {
+    process.kill(-pgid, "SIGKILL");
+  } catch {
+    // ESRCH means the group is already gone; any other error is best-effort.
+    return;
+  }
+  const deadline = Date.now() + PROCESS_GROUP_WAIT_MS;
+  while (processGroupAlive(pgid) && Date.now() < deadline) {
+    sleepSync(10);
+  }
+}
+
 /** Truncate the log, run the command with stdout+stderr redirected to it. */
 function runCommand(
   command: readonly string[],
@@ -253,15 +291,22 @@ function runCommand(
   mkdirSync(path.dirname(logPath), { recursive: true });
   const logFd = openSync(logPath, "w");
   try {
-    const options: SpawnSyncOptions = {
+    // Tolerate the missing `detached` field in older Node type definitions;
+    // runtime spawnSync supports it and it creates the gate's own group.
+    const options: SpawnSyncOptions & { detached: boolean } = {
       cwd,
       env: childEnv,
       stdio: ["ignore", logFd, logFd],
       killSignal: "SIGKILL",
+      detached: process.platform !== "win32",
     };
     if (timeoutMs !== undefined) options.timeout = timeoutMs;
     const startedAt = new Date().toISOString();
     const spawned = spawnSync(command[0]!, command.slice(1), options);
+    // Timeout only kills the direct child. Kill the detached process group and
+    // wait for it so background descendants cannot mutate the log or worktree
+    // after the gate returns, even on normal completion.
+    terminateProcessGroup(spawned.pid);
     const endedAt = new Date().toISOString();
     return { spawned, startedAt, endedAt };
   } finally {

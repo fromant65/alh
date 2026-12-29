@@ -124,16 +124,8 @@ export function parseEventLine(line: string, lineNo: number): LedgerEvent {
   return raw as unknown as LedgerEvent;
 }
 
-/** Read a JSONL ledger. Missing file is an empty ledger; a bad line is fatal. */
-export function readEvents(file: string, expectedRunId?: string): LedgerEvent[] {
-  let text: string;
-  try {
-    text = readFileSync(file, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw error;
-  }
-
+/** Validate and decode JSONL ledger text that was already read. */
+export function parseEventsText(text: string, expectedRunId?: string): LedgerEvent[] {
   if (text.length === 0) return [];
 
   const lines = text.split("\n");
@@ -170,6 +162,18 @@ export function readEvents(file: string, expectedRunId?: string): LedgerEvent[] 
     events.push(event);
   }
   return events;
+}
+
+/** Read a JSONL ledger. Missing file is an empty ledger; a bad line is fatal. */
+export function readEvents(file: string, expectedRunId?: string): LedgerEvent[] {
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  return parseEventsText(text, expectedRunId);
 }
 
 function assertAppendable(

@@ -231,16 +231,16 @@ export function gateVerifyCommand(args: readonly string[]): number {
     return 0;
   }
 
-  const actualTree = gitTreeHash(cwd);
-  const actualTestFiles = testFilesHash(cwd, seal.tree_hash);
-  const actualEnv = environmentHash(cwd, seal.tree_hash, seal.env_allow);
+  const actualTree = safeCompute(() => gitTreeHash(cwd));
+  const actualTestFiles = safeCompute(() => testFilesHash(cwd, seal.tree_hash));
+  const actualEnv = safeCompute(() => environmentHash(cwd, seal.tree_hash, seal.env_allow));
   const actualCacheKey = gateCacheKey({
     treeHash: seal.tree_hash,
     testFilesHash: seal.test_files_hash,
     commandId: seal.command_id,
     envHash: seal.env_hash,
   });
-  const pinnedActual = pinnedGateTreeTarget(cwd, seal.tree_hash);
+  const pinnedActual = safeCompute(() => pinnedGateTreeTarget(cwd, seal.tree_hash));
 
   const checks: SealChecks = {
     tree: {

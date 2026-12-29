@@ -21,6 +21,7 @@ profiles:
       builder-test-author: strata/strata-qwen4-1m
       verifier-plan-review: opencode-go/deepseek-v4.1-flash
   parallel:
+    orchestrator_prompt_addendum: opencode/profiles/parallel-orchestrator.md
     models:
       orchestrator: opencode-go/deepseek-v4.1-flash
       builder: strata/strata-qwen4-256k-p4

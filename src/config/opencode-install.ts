@@ -8,6 +8,11 @@ import {
   type AtomicWriteOptions,
 } from "./atomic";
 import { createBackup, type CreateBackupInput } from "./backups";
+import {
+  isHarnessProfileId,
+  normalizeProfileAddendumPath,
+  type HarnessProfileId,
+} from "./profiles";
 
 export interface OpenCodePermissionRule {
   action: string;
@@ -181,6 +186,113 @@ function readRoleModels(coreDir: string): Record<string, string> {
   return models;
 }
 
+interface InstallProfileSelection {
+  active: HarnessProfileId;
+  models: Record<string, string>;
+  orchestratorAddendum?: string;
+}
+
+function readHarnessProfile(coreDir: string): InstallProfileSelection {
+  const profilesPath = path.join(coreDir, "profiles.yaml");
+  let raw: string;
+  try {
+    raw = readFileSync(profilesPath, "utf8");
+  } catch {
+    throw new Error(`Missing or unreadable alh profiles file: ${profilesPath}`);
+  }
+
+  let parsed: unknown;
+  try {
+    const document = parseDocument(raw);
+    if (document.errors.length > 0) {
+      throw new Error(document.errors[0]!.message);
+    }
+    parsed = document.toJS();
+  } catch (error) {
+    throw new Error(
+      `Invalid YAML in alh profiles file ${profilesPath}: ${messageOf(error)}`,
+    );
+  }
+
+  if (!isJsonObject(parsed)) {
+    throw new Error(
+      `Invalid alh profiles file ${profilesPath}: expected a mapping at the root`,
+    );
+  }
+  const active = parsed["active"];
+  if (!isHarnessProfileId(active)) {
+    throw new Error(
+      `Invalid active profile in alh profiles file ${profilesPath}: expected sequential or parallel`,
+    );
+  }
+  const profilesValue = parsed["profiles"];
+  if (!isJsonObject(profilesValue)) {
+    throw new Error(
+      `Invalid alh profiles file ${profilesPath}: missing "profiles" mapping`,
+    );
+  }
+  const profileValue = profilesValue[active];
+  if (!isJsonObject(profileValue)) {
+    throw new Error(
+      `Invalid alh profiles file ${profilesPath}: missing profile "${active}"`,
+    );
+  }
+
+  const rawModels = profileValue["models"];
+  if (!isJsonObject(rawModels)) {
+    throw new Error(
+      `Invalid profile "${active}" in alh profiles file ${profilesPath}: missing "models" mapping`,
+    );
+  }
+  const models: Record<string, string> = {};
+  for (const [roleId, value] of Object.entries(rawModels)) {
+    if (roleId.trim().length === 0) {
+      throw new Error(
+        `Invalid profile "${active}" role id in alh profiles file ${profilesPath}: expected a non-empty string`,
+      );
+    }
+    if (typeof value !== "string" || value.trim().length === 0) {
+      throw new Error(
+        `Invalid model_ref for role "${roleId}" in profile "${active}" of ${profilesPath}: expected a non-empty string`,
+      );
+    }
+    models[roleId] = value.trim();
+  }
+
+  let orchestratorAddendum: string | undefined;
+  const rawAddendum = profileValue["orchestrator_prompt_addendum"];
+  if (rawAddendum !== undefined) {
+    if (typeof rawAddendum !== "string" || rawAddendum.trim().length === 0) {
+      throw new Error(
+        `Invalid orchestrator_prompt_addendum in profile "${active}" of ${profilesPath}: expected a non-empty string`,
+      );
+    }
+    const normalized = normalizeProfileAddendumPath(rawAddendum);
+    if (normalized === null) {
+      throw new Error(
+        `Invalid orchestrator_prompt_addendum in profile "${active}" of ${profilesPath}: expected a relative path under opencode/`,
+      );
+    }
+    const addendumPath = path.join(coreDir, ...normalized.split("/"));
+    let content: string;
+    try {
+      content = readFileSync(addendumPath, "utf8");
+    } catch {
+      throw new Error(`Missing or unreadable alh prompt addendum: ${addendumPath}`);
+    }
+    if (content.trim().length === 0) {
+      throw new Error(`Empty alh prompt addendum: ${addendumPath}`);
+    }
+    orchestratorAddendum = content;
+  }
+
+  const result: InstallProfileSelection = { active, models };
+  if (orchestratorAddendum !== undefined) {
+    result.orchestratorAddendum = orchestratorAddendum;
+  }
+  return result;
+}
+
 function secretPermissionRules(allowExampleEdit: boolean): OpenCodePermissionRule[] {
   const rules: OpenCodePermissionRule[] = [
     ...SECRET_READ_EDIT_GLOBS.map((resource) => ({
@@ -232,14 +344,23 @@ export function buildAlhAgents(coreDir: string): AlhAgentSet {
   const researcherPrompt = readPrompt(coreDir, PROMPT_FILES["alh-researcher"]);
   const architectPrompt = readPrompt(coreDir, PROMPT_FILES["alh-architect"]);
   const roleModels = readRoleModels(coreDir);
+  const profile = readHarnessProfile(coreDir);
+  const modelFor = (agentId: keyof typeof AGENT_ROLE_IDS): string => {
+    const roleId = AGENT_ROLE_IDS[agentId];
+    return profile.models[roleId] ?? roleModels[roleId]!;
+  };
+  const orchestratorSystem =
+    profile.orchestratorAddendum === undefined
+      ? orchestratorPrompt
+      : `${orchestratorPrompt.trimEnd()}\n\n${profile.orchestratorAddendum.trimEnd()}\n`;
 
   const agents: Record<string, OpenCodeAgentConfig> = {
     "alh-orchestrator": {
       description:
         "Coordinates coding work in OpenCode: clarifies user decisions, plans, delegates to alh subagents, verifies outcomes, and reports results.",
       mode: "primary",
-      model: roleModels[AGENT_ROLE_IDS["alh-orchestrator"]]!,
-      system: orchestratorPrompt,
+      model: modelFor("alh-orchestrator"),
+      system: orchestratorSystem,
       permissions: [
         { action: "question", resource: "*", effect: "allow" },
         { action: "subagent", resource: "*", effect: "deny" },
@@ -258,7 +379,7 @@ export function buildAlhAgents(coreDir: string): AlhAgentSet {
         "Single writer for a bounded alh task: implements the change and tests, runs checks, and returns a structured handoff.",
       mode: "subagent",
       hidden: true,
-      model: roleModels[AGENT_ROLE_IDS["alh-builder"]]!,
+      model: modelFor("alh-builder"),
       system: builderPrompt,
       permissions: [
         { action: "question", resource: "*", effect: "deny" },
@@ -273,7 +394,7 @@ export function buildAlhAgents(coreDir: string): AlhAgentSet {
         "Independent read-only alh verifier: checks acceptance criteria, diff, tests, and evidence, and returns a binding verdict.",
       mode: "subagent",
       hidden: true,
-      model: roleModels[AGENT_ROLE_IDS["alh-verifier"]]!,
+      model: modelFor("alh-verifier"),
       system: verifierPrompt,
       permissions: [
         { action: "question", resource: "*", effect: "deny" },
@@ -288,7 +409,7 @@ export function buildAlhAgents(coreDir: string): AlhAgentSet {
       description: "Read-only alh researcher: answers a bounded question with cited evidence.",
       mode: "subagent",
       hidden: true,
-      model: roleModels[AGENT_ROLE_IDS["alh-researcher"]]!,
+      model: modelFor("alh-researcher"),
       system: researcherPrompt,
       permissions: [
         { action: "question", resource: "*", effect: "deny" },
@@ -304,7 +425,7 @@ export function buildAlhAgents(coreDir: string): AlhAgentSet {
         "Read-only alh architect: produces decision-ready design options, tradeoffs, and a recommendation.",
       mode: "subagent",
       hidden: true,
-      model: roleModels[AGENT_ROLE_IDS["alh-architect"]]!,
+      model: modelFor("alh-architect"),
       system: architectPrompt,
       permissions: [
         { action: "question", resource: "*", effect: "deny" },

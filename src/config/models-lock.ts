@@ -23,6 +23,7 @@ export interface ModelsLockModel {
   capabilities?: Record<string, unknown>;
   limits?: Record<string, unknown>;
   cost?: Record<string, unknown>;
+  runtime?: Record<string, unknown>;
   [key: string]: unknown;
 }
 
@@ -50,6 +51,8 @@ export interface ModelsLockProvider {
   errors?: string[];
   catalog?: ModelsLockCatalogMetadata;
   models?: ModelsLockModel[];
+  observations?: Record<string, unknown>;
+  runtime?: Record<string, unknown>;
   [key: string]: unknown;
 }
 
@@ -217,7 +220,7 @@ function validateLockModel(
     const checked = optionalStringField(value, key, label);
     if (!checked.ok) return checked;
   }
-  for (const key of ["capabilities", "limits", "cost"]) {
+  for (const key of ["capabilities", "limits", "cost", "runtime"]) {
     const checked = optionalObjectField(value, key, label);
     if (!checked.ok) return checked;
   }
@@ -275,6 +278,10 @@ function validateLockDocument(
         catalogField,
         `${providerLabel}.catalog`,
       );
+      if (!checked.ok) return checked;
+    }
+    for (const key of ["observations", "runtime"] as const) {
+      const checked = optionalObjectField(providerEntry, key, providerLabel);
       if (!checked.ok) return checked;
     }
     const models = providerEntry["models"];
@@ -507,6 +514,7 @@ export interface ResolvedModel {
   compaction?: string;
   fallbacks?: string[];
   status?: string;
+  runtime?: Record<string, unknown>;
   origin: ResolvedModelOrigin;
   inConfig: boolean;
   inLock: boolean;
@@ -519,6 +527,7 @@ export interface ResolvedProviderStatus {
   source?: string;
   fetched_at?: string;
   error?: string;
+  errors?: string[];
   model_count: number;
   model_ids: string[];
 }
@@ -775,17 +784,43 @@ function copyStringArray(value: unknown): string[] | undefined {
     .map((item) => item);
 }
 
+function observationRuntime(
+  lockProvider: ModelsLockProvider | undefined,
+  provider: string,
+  configured: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  const observations = lockProvider?.observations;
+  if (!isPlainObject(observations) || configured === undefined) return undefined;
+  const explicit = configured["provider_model_id"];
+  const rawId = isNonEmptyString(explicit)
+    ? explicit
+    : isNonEmptyString(configured["id"])
+      ? configured["id"]
+      : undefined;
+  if (!isNonEmptyString(rawId)) return undefined;
+  const target = normalizeProviderModelId(provider, rawId);
+  if (target.length === 0) return undefined;
+  for (const [key, value] of Object.entries(observations)) {
+    if (!isPlainObject(value)) continue;
+    if (normalizeProviderModelId(provider, key) !== target) continue;
+    const runtime = value["runtime"];
+    if (isPlainObject(runtime)) return { ...runtime };
+  }
+  return undefined;
+}
+
 function buildResolvedModel(params: {
   id: string;
   provider: string;
   configured?: Record<string, unknown>;
   lockModel?: NormalizedLockModel;
+  lockProviderEntry?: ModelsLockProvider;
   providers: Record<string, unknown> | undefined;
   origin: ResolvedModelOrigin;
 }): ResolvedModel {
   const { id, provider, configured, lockModel, providers, origin } = params;
   const lockEntry = lockModel?.model;
-  const lockProvider = lockModel?.providerEntry;
+  const lockProvider = lockModel?.providerEntry ?? params.lockProviderEntry;
   const providerConfig = providerRecord(providers, provider);
   const fallbackLockSource = lockFactSource(
     lockEntry,
@@ -903,6 +938,14 @@ function buildResolvedModel(params: {
     provenance.status = fallbackLockSource;
   }
 
+  const lockRuntime = lockEntry?.["runtime"];
+  if (isPlainObject(lockRuntime)) {
+    result.runtime = { ...lockRuntime };
+  } else {
+    const observedRuntime = observationRuntime(lockProvider, provider, configured);
+    if (observedRuntime !== undefined) result.runtime = observedRuntime;
+  }
+
   for (const groupName of [
     "capabilities",
     "limits",
@@ -972,12 +1015,18 @@ export function resolveModelsCatalog(
     }
     const origin: ResolvedModelOrigin =
       lockModel !== undefined ? "merged" : "configured";
+    const providerKey = entry.provider.trim();
+    const lockProviderEntry =
+      lock !== undefined && providerKey.length > 0
+        ? lock.providers[providerKey]
+        : undefined;
     models.push(
       buildResolvedModel({
         id: entry.id,
         provider: entry.provider,
         configured: entry.record,
         ...(lockModel !== undefined ? { lockModel } : {}),
+        ...(lockProviderEntry !== undefined ? { lockProviderEntry } : {}),
         providers,
         origin,
       }),
@@ -1037,6 +1086,11 @@ export function resolveModelsCatalog(
       }
       if (isNonEmptyString(providerEntry.error)) {
         status.error = providerEntry.error.trim();
+      }
+      if (Array.isArray(providerEntry.errors) && providerEntry.errors.length > 0) {
+        status.errors = providerEntry.errors.filter(
+          (item): item is string => typeof item === "string",
+        );
       }
       providerStatuses[provider] = status;
     }

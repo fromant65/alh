@@ -67,6 +67,7 @@ providers:
       note: "Proxy local sin auth real; la config actual envía el placeholder 'strata-local'."
     discovery:
       method: http
+      direct_only: true
       origin: http://127.0.0.1:8090
       models_path: /v1/models
       props_path: /props

@@ -15,6 +15,8 @@ import {
 } from "./models-lock";
 
 export const DEFAULT_DISCOVERY_TIMEOUT_MS = 10_000;
+export const DEFAULT_LOCAL_HTTP_TIMEOUT_MS = 3_000;
+export const DEFAULT_CLOUD_HTTP_TIMEOUT_MS = 10_000;
 export const DEFAULT_OPENCODE_GO_CATALOG_URL =
   "https://opencode.ai/inference/go/v1/models";
 export const DEFAULT_OPENCODE_GO_CATALOG_SNAPSHOT =
@@ -72,8 +74,12 @@ export interface DiscoveryDependencies {
   runCommand?: DiscoveryCommandRunner;
   fetch?: DiscoveryFetch;
   now?: DiscoveryClock;
+  env?: NodeJS.ProcessEnv;
   commandTimeoutMs?: number;
   catalogTimeoutMs?: number;
+  httpTimeoutMs?: number;
+  localHttpTimeoutMs?: number;
+  cloudHttpTimeoutMs?: number;
 }
 
 export interface ModelDiscoveryOptions {
@@ -88,12 +94,19 @@ export interface ModelDiscoveryOptions {
   fetch?: DiscoveryFetch;
   httpFetch?: DiscoveryFetch;
   fetchImpl?: DiscoveryFetch;
+  env?: NodeJS.ProcessEnv;
   commandTimeoutMs?: number;
   catalogTimeoutMs?: number;
+  httpTimeoutMs?: number;
+  localHttpTimeoutMs?: number;
+  cloudHttpTimeoutMs?: number;
   timeoutMs?: number;
   timeouts?: {
     commandMs?: number;
     catalogMs?: number;
+    httpMs?: number;
+    localHttpMs?: number;
+    cloudHttpMs?: number;
   };
   dependencies?: Partial<DiscoveryDependencies>;
   deps?: Partial<DiscoveryDependencies>;
@@ -119,6 +132,7 @@ export interface ModelDiscoveryProviderResult {
   error?: string;
   errors?: string[];
   catalog?: ModelsLockCatalogMetadata;
+  observations?: Record<string, unknown>;
   model_count: number;
   model_ids: string[];
 }
@@ -161,7 +175,7 @@ interface DiscoveredModel {
   providerModelId: string;
 }
 
-interface CliDiscoveryOutcome {
+interface ProviderDiscoveryOutcome {
   lockProvider: ModelsLockProvider;
   summary: ModelDiscoveryProviderResult;
 }
@@ -215,6 +229,18 @@ export function sanitizeDiscoveryError(
     text = `${text.slice(0, Math.max(0, maxLength - 3))}...`;
   }
   return text;
+}
+
+function sanitizeDiscoveryErrorWithSecrets(
+  raw: unknown,
+  secrets: readonly string[] = [],
+  maxLength = MAX_ERROR_LENGTH,
+): string {
+  let text = messageOf(raw);
+  for (const secret of secrets) {
+    if (secret.length > 0) text = text.split(secret).join("[redacted]");
+  }
+  return sanitizeDiscoveryError(text, maxLength);
 }
 
 function positiveTimeout(value: unknown, fallback: number): number {
@@ -738,13 +764,30 @@ function parseCatalogPayload(
   return parsed;
 }
 
-class CatalogFetchFailure extends Error {}
+class DiscoveryFetchFailure extends Error {}
 
-async function fetchCatalogPayload(
-  url: string,
-  timeoutMs: number,
-  fetchFn: DiscoveryFetch,
+interface FetchJsonEndpointParams {
+  url: string;
+  timeoutMs: number;
+  fetchFn: DiscoveryFetch;
+  label: string;
+  headers?: Record<string, string>;
+  authFailure?: boolean;
+  secrets?: readonly string[];
+}
+
+async function fetchJsonEndpoint(
+  params: FetchJsonEndpointParams,
 ): Promise<unknown> {
+  const {
+    url,
+    timeoutMs,
+    fetchFn,
+    label,
+    headers,
+    authFailure = false,
+    secrets = [],
+  } = params;
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
@@ -752,21 +795,28 @@ async function fetchCatalogPayload(
     timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
-      reject(new CatalogFetchFailure(`catalog fetch timed out after ${timeoutMs}ms`));
+      reject(
+        new DiscoveryFetchFailure(
+          `${label} fetch timed out after ${timeoutMs}ms`,
+        ),
+      );
     }, timeoutMs);
   });
 
   try {
+    const requestHeaders: Record<string, string> = headers
+      ? { ...headers }
+      : { Accept: "application/json" };
     const responsePromise = Promise.resolve().then(() =>
       fetchFn(url, {
         method: "GET",
-        headers: { Accept: "application/json" },
+        headers: requestHeaders,
         signal: controller.signal,
       }),
     );
     const response = await Promise.race([responsePromise, timeoutPromise]);
     if (typeof response !== "object" || response === null) {
-      throw new CatalogFetchFailure("catalog fetch failed: invalid response");
+      throw new DiscoveryFetchFailure(`${label} fetch failed: invalid response`);
     }
     const responseRecord = response as DiscoveryFetchResponse;
     const status =
@@ -779,8 +829,11 @@ async function fetchCatalogPayload(
       ok === false ||
       (status !== undefined && (status < 200 || status >= 300))
     ) {
-      throw new CatalogFetchFailure(
-        `catalog fetch failed: HTTP ${status ?? "error"}`,
+      if (authFailure && (status === 401 || status === 403)) {
+        throw new DiscoveryFetchFailure(`auth_failed: HTTP ${status}`);
+      }
+      throw new DiscoveryFetchFailure(
+        `${label} fetch failed: HTTP ${status ?? "error"}`,
       );
     }
     const bodyPromise = Promise.resolve().then(async () => {
@@ -791,31 +844,44 @@ async function fetchCatalogPayload(
         if (isPlainObject(responseRecord) && "data" in responseRecord) {
           return responseRecord;
         }
-        throw new CatalogFetchFailure(
-          "catalog response has no JSON body",
+        throw new DiscoveryFetchFailure(
+          `${label} response has no JSON body`,
         );
       } catch (error) {
-        if (error instanceof CatalogFetchFailure) throw error;
+        if (error instanceof DiscoveryFetchFailure) throw error;
         if (error instanceof SyntaxError) {
-          throw new CatalogFetchFailure("catalog parse failed");
+          throw new DiscoveryFetchFailure(`${label} parse failed`);
         }
-        throw new CatalogFetchFailure("catalog response unreadable");
+        throw new DiscoveryFetchFailure(`${label} response unreadable`);
       }
     });
     return await Promise.race([bodyPromise, timeoutPromise]);
   } catch (error) {
-    if (error instanceof CatalogFetchFailure) throw error;
+    if (error instanceof DiscoveryFetchFailure) throw error;
     if (timedOut || (error instanceof Error && error.name === "AbortError")) {
-      throw new CatalogFetchFailure(
-        `catalog fetch timed out after ${timeoutMs}ms`,
+      throw new DiscoveryFetchFailure(
+        `${label} fetch timed out after ${timeoutMs}ms`,
       );
     }
-    throw new CatalogFetchFailure(
-      `catalog fetch failed: ${sanitizeDiscoveryError(error)}`,
+    throw new DiscoveryFetchFailure(
+      `${label} fetch failed: ${sanitizeDiscoveryErrorWithSecrets(error, secrets)}`,
     );
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+}
+
+async function fetchCatalogPayload(
+  url: string,
+  timeoutMs: number,
+  fetchFn: DiscoveryFetch,
+): Promise<unknown> {
+  return fetchJsonEndpoint({
+    url,
+    timeoutMs,
+    fetchFn,
+    label: "catalog",
+  });
 }
 
 function safeSnapshotLabel(snapshot: string | undefined): string | undefined {
@@ -837,6 +903,48 @@ function safeCatalogUrl(url: string): string {
     // Keep a sanitized literal below.
   }
   return sanitizeDiscoveryError(trimmed, 240);
+}
+
+/**
+ * Join a configured provider endpoint with the configured models path without
+ * duplicating a trailing /v1 segment. Only HTTP(S) model-list endpoints are
+ * accepted; credentials, query strings, and fragments are rejected.
+ */
+export function joinDiscoveryUrl(baseUrl: string, modelsPath: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl.trim());
+  } catch {
+    throw new Error("invalid provider endpoint URL");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("provider endpoint must use http or https");
+  }
+  if (parsed.username.length > 0 || parsed.password.length > 0) {
+    throw new Error("provider endpoint must not include credentials");
+  }
+  if (parsed.search.length > 0 || parsed.hash.length > 0) {
+    throw new Error("provider endpoint must not include query or hash");
+  }
+  let path = modelsPath.trim();
+  if (path.length === 0) throw new Error("models_path is required");
+  if (path.includes("?") || path.includes("#")) {
+    throw new Error("models_path must be a path without query or hash");
+  }
+  if (!path.startsWith("/")) path = `/${path}`;
+  path = path.replace(/\/+/g, "/").replace(/\/+$/, "");
+  if (path.length === 0) throw new Error("models_path is required");
+
+  const basePath = parsed.pathname.replace(/\/+$/, "");
+  if (/(?:^|\/)v1$/i.test(basePath) && /^\/v1(?:\/|$)/i.test(path)) {
+    path = path.slice(3);
+  }
+  const joinedPath = `${basePath}${path}`;
+  if (!joinedPath.toLowerCase().endsWith("/models")) {
+    throw new Error("models_path must target a /models endpoint");
+  }
+  parsed.pathname = joinedPath;
+  return parsed.toString();
 }
 
 function buildLockModels(
@@ -873,17 +981,21 @@ function priorModels(existing: ModelsLockProvider | undefined): ModelsLockModel[
   );
 }
 
-function cliErrorProvider(
+function providerErrorEntry(
   existing: ModelsLockProvider | undefined,
   message: string,
   generatedAt: string,
+  errors?: readonly string[],
 ): ModelsLockProvider {
   const safeMessage = sanitizeDiscoveryError(message);
+  const safeErrors = (
+    errors !== undefined && errors.length > 0 ? errors : [safeMessage]
+  ).map((item) => sanitizeDiscoveryError(item));
   const provider: ModelsLockProvider = {
     status: "error",
     last_attempt_at: generatedAt,
     error: safeMessage,
-    errors: [safeMessage],
+    errors: safeErrors,
     models: priorModels(existing),
   };
   if (existing !== undefined) {
@@ -893,8 +1005,17 @@ function cliErrorProvider(
     if (isNonEmptyString(existing.source)) {
       provider.source = existing.source;
     }
+    if (isNonEmptyString(existing.endpoint)) {
+      provider.endpoint = existing.endpoint;
+    }
     if (isPlainObject(existing.catalog)) {
       provider.catalog = { ...existing.catalog };
+    }
+    if (isPlainObject(existing.observations)) {
+      provider.observations = { ...existing.observations };
+    }
+    if (isPlainObject(existing.runtime)) {
+      provider.runtime = { ...existing.runtime };
     }
   }
   return provider;
@@ -910,7 +1031,7 @@ async function discoverCliProvider(params: {
   catalogTimeoutMs: number;
   runCommand: DiscoveryCommandRunner;
   fetchFn: DiscoveryFetch;
-}): Promise<CliDiscoveryOutcome> {
+}): Promise<ProviderDiscoveryOutcome> {
   const {
     providerId,
     providerConfig,
@@ -928,7 +1049,7 @@ async function discoverCliProvider(params: {
     : undefined;
   if (discoveryConfig === undefined) {
     const message = "missing discovery configuration";
-    const lockProvider = cliErrorProvider(existing, message, generatedAt);
+    const lockProvider = providerErrorEntry(existing, message, generatedAt);
     return {
       lockProvider,
       summary: buildProviderSummary(providerId, true, lockProvider),
@@ -938,7 +1059,7 @@ async function discoverCliProvider(params: {
   const argv = parseDiscoveryCommand(discoveryConfig["command"]);
   if (argv === undefined) {
     const message = "missing or invalid discovery.command";
-    const lockProvider = cliErrorProvider(existing, message, generatedAt);
+    const lockProvider = providerErrorEntry(existing, message, generatedAt);
     return {
       lockProvider,
       summary: buildProviderSummary(providerId, true, lockProvider),
@@ -970,7 +1091,7 @@ async function discoverCliProvider(params: {
     commandTimeoutMs,
   );
   if (failure !== undefined) {
-    const lockProvider = cliErrorProvider(existing, failure, generatedAt);
+    const lockProvider = providerErrorEntry(existing, failure, generatedAt);
     return {
       lockProvider,
       summary: buildProviderSummary(providerId, true, lockProvider),
@@ -1129,6 +1250,331 @@ async function discoverCliProvider(params: {
   };
 }
 
+function parseHttpModelsData(payload: unknown): Record<string, unknown>[] {
+  let data: unknown[];
+  if (Array.isArray(payload)) {
+    data = payload;
+  } else if (isPlainObject(payload)) {
+    const rawData = payload["data"];
+    if (!Array.isArray(rawData)) {
+      throw new Error("models data must be an array");
+    }
+    data = rawData;
+  } else {
+    throw new Error("models root must be an object or array");
+  }
+  return data.filter(isPlainObject);
+}
+
+interface HttpModelItem {
+  providerModelId: string;
+  entry: Record<string, unknown>;
+}
+
+function extractHttpModels(
+  providerId: string,
+  entries: readonly Record<string, unknown>[],
+): HttpModelItem[] {
+  const seen = new Set<string>();
+  const items: HttpModelItem[] = [];
+  for (const entry of entries) {
+    const rawId = entry["id"];
+    if (!isNonEmptyString(rawId)) continue;
+    const providerModelId = normalizeProviderModelId(providerId, rawId);
+    if (providerModelId.length === 0 || seen.has(providerModelId)) continue;
+    seen.add(providerModelId);
+    items.push({ providerModelId, entry });
+  }
+  return items;
+}
+
+function observedRuntimeStatus(entry: Record<string, unknown>): string | undefined {
+  const rawStatus = entry["status"];
+  if (!isPlainObject(rawStatus)) return undefined;
+  const value = rawStatus["value"];
+  return isNonEmptyString(value) ? value.trim() : undefined;
+}
+
+function observedContextLimit(entry: Record<string, unknown>): number | undefined {
+  const meta = entry["meta"];
+  if (!isPlainObject(meta)) return undefined;
+  const context = readFiniteNumber(meta["n_ctx"]);
+  return context !== undefined && context > 0 ? context : undefined;
+}
+
+function observedVision(entry: Record<string, unknown>): boolean | undefined {
+  const architecture = entry["architecture"];
+  if (!isPlainObject(architecture)) return undefined;
+  const modalities = architecture["input_modalities"];
+  if (!Array.isArray(modalities)) return undefined;
+  const hasImage = modalities.some((item) => {
+    if (typeof item !== "string") return false;
+    return item.trim().toLowerCase().startsWith("image");
+  });
+  return hasImage ? true : undefined;
+}
+
+function buildStrataObservations(
+  items: readonly HttpModelItem[],
+): Record<string, unknown> {
+  const observations: Record<string, unknown> = {};
+  for (const { providerModelId, entry } of items) {
+    const observation: Record<string, unknown> = {};
+    const status = observedRuntimeStatus(entry);
+    if (status !== undefined) observation["runtime"] = { status };
+    const context = observedContextLimit(entry);
+    if (context !== undefined) {
+      observation["limits"] = { context, source: "provider_catalog" };
+    }
+    if (observedVision(entry) === true) {
+      observation["capabilities"] = { vision: true, source: "provider_catalog" };
+    }
+    observations[providerModelId] = observation;
+  }
+  return observations;
+}
+
+function buildLlamaLockModel(
+  providerId: string,
+  item: HttpModelItem,
+): ModelsLockModel {
+  const { providerModelId, entry } = item;
+  const model: ModelsLockModel = {
+    id: `${providerId}/${providerModelId}`,
+    provider_model_id: providerModelId,
+  };
+  const status = observedRuntimeStatus(entry);
+  if (status !== undefined) model.runtime = { status };
+  let hasFacts = false;
+  const context = observedContextLimit(entry);
+  if (context !== undefined) {
+    model.limits = { context, source: "provider_catalog" };
+    hasFacts = true;
+  }
+  if (observedVision(entry) === true) {
+    model.capabilities = { vision: true, source: "provider_catalog" };
+    hasFacts = true;
+  }
+  if (hasFacts) model.source = "provider_catalog";
+  return model;
+}
+
+function buildIdOnlyLockModel(
+  providerId: string,
+  providerModelId: string,
+): ModelsLockModel {
+  return {
+    id: `${providerId}/${providerModelId}`,
+    provider_model_id: providerModelId,
+  };
+}
+
+interface HttpDiscoveryParams {
+  providerId: string;
+  providerConfig: Record<string, unknown>;
+  existing: ModelsLockProvider | undefined;
+  generatedAt: string;
+  localHttpTimeoutMs: number;
+  cloudHttpTimeoutMs: number;
+  fetchFn: DiscoveryFetch;
+  env: NodeJS.ProcessEnv;
+}
+
+async function discoverHttpProvider(
+  params: HttpDiscoveryParams,
+): Promise<ProviderDiscoveryOutcome> {
+  const {
+    providerId,
+    providerConfig,
+    existing,
+    generatedAt,
+    localHttpTimeoutMs,
+    cloudHttpTimeoutMs,
+    fetchFn,
+    env,
+  } = params;
+
+  const fail = (
+    message: string,
+    errors?: readonly string[],
+  ): ProviderDiscoveryOutcome => {
+    const lockProvider = providerErrorEntry(
+      existing,
+      message,
+      generatedAt,
+      errors,
+    );
+    return {
+      lockProvider,
+      summary: buildProviderSummary(providerId, true, lockProvider),
+    };
+  };
+
+  const discoveryConfig = isPlainObject(providerConfig["discovery"])
+    ? providerConfig["discovery"]
+    : undefined;
+  if (discoveryConfig === undefined) {
+    return fail("missing discovery configuration");
+  }
+  const modelsPath = isNonEmptyString(discoveryConfig["models_path"])
+    ? discoveryConfig["models_path"].trim()
+    : undefined;
+  if (modelsPath === undefined) {
+    return fail("missing or invalid discovery.models_path");
+  }
+
+  const directOnly =
+    discoveryConfig["direct_only"] === true ||
+    providerConfig["direct_only"] === true;
+  const rawDirectUrls = Array.isArray(providerConfig["direct_urls"])
+    ? providerConfig["direct_urls"]
+    : Array.isArray(discoveryConfig["direct_urls"])
+      ? discoveryConfig["direct_urls"]
+      : [];
+  const directUrls = rawDirectUrls
+    .filter(isNonEmptyString)
+    .map((value) => value.trim());
+
+  let bases: string[];
+  if (directOnly) {
+    if (directUrls.length === 0) {
+      return fail("missing direct_urls for direct-only provider");
+    }
+    bases = directUrls;
+  } else {
+    const baseUrl = isNonEmptyString(providerConfig["base_url"])
+      ? providerConfig["base_url"].trim()
+      : isNonEmptyString(discoveryConfig["base_url"])
+        ? discoveryConfig["base_url"].trim()
+        : undefined;
+    const origin = isNonEmptyString(discoveryConfig["origin"])
+      ? discoveryConfig["origin"].trim()
+      : isNonEmptyString(providerConfig["origin"])
+        ? providerConfig["origin"].trim()
+        : undefined;
+    const configuredBase = baseUrl ?? origin;
+    if (configuredBase !== undefined) {
+      bases = [configuredBase];
+    } else if (directUrls.length > 0) {
+      bases = directUrls;
+    } else {
+      return fail("missing provider base_url or direct_urls");
+    }
+  }
+
+  const locality = isNonEmptyString(providerConfig["locality"])
+    ? providerConfig["locality"].trim().toLowerCase()
+    : providerId === "strata" || providerId === "llama"
+      ? "local"
+      : "cloud";
+  const timeoutMs =
+    locality === "local" ? localHttpTimeoutMs : cloudHttpTimeoutMs;
+
+  const authConfig = isPlainObject(providerConfig["auth"])
+    ? providerConfig["auth"]
+    : undefined;
+  const authMode = isNonEmptyString(authConfig?.["mode"])
+    ? authConfig["mode"].trim().toLowerCase()
+    : "none";
+  const headers: Record<string, string> = { Accept: "application/json" };
+  const secrets: string[] = [];
+  let authFailure = false;
+  if (authMode === "env" || providerId === "deepseek") {
+    const keyEnv = isNonEmptyString(authConfig?.["key_env"])
+      ? authConfig["key_env"].trim()
+      : undefined;
+    if (keyEnv === undefined) {
+      return fail("auth_missing: auth.key_env is not configured");
+    }
+    const rawKey = env[keyEnv];
+    if (typeof rawKey !== "string" || rawKey.trim().length === 0) {
+      return fail(
+        sanitizeDiscoveryErrorWithSecrets(
+          `auth_missing: environment variable ${keyEnv} is not set`,
+          secrets,
+        ),
+      );
+    }
+    if (/[\r\n]/.test(rawKey)) {
+      return fail(
+        sanitizeDiscoveryErrorWithSecrets(
+          `auth_missing: environment variable ${keyEnv} is invalid`,
+          secrets,
+        ),
+      );
+    }
+    const apiKey = rawKey.trim();
+    secrets.push(rawKey, apiKey);
+    headers["Authorization"] = `Bearer ${apiKey}`;
+    authFailure = true;
+  }
+
+  const failures: string[] = [];
+  for (const base of bases) {
+    let url: string;
+    try {
+      url = joinDiscoveryUrl(base, modelsPath);
+    } catch (error) {
+      failures.push(sanitizeDiscoveryErrorWithSecrets(error, secrets));
+      continue;
+    }
+    try {
+      const payload = await fetchJsonEndpoint({
+        url,
+        timeoutMs,
+        fetchFn,
+        label: "models",
+        headers,
+        authFailure,
+        secrets,
+      });
+      const entries = parseHttpModelsData(payload);
+      const items = extractHttpModels(providerId, entries);
+      let lockProvider: ModelsLockProvider;
+      if (providerId === "strata") {
+        lockProvider = {
+          status: "ok",
+          source: "provider_catalog",
+          fetched_at: generatedAt,
+          last_attempt_at: generatedAt,
+          models: [],
+          observations: buildStrataObservations(items),
+        };
+      } else if (providerId === "llama") {
+        lockProvider = {
+          status: "ok",
+          source: "provider_catalog",
+          fetched_at: generatedAt,
+          last_attempt_at: generatedAt,
+          models: items.map((item) => buildLlamaLockModel(providerId, item)),
+        };
+      } else {
+        lockProvider = {
+          status: "ok",
+          source: "provider_catalog",
+          fetched_at: generatedAt,
+          last_attempt_at: generatedAt,
+          models: items.map((item) =>
+            buildIdOnlyLockModel(providerId, item.providerModelId),
+          ),
+        };
+      }
+      return {
+        lockProvider,
+        summary: buildProviderSummary(providerId, true, lockProvider),
+      };
+    } catch (error) {
+      failures.push(sanitizeDiscoveryErrorWithSecrets(error, secrets));
+    }
+  }
+
+  const combined =
+    failures.length === 1
+      ? failures[0]!
+      : sanitizeDiscoveryErrorWithSecrets(failures.join("; "), secrets);
+  return fail(combined, failures);
+}
+
 function canonicalModelId(
   providerId: string,
   model: ModelsLockModel,
@@ -1183,6 +1629,9 @@ function buildProviderSummary(
   if (isPlainObject(provider.catalog)) {
     summary.catalog = { ...provider.catalog };
   }
+  if (isPlainObject(provider.observations)) {
+    summary.observations = { ...provider.observations };
+  }
   return summary;
 }
 
@@ -1211,6 +1660,30 @@ export async function refreshModels(
       options.deps?.catalogTimeoutMs,
     timeoutFallback,
   );
+  const localHttpTimeoutMs = positiveTimeout(
+    options.localHttpTimeoutMs ??
+      options.timeouts?.localHttpMs ??
+      options.timeouts?.httpMs ??
+      options.httpTimeoutMs ??
+      options.dependencies?.localHttpTimeoutMs ??
+      options.dependencies?.httpTimeoutMs ??
+      options.deps?.localHttpTimeoutMs ??
+      options.deps?.httpTimeoutMs ??
+      options.timeoutMs,
+    DEFAULT_LOCAL_HTTP_TIMEOUT_MS,
+  );
+  const cloudHttpTimeoutMs = positiveTimeout(
+    options.cloudHttpTimeoutMs ??
+      options.timeouts?.cloudHttpMs ??
+      options.timeouts?.httpMs ??
+      options.httpTimeoutMs ??
+      options.dependencies?.cloudHttpTimeoutMs ??
+      options.dependencies?.httpTimeoutMs ??
+      options.deps?.cloudHttpTimeoutMs ??
+      options.deps?.httpTimeoutMs ??
+      options.timeoutMs,
+    DEFAULT_CLOUD_HTTP_TIMEOUT_MS,
+  );
   const runCommand: DiscoveryCommandRunner =
     options.runCommand ??
     options.commandRunner ??
@@ -1226,6 +1699,11 @@ export async function refreshModels(
     options.dependencies?.fetch ??
     options.deps?.fetch ??
     defaultFetch;
+  const env: NodeJS.ProcessEnv =
+    options.env ??
+    options.dependencies?.env ??
+    options.deps?.env ??
+    process.env;
 
   const lockPath = modelsLockPath(coreDir);
   const lockState = readModelsLock(coreDir, { now: generatedDate });
@@ -1276,13 +1754,15 @@ export async function refreshModels(
     const method = isNonEmptyString(discoveryConfig?.["method"])
       ? discoveryConfig["method"].trim().toLowerCase()
       : undefined;
+    const supportsHttpDiscovery =
+      discoveryConfig !== undefined && method === "http";
     const supportsCliDiscovery =
       discoveryConfig !== undefined &&
       (method === "cli" ||
         (method === undefined && providerId === "opencode-go"));
-    if (!supportsCliDiscovery) {
-      // HTTP/other provider adapters are a later slice; keep any existing
-      // valid lock entry untouched rather than inventing status.
+    if (!supportsHttpDiscovery && !supportsCliDiscovery) {
+      // Unknown/other methods preserve any existing valid lock entry rather
+      // than inventing status.
       if (existingProvider !== undefined) {
         lockProviders[providerId] = existingProvider;
         resultProviders[providerId] = buildProviderSummary(
@@ -1294,17 +1774,28 @@ export async function refreshModels(
       continue;
     }
 
-    const outcome = await discoverCliProvider({
-      providerId,
-      providerConfig: rawProviderConfig,
-      existing: existingProvider,
-      coreDir,
-      generatedAt,
-      commandTimeoutMs,
-      catalogTimeoutMs,
-      runCommand,
-      fetchFn,
-    });
+    const outcome = supportsHttpDiscovery
+      ? await discoverHttpProvider({
+          providerId,
+          providerConfig: rawProviderConfig,
+          existing: existingProvider,
+          generatedAt,
+          localHttpTimeoutMs,
+          cloudHttpTimeoutMs,
+          fetchFn,
+          env,
+        })
+      : await discoverCliProvider({
+          providerId,
+          providerConfig: rawProviderConfig,
+          existing: existingProvider,
+          coreDir,
+          generatedAt,
+          commandTimeoutMs,
+          catalogTimeoutMs,
+          runCommand,
+          fetchFn,
+        });
     lockProviders[providerId] = outcome.lockProvider;
     resultProviders[providerId] = outcome.summary;
   }

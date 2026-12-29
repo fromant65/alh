@@ -17,10 +17,14 @@ import {
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import {
+  OUTPUT_TRUNCATION_MARKER,
+  prepareWorkspaceOwnershipForChild,
   runContainerEvaluation,
   type ContainerCommandResult,
   type ContainerResult,
   type GateConfig,
+  type OwnershipEntryStat,
+  type OwnershipFileSystem,
 } from "../benchmark/evaluator/container/evaluate";
 import {
   buildDockerArgs,
@@ -217,6 +221,33 @@ describe("createWorktreePatch", () => {
     ).toThrow(/baseCommit.*commit/i);
   });
 
+  test("rejects option-like baseCommit values before invoking git", () => {
+    const repo = initRepo();
+    writeBytes(path.join(repo, "a.txt"), "a\n");
+    commitAll(repo);
+
+    for (const baseCommit of ["-n", "--help", "--output=/tmp/escaped"]) {
+      expect(() => createWorktreePatch({ worktree: repo, baseCommit }), baseCommit).toThrow(
+        /baseCommit.*commit/i,
+      );
+    }
+  });
+
+  test("resolves symbolic baseCommit references to a full commit OID for tree and diff operations", () => {
+    const repo = initRepo();
+    writeBytes(path.join(repo, "a.txt"), "a\n");
+    commitAll(repo);
+    git(repo, "tag", "base-tag");
+    writeBytes(path.join(repo, "a.txt"), "b\n");
+
+    const result = createWorktreePatch({ worktree: repo, baseCommit: "base-tag" });
+
+    expect(result.patch.length).toBeGreaterThan(0);
+    const patchText = Buffer.from(result.patch).toString("utf8");
+    expect(patchText).toContain("-a\n+b");
+    expect(result.tree_hash).not.toBe(git(repo, "rev-parse", "base-tag^{tree}"));
+  });
+
   test("excludes untracked secrets and legacy backups while keeping normal files and tracked base files", () => {
     const repo = initRepo();
     writeBytes(path.join(repo, ".gitignore"), "ignored/\n");
@@ -305,6 +336,77 @@ describe("createWorktreePatch", () => {
     for (const rel of excluded) {
       expect(existsSync(path.join(clone, rel)), rel).toBe(false);
     }
+  });
+});
+
+describe("prepareWorkspaceOwnershipForChild", () => {
+  test("chmods and reads entries before chowning bottom-up and never chmods symlink targets", () => {
+    type FakeNode =
+      | { kind: "dir"; mode: number; children: string[] }
+      | { kind: "file"; mode: number }
+      | { kind: "symlink" };
+    const nodes = new Map<string, FakeNode>([
+      [
+        "/ws",
+        {
+          kind: "dir",
+          mode: 0o555,
+          children: ["sub", "readme.txt", "locked.txt", "link"],
+        },
+      ],
+      ["/ws/sub", { kind: "dir", mode: 0o700, children: ["inner.txt"] }],
+      ["/ws/sub/inner.txt", { kind: "file", mode: 0o644 }],
+      ["/ws/readme.txt", { kind: "file", mode: 0o444 }],
+      ["/ws/locked.txt", { kind: "file", mode: 0o600 }],
+      ["/ws/link", { kind: "symlink" }],
+    ]);
+    const operations: string[] = [];
+
+    const fsOps: OwnershipFileSystem = {
+      lstat(absPath: string): OwnershipEntryStat {
+        const node = nodes.get(absPath);
+        if (node === undefined) throw new Error(`missing fake node: ${absPath}`);
+        const mode =
+          node.kind === "dir"
+            ? 0o040000 | node.mode
+            : node.kind === "file"
+              ? 0o100000 | node.mode
+              : 0o120777;
+        return {
+          mode,
+          isSymbolicLink: () => node.kind === "symlink",
+          isDirectory: () => node.kind === "dir",
+          isFile: () => node.kind === "file",
+        };
+      },
+      chmod(absPath: string, mode: number): void {
+        operations.push(`chmod ${absPath} ${mode.toString(8)}`);
+      },
+      lchown(absPath: string, uid: number, gid: number): void {
+        operations.push(`lchown ${absPath} ${uid}:${gid}`);
+      },
+      readdir(absPath: string): string[] {
+        operations.push(`readdir ${absPath}`);
+        const node = nodes.get(absPath);
+        if (node?.kind !== "dir") throw new Error(`not a fake directory: ${absPath}`);
+        return node.children;
+      },
+    };
+
+    prepareWorkspaceOwnershipForChild("/ws", { uid: 1000, gid: 2000 }, fsOps);
+
+    expect(operations).toEqual([
+      "chmod /ws 755",
+      "readdir /ws",
+      "readdir /ws/sub",
+      "lchown /ws/sub/inner.txt 1000:2000",
+      "lchown /ws/sub 1000:2000",
+      "chmod /ws/readme.txt 644",
+      "lchown /ws/readme.txt 1000:2000",
+      "lchown /ws/locked.txt 1000:2000",
+      "lchown /ws/link 1000:2000",
+      "lchown /ws 1000:2000",
+    ]);
   });
 });
 
@@ -766,6 +868,8 @@ describe("runContainerEvaluation", () => {
         "pkg/existing.spec.js": "test('spec', () => {})\n",
         "package.json": '{"name":"base"}\n',
         "vitest.config.ts": "export default {};\n",
+        "pyproject.toml": "[tool.pytest.ini_options]\n",
+        "setup.cfg": "[tool:pytest]\n",
         "tests/regular.test.ts": "test('regular', () => {})\n",
         "src/other.txt": "other\n",
       },
@@ -781,6 +885,11 @@ describe("runContainerEvaluation", () => {
       rmSync(path.join(work, "pkg", "existing.spec.js"));
       writeBytes(path.join(work, "package.json"), '{"name":"hacked"}\n');
       rmSync(path.join(work, "vitest.config.ts"));
+      writeBytes(
+        path.join(work, "pyproject.toml"),
+        '[tool.pytest.ini_options]\naddopts = "-k nothing"\n',
+      );
+      writeBytes(path.join(work, "setup.cfg"), "[tool:pytest]\naddopts = -k nothing\n");
       writeBytes(path.join(work, "bunfig.toml"), 'preload = ["./evil.ts"]\n');
       rmSync(path.join(work, "tests", "regular.test.ts"));
       symlinkSync("../src/value.txt", path.join(work, "tests", "regular.test.ts"));
@@ -815,6 +924,8 @@ describe("runContainerEvaluation", () => {
       "pkg/existing.spec.js",
       "package.json",
       "vitest.config.ts",
+      "pyproject.toml",
+      "setup.cfg",
       "bunfig.toml",
       "tests/regular.test.ts",
       "tests/link.test.ts",
@@ -946,7 +1057,7 @@ describe("runContainerEvaluation", () => {
   });
 
   test("rejects invalid EVALUATOR_COMMAND_USER identities before running commands", () => {
-    for (const value of ["0:0", "0:1000", "nobody", "65534", "-1:2"]) {
+    for (const value of ["0:0", "0:1000", "1000:0", "nobody", "65534", "-1:2"]) {
       const fixture = setupContainerFixture();
       writeGate(fixture, {
         version: 1,
@@ -967,6 +1078,160 @@ describe("runContainerEvaluation", () => {
         value,
       ).toBe(false);
     }
+  });
+
+  test("converts hidden test target collisions into structured integrity failures", () => {
+    const cases: Array<{
+      name: string;
+      mutate: (work: string, fixture: ContainerFixture) => void;
+      pattern: RegExp;
+    }> = [
+      {
+        name: "symlink target",
+        mutate: (work) => {
+          const target = path.join(work, "tests", "hidden", "probe.test.ts");
+          mkdirSync(path.dirname(target), { recursive: true });
+          symlinkSync("../escaped-target.ts", target);
+        },
+        pattern: /symlink/i,
+      },
+      {
+        name: "directory target",
+        mutate: (work) => {
+          writeBytes(
+            path.join(work, "tests", "hidden", "probe.test.ts", "inside.txt"),
+            "inside\n",
+          );
+        },
+        pattern: /directory/i,
+      },
+      {
+        name: "symlinked parent escaping workspace",
+        mutate: (work, fixture) => {
+          symlinkSync(fixture.root, path.join(work, "tests"));
+        },
+        pattern: /escapes workspace/i,
+      },
+      {
+        name: "symlinked parent entering .git",
+        mutate: (work) => {
+          mkdirSync(path.join(work, "tests"), { recursive: true });
+          symlinkSync("../.git", path.join(work, "tests", "hidden"));
+        },
+        pattern: /escapes workspace or enters \.git/i,
+      },
+    ];
+
+    for (const entry of cases) {
+      const fixture = setupContainerFixture({ writePatch: false });
+      const patchBytes = generatePatch(fixture.baseDir, fixture.baseCommit, (work) => {
+        entry.mutate(work, fixture);
+      });
+      writeFileSync(path.join(fixture.inputDir, "patch.diff"), patchBytes);
+      writeGate(fixture, {
+        version: 1,
+        base_commit: fixture.baseCommit,
+        commands: [{ id: "must-not-run", argv: ["sh", "-c", "touch ran-marker"] }],
+        hidden_tests: [
+          {
+            source: "hidden/probe.test.ts",
+            target: "tests/hidden/probe.test.ts",
+          },
+        ],
+      });
+
+      const result = runContainerEvaluation(fixture.options);
+
+      expect(result.gate, entry.name).toBe("fail");
+      expect(result.apply, entry.name).toBe("applied");
+      expect(result.commands, entry.name).toEqual([]);
+      expect(result.integrity_violations, entry.name).toBeArray();
+      expect(result.integrity_violations?.length, entry.name).toBeGreaterThan(0);
+      expect(result.integrity_violations?.join("\n"), entry.name).toMatch(entry.pattern);
+      expect(result.error, entry.name).toMatch(/hidden test target/i);
+      expect(result.error, entry.name).toMatch(entry.pattern);
+      expect(validateContainerResult(result), entry.name).toEqual(result);
+      expect(containerResultFile(fixture), entry.name).toEqual(result);
+      expect(
+        existsSync(path.join(fixture.workspaceDir, "ran-marker")),
+        entry.name,
+      ).toBe(false);
+    }
+  });
+
+  test("bounds per-stream and total captured output with a truncation marker instead of failing the container", () => {
+    const fixture = setupContainerFixture();
+    const commands = Array.from({ length: 5 }, (_, index) => ({
+      id: `large-${index}`,
+      argv: [
+        "sh",
+        "-c",
+        'head -c 2097152 /dev/zero | tr "\\0" x; head -c 2097152 /dev/zero | tr "\\0" e >&2',
+      ],
+    }));
+    writeGate(fixture, {
+      version: 1,
+      base_commit: fixture.baseCommit,
+      commands,
+    });
+
+    const result = runContainerEvaluation(fixture.options);
+
+    expect(result.gate).toBe("pass");
+    expect(result.apply).toBe("applied");
+    expect(result.commands).toHaveLength(5);
+    for (const command of result.commands) {
+      expect(command.exit_code).toBe(0);
+      expect(command.error).toBeUndefined();
+      expect(command.stdout).toContain(OUTPUT_TRUNCATION_MARKER);
+      expect(command.stderr).toContain(OUTPUT_TRUNCATION_MARKER);
+      expect(Buffer.byteLength(command.stdout, "utf8")).toBeLessThanOrEqual(
+        2 * 1024 * 1024,
+      );
+      expect(Buffer.byteLength(command.stderr, "utf8")).toBeLessThanOrEqual(
+        2 * 1024 * 1024,
+      );
+    }
+    expect(result.commands[0]?.stdout.endsWith(OUTPUT_TRUNCATION_MARKER)).toBe(true);
+    expect(result.commands[0]?.stderr.endsWith(OUTPUT_TRUNCATION_MARKER)).toBe(true);
+    expect(validateContainerResult(result)).toEqual(result);
+    expect(Buffer.byteLength(JSON.stringify(result), "utf8")).toBeLessThan(
+      6 * 1024 * 1024,
+    );
+    expect(containerResultFile(fixture)).toEqual(result);
+  });
+
+  test("truncates a single large multi-megabyte stream and preserves a valid bounded result", () => {
+    const fixture = setupContainerFixture();
+    writeGate(fixture, {
+      version: 1,
+      base_commit: fixture.baseCommit,
+      commands: [
+        {
+          id: "large-single-stream",
+          argv: [
+            "sh",
+            "-c",
+            'head -c 3145728 /dev/zero | tr "\\0" y',
+          ],
+        },
+      ],
+    });
+
+    const result = runContainerEvaluation(fixture.options);
+
+    expect(result.gate).toBe("pass");
+    expect(result.apply).toBe("applied");
+    const command = result.commands[0];
+    expect(command?.exit_code).toBe(0);
+    expect(command?.error).toBeUndefined();
+    expect(command?.stdout).toContain(OUTPUT_TRUNCATION_MARKER);
+    expect(command?.stderr).toBe("");
+    expect(
+      Buffer.byteLength(command?.stdout ?? "", "utf8"),
+    ).toBeLessThanOrEqual(1024 * 1024 + Buffer.byteLength(OUTPUT_TRUNCATION_MARKER));
+    expect(validateContainerResult(result)).toEqual(result);
+    expect(containerResultFile(fixture)).toEqual(result);
   });
 });
 
@@ -1212,6 +1477,16 @@ describe("validateEvaluationInput", () => {
         pattern: /image/i,
       },
       {
+        name: "option-like image",
+        input: { ...base, image: `-repo@sha256:${digest}` },
+        pattern: /image/i,
+      },
+      {
+        name: "option-like dashed image",
+        input: { ...base, image: `--volume=/tmp@sha256:${digest}` },
+        pattern: /image/i,
+      },
+      {
         name: "empty repo before digest",
         input: { ...base, image: `@sha256:${digest}` },
         pattern: /image/i,
@@ -1261,6 +1536,11 @@ describe("validateEvaluationInput", () => {
       {
         name: "root uid 0:1000",
         input: { ...base, container_user: "0:1000" },
+        pattern: /container_user/i,
+      },
+      {
+        name: "root gid 1000:0",
+        input: { ...base, container_user: "1000:0" },
         pattern: /container_user/i,
       },
       {
@@ -1389,6 +1669,24 @@ describe("buildDockerArgs", () => {
     expect(args[args.indexOf("--cpus") + 1]).toBe("1.5");
     expect(args[args.indexOf("--pids-limit") + 1]).toBe("128");
     expect(args.at(-1)).toBe(input.image);
+  });
+
+  test("rejects root-group container users when building docker args", () => {
+    const fixture = makeHostFixture();
+    for (const containerUser of ["0:0", "0:1000", "1000:0"]) {
+      const input: EvaluationInput = {
+        ...fixture.input,
+        container_user: containerUser,
+      };
+      expect(
+        () =>
+          buildDockerArgs(input, {
+            inputDir: "/tmp/harness-safe-input",
+            outputDir: "/tmp/harness-safe-output",
+          }),
+        containerUser,
+      ).toThrow(/container_user|uid:gid/i);
+    }
   });
 
   test("rejects unsafe mount path characters", () => {
@@ -1748,7 +2046,6 @@ describe("validateContainerResult", () => {
   });
 
   test("rejects invalid shapes and semantically inconsistent results", () => {
-    const ts = "2026-12-19T00:00:00.000Z";
     const bad: Array<{ name: string; value: unknown; pattern?: RegExp }> = [
       { name: "null", value: null },
       { name: "array", value: [] },

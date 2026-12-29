@@ -82,6 +82,16 @@ interface ValidatedGate {
 
 const GIT_MAX_BUFFER = 256 * 1024 * 1024;
 
+/** Hard per-stream capture ceiling for spawnSync; larger output terminates the command. */
+const COMMAND_OUTPUT_SPAWN_LIMIT_BYTES = 16 * 1024 * 1024;
+/** Maximum UTF-8 bytes retained per stdout or stderr stream in the result. */
+const COMMAND_OUTPUT_STREAM_LIMIT_BYTES = 1024 * 1024;
+/** Shared serialized JSON budget for all captured stdout/stderr in the result. */
+const RESULT_OUTPUT_TOTAL_LIMIT_BYTES = 4 * 1024 * 1024;
+/** Appended to stdout/stderr when output is truncated to stay below result limits.
+ *  Truncation alone does not fail a command unless the hard capture limit terminated it. */
+export const OUTPUT_TRUNCATION_MARKER = "\n[evaluator: output truncated]\n";
+
 const TEST_DIR_SEGMENTS = new Set(["tests", "test", "__tests__", "spec"]);
 
 const TEST_INFRA_BASENAMES = new Set([
@@ -101,6 +111,8 @@ const TEST_INFRA_BASENAMES = new Set([
   "Pipfile.lock",
   "Gemfile.lock",
   "pytest.ini",
+  "pyproject.toml",
+  "setup.cfg",
   "conftest.py",
   "tox.ini",
   ".gitlab-ci.yml",
@@ -120,10 +132,31 @@ const TEST_INFRA_PREFIXES = [
 const COMMAND_USER_PATTERN = /^([0-9]+):([0-9]+)$/;
 const DEFAULT_COMMAND_USER = "65534:65534";
 
-interface CommandIdentity {
+export interface CommandIdentity {
   uid: number;
   gid: number;
 }
+
+export interface OwnershipEntryStat {
+  mode: number;
+  isSymbolicLink(): boolean;
+  isDirectory(): boolean;
+  isFile(): boolean;
+}
+
+export interface OwnershipFileSystem {
+  lstat(absPath: string): OwnershipEntryStat;
+  lchown(absPath: string, uid: number, gid: number): void;
+  chmod(absPath: string, mode: number): void;
+  readdir(absPath: string): string[];
+}
+
+const realOwnershipFileSystem: OwnershipFileSystem = {
+  lstat: (absPath) => lstatSync(absPath),
+  lchown: (absPath, uid, gid) => lchownSync(absPath, uid, gid),
+  chmod: (absPath, mode) => chmodSync(absPath, mode),
+  readdir: (absPath) => readdirSync(absPath),
+};
 
 interface IntegrityEntry {
   kind: "file" | "symlink" | "other";
@@ -313,7 +346,8 @@ function parseCommandIdentity(env: Record<string, string | undefined>): CommandI
     if (
       Number.isSafeInteger(uid) &&
       Number.isSafeInteger(gid) &&
-      uid !== 0
+      uid !== 0 &&
+      gid !== 0
     ) {
       return { uid, gid };
     }
@@ -402,23 +436,35 @@ function restrictHiddenSourcesForNonRoot(config: ValidatedGate): void {
   }
 }
 
-function prepareWorkspaceOwnershipForChild(
+export function prepareWorkspaceOwnershipForChild(
   workspaceRoot: string,
   identity: CommandIdentity,
+  fsOps: OwnershipFileSystem = realOwnershipFileSystem,
 ): void {
+  // Post-order traversal: while entries are still root-owned, add owner access
+  // bits and read children first, then chown bottom-up. The child process has
+  // CAP_CHOWN/SETUID/SETGID but no CAP_FOWNER/CAP_DAC_OVERRIDE, so chowning
+  // before chmod/readdir would make them fail with EACCES. Symlinks are chowned
+  // without following or chmodding their targets.
   const visit = (absPath: string): void => {
-    const stat = lstatSync(absPath);
-    lchownSync(absPath, identity.uid, identity.gid);
-    if (stat.isSymbolicLink()) return;
+    const stat = fsOps.lstat(absPath);
+    if (stat.isSymbolicLink()) {
+      fsOps.lchown(absPath, identity.uid, identity.gid);
+      return;
+    }
     if (stat.isDirectory()) {
       const mode = stat.mode & 0o7777;
-      if ((mode & 0o700) !== 0o700) chmodSync(absPath, mode | 0o700);
-      for (const name of readdirSync(absPath)) {
+      if ((mode & 0o700) !== 0o700) fsOps.chmod(absPath, mode | 0o700);
+      for (const name of fsOps.readdir(absPath)) {
         visit(path.join(absPath, name));
       }
+      fsOps.lchown(absPath, identity.uid, identity.gid);
     } else if (stat.isFile()) {
       const mode = stat.mode & 0o7777;
-      if ((mode & 0o600) !== 0o600) chmodSync(absPath, mode | 0o600);
+      if ((mode & 0o600) !== 0o600) fsOps.chmod(absPath, mode | 0o600);
+      fsOps.lchown(absPath, identity.uid, identity.gid);
+    } else {
+      fsOps.lchown(absPath, identity.uid, identity.gid);
     }
   };
   visit(workspaceRoot);
@@ -426,6 +472,83 @@ function prepareWorkspaceOwnershipForChild(
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+interface OutputBudget {
+  remainingSerializedBytes: number;
+}
+
+function serializedJsonContentBytes(text: string): number {
+  return Buffer.byteLength(JSON.stringify(text), "utf8") - 2;
+}
+
+function truncateTextToRawByteLimit(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+  let low = 0;
+  let high = text.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (Buffer.byteLength(text.slice(0, mid), "utf8") <= maxBytes) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return text.slice(0, low);
+}
+
+function truncateTextToSerializedLimit(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  if (serializedJsonContentBytes(text) <= maxBytes) return text;
+  const rawBound = truncateTextToRawByteLimit(text, maxBytes);
+  if (serializedJsonContentBytes(rawBound) <= maxBytes) return rawBound;
+  let low = 0;
+  let high = rawBound.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (serializedJsonContentBytes(rawBound.slice(0, mid)) <= maxBytes) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return rawBound.slice(0, low);
+}
+
+function boundCapturedOutput(
+  raw: string,
+  budget: OutputBudget,
+): { text: string; truncated: boolean } {
+  const exceedsStreamLimit =
+    Buffer.byteLength(raw, "utf8") > COMMAND_OUTPUT_STREAM_LIMIT_BYTES;
+  let candidate = exceedsStreamLimit
+    ? truncateTextToRawByteLimit(raw, COMMAND_OUTPUT_STREAM_LIMIT_BYTES)
+    : raw;
+  let truncated = exceedsStreamLimit;
+  const remaining = Math.max(0, budget.remainingSerializedBytes);
+  const markerBytes = serializedJsonContentBytes(OUTPUT_TRUNCATION_MARKER);
+  if (serializedJsonContentBytes(candidate) > remaining) {
+    truncated = true;
+    candidate = truncateTextToSerializedLimit(
+      candidate,
+      Math.max(0, remaining - markerBytes),
+    );
+  } else if (
+    truncated &&
+    serializedJsonContentBytes(candidate) > Math.max(0, remaining - markerBytes)
+  ) {
+    candidate = truncateTextToSerializedLimit(
+      candidate,
+      Math.max(0, remaining - markerBytes),
+    );
+  }
+  const text = truncated ? `${candidate}${OUTPUT_TRUNCATION_MARKER}` : candidate;
+  budget.remainingSerializedBytes = Math.max(
+    0,
+    remaining - serializedJsonContentBytes(text),
+  );
+  return { text, truncated };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -627,27 +750,90 @@ function minimalEnvironment(envSource: Record<string, string | undefined>): Reco
   return env;
 }
 
+class HiddenTestTargetViolationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "HiddenTestTargetViolationError";
+  }
+}
+
+function assertHiddenTargetParentInsideWorkspace(
+  workspaceRoot: string,
+  parent: string,
+  targetLabel: string,
+): void {
+  const realWorkspace = realpathSync(workspaceRoot);
+  const checkContained = (realParent: string): void => {
+    const parentRel = path.relative(realWorkspace, realParent);
+    if (
+      parentRel === ".." ||
+      parentRel.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(parentRel) ||
+      hasGitSegment(parentRel)
+    ) {
+      throw new HiddenTestTargetViolationError(
+        `hidden_tests target escapes workspace or enters .git: ${targetLabel}`,
+      );
+    }
+  };
+
+  // Validate the deepest existing ancestor before recursive mkdir so an agent
+  // symlink cannot cause directory creation outside the workspace.
+  let ancestor = parent;
+  while (lstatIfExists(ancestor) === undefined) {
+    const next = path.dirname(ancestor);
+    if (next === ancestor) break;
+    ancestor = next;
+  }
+  if (lstatIfExists(ancestor) !== undefined) {
+    let realAncestor: string;
+    try {
+      realAncestor = realpathSync(ancestor);
+    } catch (error) {
+      throw new HiddenTestTargetViolationError(
+        `hidden_tests target parent cannot be resolved: ${targetLabel} (${messageOf(error)})`,
+      );
+    }
+    checkContained(realAncestor);
+  }
+
+  try {
+    mkdirSync(parent, { recursive: true });
+  } catch (error) {
+    throw new HiddenTestTargetViolationError(
+      `hidden_tests target parent cannot be created: ${targetLabel} (${messageOf(error)})`,
+    );
+  }
+  let realParent: string;
+  try {
+    realParent = realpathSync(parent);
+  } catch (error) {
+    throw new HiddenTestTargetViolationError(
+      `hidden_tests target parent cannot be resolved: ${targetLabel} (${messageOf(error)})`,
+    );
+  }
+  checkContained(realParent);
+}
+
 function copyHiddenTest(copy: ValidatedHiddenCopy, workspaceRoot: string): void {
   const parent = path.dirname(copy.targetPath);
-  mkdirSync(parent, { recursive: true });
-  const realWorkspace = realpathSync(workspaceRoot);
-  const realParent = realpathSync(parent);
-  const parentRel = path.relative(realWorkspace, realParent);
-  if (
-    parentRel === ".." ||
-    parentRel.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(parentRel) ||
-    hasGitSegment(parentRel)
-  ) {
-    throw new Error(`hidden_tests target escapes workspace or enters .git: ${copy.targetLabel}`);
-  }
+  assertHiddenTargetParentInsideWorkspace(workspaceRoot, parent, copy.targetLabel);
   const existingLstat = lstatIfExists(copy.targetPath);
   if (existingLstat !== undefined) {
     if (existingLstat.isSymbolicLink()) {
-      throw new Error(`hidden_tests target must not be a symlink: ${copy.targetLabel}`);
+      throw new HiddenTestTargetViolationError(
+        `hidden_tests target must not be a symlink: ${copy.targetLabel}`,
+      );
     }
     if (existingLstat.isDirectory()) {
-      throw new Error(`hidden_tests target is a directory: ${copy.targetLabel}`);
+      throw new HiddenTestTargetViolationError(
+        `hidden_tests target is a directory: ${copy.targetLabel}`,
+      );
+    }
+    if (!existingLstat.isFile()) {
+      throw new HiddenTestTargetViolationError(
+        `hidden_tests target must be a regular file: ${copy.targetLabel}`,
+      );
     }
   }
   copyFileSync(copy.sourcePath, copy.targetPath);
@@ -801,8 +987,27 @@ export function runContainerEvaluation(options?: {
     assertRootHiddenSourceProtection(config, evaluatorDir);
   }
 
-  for (const hiddenCopy of config.hiddenTests) {
-    copyHiddenTest(hiddenCopy, workspaceDir);
+  try {
+    for (const hiddenCopy of config.hiddenTests) {
+      copyHiddenTest(hiddenCopy, workspaceDir);
+    }
+  } catch (error) {
+    if (!(error instanceof HiddenTestTargetViolationError)) throw error;
+    const endedMs = Math.max(startedMs, Date.now());
+    const violation = error.message;
+    const hiddenTargetFailed: ContainerResult = {
+      version: 1,
+      gate: "fail",
+      apply: "applied",
+      base_commit: config.base_commit,
+      commands: [],
+      started_at: startedAt,
+      ended_at: new Date(endedMs).toISOString(),
+      duration_ms: endedMs - startedMs,
+      error: `hidden test target violation: ${violation}`,
+      integrity_violations: [violation],
+    };
+    return persistResult(hiddenTargetFailed);
   }
 
   if (isRoot) {
@@ -812,6 +1017,9 @@ export function runContainerEvaluation(options?: {
   }
 
   const commandResults: ContainerCommandResult[] = [];
+  const outputBudget: OutputBudget = {
+    remainingSerializedBytes: RESULT_OUTPUT_TOTAL_LIMIT_BYTES,
+  };
   for (const command of config.commands) {
     const program = command.argv[0];
     if (program === undefined) {
@@ -824,12 +1032,35 @@ export function runContainerEvaluation(options?: {
       cwd: command.cwdPath,
       env: minimalEnv,
       encoding: "utf8",
-      maxBuffer: GIT_MAX_BUFFER,
+      maxBuffer: COMMAND_OUTPUT_SPAWN_LIMIT_BYTES,
       ...(isRoot
         ? { uid: commandIdentity.uid, gid: commandIdentity.gid }
         : {}),
     });
     const commandEndMs = Math.max(commandStartMs, Date.now());
+    let captureExceeded = false;
+    let spawnError: string | undefined;
+    if (result.error !== undefined) {
+      const code = (result.error as NodeJS.ErrnoException).code;
+      if (code === "ENOBUFS") {
+        captureExceeded = true;
+      } else {
+        spawnError = result.error.message;
+      }
+    }
+    const stdout = boundCapturedOutput(
+      typeof result.stdout === "string" ? result.stdout : "",
+      outputBudget,
+    );
+    const stderr = boundCapturedOutput(
+      typeof result.stderr === "string" ? result.stderr : "",
+      outputBudget,
+    );
+    let stdoutText = stdout.text;
+    let stderrText = stderr.text;
+    if (captureExceeded && !stdout.truncated && !stderr.truncated) {
+      stderrText = `${stderrText}${OUTPUT_TRUNCATION_MARKER}`;
+    }
     const record: ContainerCommandResult = {
       id: command.id,
       argv: [...command.argv],
@@ -837,11 +1068,13 @@ export function runContainerEvaluation(options?: {
       started_at: commandStartedAt,
       ended_at: new Date(commandEndMs).toISOString(),
       duration_ms: commandEndMs - commandStartMs,
-      stdout: typeof result.stdout === "string" ? result.stdout : "",
-      stderr: typeof result.stderr === "string" ? result.stderr : "",
+      stdout: stdoutText,
+      stderr: stderrText,
     };
-    if (result.error !== undefined) {
-      record.error = result.error.message;
+    if (spawnError !== undefined) {
+      record.error = spawnError;
+    } else if (captureExceeded) {
+      record.error = "command output truncated: exceeded evaluator capture limit";
     }
     commandResults.push(record);
   }

@@ -126,15 +126,33 @@ export function createWorktreePatch(input: {
   if (typeof baseCommit !== "string" || baseCommit.trim() === "") {
     throw new Error("baseCommit must be a non-empty commit reference");
   }
+  if (baseCommit.startsWith("-")) {
+    throw new Error(
+      `baseCommit must be a commit reference that does not start with "-": ${JSON.stringify(
+        baseCommit,
+      )}`,
+    );
+  }
 
+  let resolvedBaseCommit: string;
   try {
-    runGitText(worktree, ["rev-parse", "--verify", `${baseCommit}^{commit}`]);
+    resolvedBaseCommit = runGitText(worktree, [
+      "rev-parse",
+      "--verify",
+      "--end-of-options",
+      `${baseCommit}^{commit}`,
+    ]).trim();
   } catch (error) {
     const stderr = stderrOf(error);
     throw new Error(
       `baseCommit ${JSON.stringify(baseCommit)} does not resolve to a commit in ${worktree}${
         stderr === "" ? "" : `: ${stderr}`
       }`,
+    );
+  }
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(resolvedBaseCommit)) {
+    throw new Error(
+      `baseCommit ${JSON.stringify(baseCommit)} does not resolve to a full commit OID in ${worktree}`,
     );
   }
 
@@ -145,7 +163,7 @@ export function createWorktreePatch(input: {
     runGitText(worktree, ["add", "-A"], env);
 
     const basePaths = new Set(
-      runGitText(worktree, ["ls-tree", "-r", "--name-only", "-z", baseCommit])
+      runGitText(worktree, ["ls-tree", "-r", "--name-only", "-z", resolvedBaseCommit])
         .split("\0")
         .filter((entry) => entry !== ""),
     );
@@ -171,7 +189,7 @@ export function createWorktreePatch(input: {
         "--binary",
         "--full-index",
         "--no-color",
-        baseCommit,
+        resolvedBaseCommit,
         treeHash,
       ]),
     );

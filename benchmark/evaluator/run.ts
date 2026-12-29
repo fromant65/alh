@@ -68,7 +68,7 @@ export interface DockerRunner {
   remove?(containerName: string): void;
 }
 
-const IMAGE_DIGEST_PATTERN = /^[^\s@]+@sha256:[a-f0-9]{64}$/;
+const IMAGE_DIGEST_PATTERN = /^[^\s@-][^\s@]*@sha256:[a-f0-9]{64}$/;
 const CONTAINER_USER_PATTERN = /^([0-9]+):([0-9]+)$/;
 const INPUT_FIELDS = new Set([
   "version",
@@ -104,7 +104,8 @@ function isValidContainerUser(value: string): boolean {
   return (
     Number.isSafeInteger(uid) &&
     Number.isSafeInteger(gid) &&
-    uid !== 0
+    uid !== 0 &&
+    gid !== 0
   );
 }
 
@@ -135,6 +136,7 @@ export function validateEvaluationInput(input: unknown): EvaluationInput {
 
   if (
     typeof input.image !== "string" ||
+    input.image.startsWith("-") ||
     /\s/.test(input.image) ||
     !IMAGE_DIGEST_PATTERN.test(input.image)
   ) {

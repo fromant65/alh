@@ -26,11 +26,29 @@ export interface ModelsLockModel {
   [key: string]: unknown;
 }
 
+export interface ModelsLockCatalogMetadata {
+  status?: string;
+  source?: string;
+  fetched_at?: string;
+  attempted_at?: string;
+  last_attempt_at?: string;
+  url?: string;
+  endpoint?: string;
+  snapshot?: string;
+  error?: string;
+  errors?: string[];
+  [key: string]: unknown;
+}
+
 export interface ModelsLockProvider {
   status?: string;
   source?: string;
   fetched_at?: string;
+  last_attempt_at?: string;
+  endpoint?: string;
   error?: string;
+  errors?: string[];
+  catalog?: ModelsLockCatalogMetadata;
   models?: ModelsLockModel[];
   [key: string]: unknown;
 }
@@ -123,6 +141,52 @@ function optionalObjectField(
   return { ok: true, value };
 }
 
+function optionalStringArrayField(
+  record: Record<string, unknown>,
+  key: string,
+  label: string,
+):
+  | { ok: true; value: string[] | undefined }
+  | { ok: false; error: string } {
+  const value = record[key];
+  if (value === undefined) return { ok: true, value: undefined };
+  if (!Array.isArray(value)) {
+    return { ok: false, error: `${label}.${key} must be an array of strings` };
+  }
+  for (const item of value) {
+    if (typeof item !== "string") {
+      return { ok: false, error: `${label}.${key} must be an array of strings` };
+    }
+  }
+  return { ok: true, value: value as string[] };
+}
+
+function validateCatalogMetadata(
+  value: unknown,
+  label: string,
+): { ok: true } | { ok: false; error: string } {
+  if (!isPlainObject(value)) {
+    return { ok: false, error: `${label} must be an object` };
+  }
+  for (const key of [
+    "status",
+    "source",
+    "fetched_at",
+    "attempted_at",
+    "last_attempt_at",
+    "url",
+    "endpoint",
+    "snapshot",
+    "error",
+  ]) {
+    const checked = optionalStringField(value, key, label);
+    if (!checked.ok) return checked;
+  }
+  const errors = optionalStringArrayField(value, "errors", label);
+  if (!errors.ok) return errors;
+  return { ok: true };
+}
+
 function validateLockModel(
   value: unknown,
   providerId: string,
@@ -192,8 +256,25 @@ function validateLockDocument(
     if (!isPlainObject(providerEntry)) {
       return { ok: false, error: `${providerLabel} must be an object` };
     }
-    for (const key of ["status", "source", "fetched_at", "error"]) {
+    for (const key of [
+      "status",
+      "source",
+      "fetched_at",
+      "last_attempt_at",
+      "endpoint",
+      "error",
+    ]) {
       const checked = optionalStringField(providerEntry, key, providerLabel);
+      if (!checked.ok) return checked;
+    }
+    const errors = optionalStringArrayField(providerEntry, "errors", providerLabel);
+    if (!errors.ok) return errors;
+    const catalogField = providerEntry["catalog"];
+    if (catalogField !== undefined) {
+      const checked = validateCatalogMetadata(
+        catalogField,
+        `${providerLabel}.catalog`,
+      );
       if (!checked.ok) return checked;
     }
     const models = providerEntry["models"];

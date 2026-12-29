@@ -15,6 +15,7 @@ import {
   type SetRoleInput,
 } from "../config/management";
 import { isHarnessProfileId } from "../config/profiles";
+import { refreshModels } from "../config/model-discovery";
 import {
   readModelsLock,
   resolveModelsCatalog,
@@ -226,6 +227,22 @@ function runValidateConfigCommand(args: readonly string[]): number {
   return 0;
 }
 
+async function runRefreshModelsCommand(
+  args: readonly string[],
+): Promise<number> {
+  const parsed = parseConfigArgs(args, ["--core"], ["--dry-run"]);
+  if (parsed.positionals.length > 0) {
+    throw new Error(`unexpected argument: ${parsed.positionals[0]}`);
+  }
+  const coreDir = resolveCoreDir(parsed.values["--core"]);
+  const result = await refreshModels({
+    coreDir,
+    dryRun: parsed.switches.has("--dry-run"),
+  });
+  writeJson(result);
+  return 0;
+}
+
 function runSetRoleCommand(args: readonly string[]): number {
   const parsed = parseConfigArgs(
     args,
@@ -419,7 +436,9 @@ function runSetProfileModelCommand(args: readonly string[]): number {
   return 0;
 }
 
-export function runConfigCommand(args: readonly string[]): number {
+export function runConfigCommand(
+  args: readonly string[],
+): number | Promise<number> {
   const subcommand = args[0];
   const rest = args.slice(1);
 
@@ -439,6 +458,9 @@ export function runConfigCommand(args: readonly string[]): number {
   }
   if (subcommand === "resolved-models") {
     return runResolvedModelsCommand(rest);
+  }
+  if (subcommand === "refresh-models") {
+    return runRefreshModelsCommand(rest);
   }
   if (subcommand === "validate") {
     return runValidateConfigCommand(rest);

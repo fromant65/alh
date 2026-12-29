@@ -20,7 +20,7 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function dispatch(argv: readonly string[]): number {
+async function dispatch(argv: readonly string[]): Promise<number> {
   const command = argv[0];
   if (command === "--help" || command === "-h" || command === "help") {
     process.stdout.write(USAGE);
@@ -31,7 +31,7 @@ function dispatch(argv: readonly string[]): number {
     return 2;
   }
   if (command === "config") {
-    return runConfigCommand(argv.slice(1));
+    return await runConfigCommand(argv.slice(1));
   }
 
   const subcommand = argv[1];
@@ -64,9 +64,13 @@ function dispatch(argv: readonly string[]): number {
   return 2;
 }
 
-try {
-  process.exitCode = dispatch(process.argv.slice(2));
-} catch (error) {
-  process.stderr.write(`error: ${messageOf(error)}\n`);
-  process.exitCode = 1;
+async function main(): Promise<void> {
+  try {
+    process.exitCode = await dispatch(process.argv.slice(2));
+  } catch (error) {
+    process.stderr.write(`error: ${messageOf(error)}\n`);
+    process.exitCode = 1;
+  }
 }
+
+void main();

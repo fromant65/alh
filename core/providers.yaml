@@ -43,6 +43,9 @@ providers:
         - capabilities
         - cost
       fallback: limits_fallback
+      catalog:
+        url: https://opencode.ai/inference/go/v1/models
+        snapshot: catalog/go.catalog.json
     health:
       method: adapter_auth_status
       status: TODO

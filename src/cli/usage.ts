@@ -38,6 +38,9 @@ commands:
                           print parsed models.yaml as JSON
   config resolved-models [--core <dir>]
                           print merged configured and lock-discovered models as JSON
+  config refresh-models [--core <dir>] [--dry-run]
+                          explicitly discover provider models and atomically update models.lock
+                          (no implicit network/model access; --dry-run probes without writing)
   config providers [--core <dir>]
                           print parsed providers.yaml as JSON
   config profiles [--core <dir>]

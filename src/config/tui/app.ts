@@ -11,6 +11,19 @@ import {
   type SetProviderEnabledInput,
 } from "../management";
 import {
+  refreshModels as defaultRefreshModels,
+  type RefreshModelsResult,
+} from "../model-discovery";
+import {
+  readModelsLock,
+  resolveModelsCatalog,
+  type ModelsLockProvider,
+  type ModelsLockState,
+  type ResolvedModel,
+  type ResolvedModelOrigin,
+  type ResolvedProviderStatus,
+} from "../models-lock";
+import {
   HARNESS_PROFILE_IDS,
   isHarnessProfileId,
   type HarnessProfileId,
@@ -22,8 +35,13 @@ import {
 } from "../validation";
 import { bodyRowsFor, renderFrame, wrapToWidth, type LineStyle, type RenderLine } from "./renderer";
 
+export type ConfigTuiRefreshModels = (options: {
+  coreDir: string;
+}) => Promise<RefreshModelsResult> | RefreshModelsResult;
+
 export interface CreateConfigTuiOptions {
   coreDir: string;
+  refreshModels?: ConfigTuiRefreshModels | undefined;
 }
 
 export interface ConfigTuiRenderOptions {
@@ -35,6 +53,7 @@ export interface ConfigTuiApp {
   handleKey(key: string): void;
   render(options?: ConfigTuiRenderOptions): string;
   shouldExit(): boolean;
+  onUpdate(listener: () => void): () => void;
 }
 
 type Screen =
@@ -45,6 +64,8 @@ type Screen =
   | "fallbacks-checklist"
   | "models"
   | "model-edit"
+  | "model-detail"
+  | "refresh-confirm"
   | "profiles"
   | "profile-edit"
   | "profile-model-picker"
@@ -64,11 +85,19 @@ interface RoleEntry {
 interface ModelEntry {
   id: string;
   provider: string;
+  providerModelId: string;
+  displayName: string;
+  tierHint: string;
   locality: string;
+  dataClass: string;
   compaction: string;
   fallbacks: string[];
   status: string;
   profile: string;
+  origin: ResolvedModelOrigin;
+  inConfig: boolean;
+  inLock: boolean;
+  resolved: ResolvedModel;
 }
 
 interface ProfileEntry {
@@ -84,6 +113,14 @@ interface ProviderEntry {
   locality: string;
   dataClass: string;
   status: string;
+  cacheStatus: string;
+  cacheSource: string;
+  fetchedAt: string;
+  lastAttemptAt: string;
+  errors: string[];
+  observations: string;
+  modelCount: number;
+  cloud: boolean;
 }
 
 interface LoadedData {
@@ -92,6 +129,7 @@ interface LoadedData {
   providers: ProviderEntry[];
   profiles: ProfileEntry[];
   activeProfile: string;
+  lockState: ModelsLockState;
 }
 
 type PendingPreview =
@@ -173,6 +211,154 @@ function arraysEqual(left: readonly string[], right: readonly string[]): boolean
   );
 }
 
+function sanitizeDisplayText(value: string, maxLength = 240): string {
+  const collapsed = value
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (collapsed.length <= maxLength) return collapsed;
+  return `${collapsed.slice(0, Math.max(0, maxLength - 3))}...`;
+}
+
+function missingLockState(coreDir: string): ModelsLockState {
+  return {
+    status: "missing",
+    path: path.join(coreDir, "models.lock"),
+    info: "models.lock not present (using models.yaml only)",
+    exists: false,
+    valid: false,
+    stale: false,
+  };
+}
+
+function safeReadModelsLock(coreDir: string): ModelsLockState {
+  try {
+    return readModelsLock(coreDir);
+  } catch (error) {
+    const detail = sanitizeDisplayText(messageOf(error));
+    return {
+      status: "unreadable",
+      path: path.join(coreDir, "models.lock"),
+      info: `models.lock unreadable (ignored): ${detail}`,
+      exists: true,
+      valid: false,
+      stale: false,
+      error: detail,
+    };
+  }
+}
+
+function providerCacheStatus(
+  enabled: boolean,
+  lockProvider: ModelsLockProvider | undefined,
+  resolvedProvider: ResolvedProviderStatus | undefined,
+): string {
+  if (!enabled) return "skipped";
+  const rawStatus = lockProvider?.status ?? resolvedProvider?.status;
+  if (typeof rawStatus === "string" && rawStatus.trim().length > 0) {
+    return rawStatus.trim();
+  }
+  return "unknown";
+}
+
+function providerErrors(
+  enabled: boolean,
+  status: string,
+  lockProvider: ModelsLockProvider | undefined,
+  resolvedProvider: ResolvedProviderStatus | undefined,
+): string[] {
+  if (!enabled || status === "skipped") return [];
+  const collected: string[] = [];
+  const add = (value: unknown): void => {
+    if (typeof value !== "string") return;
+    const trimmed = value.trim();
+    if (trimmed.length === 0) return;
+    const sanitized = sanitizeDisplayText(trimmed, 240);
+    if (sanitized.length > 0 && !collected.includes(sanitized)) {
+      collected.push(sanitized);
+    }
+  };
+  if (lockProvider !== undefined) {
+    add(lockProvider.error);
+    if (Array.isArray(lockProvider.errors)) {
+      for (const entry of lockProvider.errors) add(entry);
+    }
+  }
+  if (resolvedProvider !== undefined) {
+    add(resolvedProvider.error);
+    if (Array.isArray(resolvedProvider.errors)) {
+      for (const entry of resolvedProvider.errors) add(entry);
+    }
+  }
+  return collected;
+}
+
+function summarizeObservations(observations: unknown): string {
+  if (!isPlainObject(observations)) return "";
+  const entries = Object.entries(observations);
+  if (entries.length === 0) return "";
+  try {
+    return sanitizeDisplayText(JSON.stringify(observations), 240);
+  } catch {
+    return `${entries.length} entries`;
+  }
+}
+
+function isCloudProvider(id: string, locality: string): boolean {
+  return (
+    locality.trim().toLowerCase() === "cloud" ||
+    id === "opencode-go" ||
+    id === "deepseek"
+  );
+}
+
+function modelOriginMarker(model: {
+  inConfig: boolean;
+  inLock: boolean;
+}): string {
+  if (model.inConfig && model.inLock) return "[override+discovered]";
+  if (model.inConfig) return "[override]";
+  if (model.inLock) return "[discovered]";
+  return "[unknown]";
+}
+
+function formatFactValue(value: unknown): string {
+  if (typeof value === "string") return sanitizeDisplayText(value, 120);
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  if (value === null) return "null";
+  if (value === undefined) return "unknown";
+  try {
+    return sanitizeDisplayText(JSON.stringify(value), 120);
+  } catch {
+    return "unknown";
+  }
+}
+
+function formatFactGroup(group: unknown): string {
+  if (!isPlainObject(group)) return "unknown";
+  const keys = Object.keys(group).filter((key) => key !== "source");
+  if (keys.length === 0) return "unknown";
+  const parts = keys.map(
+    (key) => `${key}=${formatFactValue(group[key])}`,
+  );
+  const source =
+    typeof group["source"] === "string" && group["source"].trim().length > 0
+      ? ` (source=${sanitizeDisplayText(group["source"], 60)})`
+      : "";
+  return `${parts.join(", ")}${source}`;
+}
+
+function formatRuntime(runtime: unknown): string {
+  if (!isPlainObject(runtime)) return "unknown";
+  const keys = Object.keys(runtime);
+  if (keys.length === 0) return "unknown";
+  return keys
+    .map((key) => `${key}=${formatFactValue(runtime[key])}`)
+    .join(", ");
+}
+
 function normalizeKey(key: string): string {
   if (key.startsWith("char:")) return key;
   if (key.length === 1) return `char:${key}`;
@@ -231,6 +417,12 @@ function readLoadedData(coreDir: string): LoadedData {
   const modelsDoc = readConfigDocument(coreDir, "models.yaml").document;
   const providersDoc = readConfigDocument(coreDir, "providers.yaml").document;
   const profilesDoc = readConfigDocument(coreDir, "profiles.yaml").document;
+  const lockState = safeReadModelsLock(coreDir);
+  const resolved = resolveModelsCatalog({
+    modelsDocument: modelsDoc,
+    providersDocument: providersDoc,
+    ...(lockState.lock !== undefined ? { lock: lockState.lock } : {}),
+  });
 
   const rawRoles =
     isPlainObject(rolesDoc) && Array.isArray(rolesDoc["roles"])
@@ -247,27 +439,28 @@ function readLoadedData(coreDir: string): LoadedData {
     };
   });
 
-  const rawModels =
-    isPlainObject(modelsDoc) && Array.isArray(modelsDoc["models"])
-      ? modelsDoc["models"]
-      : [];
-  const models: ModelEntry[] = rawModels.map((entry, index) => {
-    const record = isPlainObject(entry) ? entry : {};
-    const rawFallbacks = Array.isArray(record["fallbacks"])
-      ? record["fallbacks"]
-      : [];
-    const fallbacks = rawFallbacks
-      .filter((item): item is string => typeof item === "string");
-    return {
-      id: stringValue(record["id"], `models[${index}]`),
-      provider: stringValue(record["provider"]),
-      locality: stringValue(record["locality"]),
-      compaction: stringValue(record["compaction"]),
-      fallbacks,
-      status: stringValue(record["status"]),
-      profile: stringValue(record["profile"]),
-    };
-  });
+  const models: ModelEntry[] = resolved.models.map((resolvedModel) => ({
+    id: resolvedModel.id,
+    provider: resolvedModel.provider,
+    providerModelId: resolvedModel.provider_model_id,
+    displayName: resolvedModel.display_name ?? "",
+    tierHint: resolvedModel.tier_hint ?? "",
+    locality: resolvedModel.locality ?? "",
+    dataClass: resolvedModel.data_class ?? "",
+    compaction: resolvedModel.compaction ?? "",
+    fallbacks:
+      resolvedModel.fallbacks !== undefined
+        ? resolvedModel.fallbacks.filter(
+            (item): item is string => typeof item === "string",
+          )
+        : [],
+    status: resolvedModel.status ?? "",
+    profile: resolvedModel.profile ?? "",
+    origin: resolvedModel.origin,
+    inConfig: resolvedModel.inConfig,
+    inLock: resolvedModel.inLock,
+    resolved: resolvedModel,
+  }));
 
   const rawProviders =
     isPlainObject(providersDoc) && isPlainObject(providersDoc["providers"])
@@ -276,12 +469,45 @@ function readLoadedData(coreDir: string): LoadedData {
   const providers: ProviderEntry[] = Object.entries(rawProviders).map(
     ([id, value]) => {
       const record = isPlainObject(value) ? value : {};
+      const enabled = record["enabled"] === true;
+      const locality = stringValue(record["locality"]);
+      const dataClass = stringValue(record["data_class"]);
+      const configStatus = stringValue(record["status"]);
+      const lockProvider = lockState.lock?.providers[id];
+      const resolvedProvider = resolved.providers?.[id];
+      const cacheStatus = providerCacheStatus(
+        enabled,
+        lockProvider,
+        resolvedProvider,
+      );
+      const errors = providerErrors(
+        enabled,
+        cacheStatus,
+        lockProvider,
+        resolvedProvider,
+      );
+      const fetchedAtRaw =
+        lockProvider?.fetched_at ?? resolvedProvider?.fetched_at ?? "";
+      const lastAttemptRaw = lockProvider?.last_attempt_at ?? "";
+      const sourceRaw =
+        lockProvider?.source ?? resolvedProvider?.source ?? "";
+      const modelCount =
+        resolvedProvider?.model_count ??
+        (Array.isArray(lockProvider?.models) ? lockProvider.models.length : 0);
       return {
         id,
-        enabled: record["enabled"] === true,
-        locality: stringValue(record["locality"]),
-        dataClass: stringValue(record["data_class"]),
-        status: stringValue(record["status"]),
+        enabled,
+        locality,
+        dataClass,
+        status: configStatus,
+        cacheStatus,
+        cacheSource: sourceRaw.trim(),
+        fetchedAt: fetchedAtRaw.trim(),
+        lastAttemptAt: lastAttemptRaw.trim(),
+        errors,
+        observations: summarizeObservations(lockProvider?.observations),
+        modelCount,
+        cloud: isCloudProvider(id, locality),
       };
     },
   );
@@ -311,7 +537,7 @@ function readLoadedData(coreDir: string): LoadedData {
     };
   });
 
-  return { roles, models, providers, profiles, activeProfile };
+  return { roles, models, providers, profiles, activeProfile, lockState };
 }
 
 function validationSummary(result: CoreValidationResult): string {
@@ -406,6 +632,10 @@ function windowLines(
 
 export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
   const { coreDir } = options;
+  const refreshModelsImpl =
+    options.refreshModels ??
+    ((request: { coreDir: string }) => defaultRefreshModels(request));
+  const updateListeners = new Set<() => void>();
 
   let data: LoadedData = {
     roles: [],
@@ -413,6 +643,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     providers: [],
     profiles: [],
     activeProfile: "",
+    lockState: missingLockState(coreDir),
   };
   let validation: CoreValidationResult = validateCoreDir(coreDir);
   let loadError: string | null = null;
@@ -431,6 +662,8 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
   let selectedModelId: string | null = null;
   let modelStaged: ModelStaged | null = null;
   let modelEditRow = 0;
+  let modelDetailScroll = 0;
+  let modelDetailMaxScroll = 0;
   let compactionPickerOptions: string[] = [];
   let compactionPickerIndex = 0;
   let fallbackChecklistIds: string[] = [];
@@ -458,6 +691,10 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
   let validateMaxScroll = 0;
   let validateReturnScreen: "home" | "error" = "home";
 
+  let refreshPending = false;
+  let refreshToken = 0;
+  let refreshReturnScreen: "models" | "providers" = "models";
+
   function clearStatus(): void {
     status = "";
     statusError = false;
@@ -466,6 +703,16 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
   function setStatus(message: string, isError = false): void {
     status = message;
     statusError = isError;
+  }
+
+  function notifyUpdate(): void {
+    for (const listener of [...updateListeners]) {
+      try {
+        listener();
+      } catch {
+        // Update listeners must not break TUI state transitions.
+      }
+    }
   }
 
   function findModel(id: string | null): ModelEntry | undefined {
@@ -556,7 +803,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
 
   function openModelsScreen(): void {
     screen = "models";
-    modelsIndex = clamp(modelsIndex, 0, Math.max(0, data.models.length - 1));
+    modelsIndex = clamp(modelsIndex, 0, data.models.length);
     clearStatus();
   }
 
@@ -572,11 +819,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
 
   function openProvidersScreen(): void {
     screen = "providers";
-    providersIndex = clamp(
-      providersIndex,
-      0,
-      Math.max(0, data.providers.length - 1),
-    );
+    providersIndex = clamp(providersIndex, 0, data.providers.length);
     clearStatus();
   }
 
@@ -658,6 +901,219 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     providerEditRow = 0;
     screen = "provider-edit";
     clearStatus();
+  }
+
+  function openModelDetail(model: ModelEntry): void {
+    selectedModelId = model.id;
+    modelDetailScroll = 0;
+    modelDetailMaxScroll = 0;
+    screen = "model-detail";
+    clearStatus();
+  }
+
+  function openRefreshConfirm(returnScreen: "models" | "providers"): void {
+    refreshReturnScreen = returnScreen;
+    screen = "refresh-confirm";
+    clearStatus();
+  }
+
+  function isValidRefreshResult(value: unknown): value is RefreshModelsResult {
+    return isPlainObject(value) && isPlainObject(value["providers"]);
+  }
+
+  function refreshCloudErrorTexts(
+    result: RefreshModelsResult,
+    providers: readonly ProviderEntry[],
+  ): string[] {
+    const rawProviders = isPlainObject(result.providers) ? result.providers : {};
+    const texts: string[] = [];
+    for (const [id, raw] of Object.entries(rawProviders)) {
+      if (!isPlainObject(raw)) continue;
+      if (raw["enabled"] === false) continue;
+      const statusRaw = raw["status"];
+      const status =
+        typeof statusRaw === "string" && statusRaw.trim().length > 0
+          ? statusRaw.trim()
+          : "unknown";
+      if (status === "skipped") continue;
+      const errors: string[] = [];
+      const add = (value: unknown): void => {
+        if (typeof value !== "string") return;
+        const trimmed = value.trim();
+        if (trimmed.length > 0) errors.push(trimmed);
+      };
+      add(raw["error"]);
+      if (Array.isArray(raw["errors"])) {
+        for (const entry of raw["errors"]) add(entry);
+      }
+      const failed =
+        status === "error" || status === "partial" || errors.length > 0;
+      if (!failed) continue;
+      const configuredProvider = providers.find((entry) => entry.id === id);
+      const cloud =
+        configuredProvider?.cloud === true ||
+        id === "opencode-go" ||
+        id === "deepseek";
+      if (!cloud) continue;
+      const detail =
+        errors.length > 0 ? errors.join("; ") : `discovery_status=${status}`;
+      const sanitized = sanitizeDisplayText(detail, 180);
+      if (!texts.includes(`${id}: ${sanitized}`)) {
+        texts.push(`${id}: ${sanitized}`);
+      }
+    }
+    return texts;
+  }
+
+  function refreshCounts(result: RefreshModelsResult): {
+    ok: number;
+    partial: number;
+    error: number;
+    skipped: number;
+    models: number;
+    errors: number;
+  } {
+    const rawCounts: Record<string, unknown> = isPlainObject(result.counts)
+      ? result.counts
+      : {};
+    const rawProviders = isPlainObject(result.providers)
+      ? result.providers
+      : {};
+    const derived = {
+      ok: 0,
+      partial: 0,
+      error: 0,
+      skipped: 0,
+      models: 0,
+      errors: 0,
+    };
+    for (const raw of Object.values(rawProviders)) {
+      if (!isPlainObject(raw)) continue;
+      const status = typeof raw["status"] === "string" ? raw["status"].trim() : "";
+      if (status === "ok") derived.ok += 1;
+      else if (status === "partial") derived.partial += 1;
+      else if (status === "error") derived.error += 1;
+      else if (status === "skipped") derived.skipped += 1;
+      if (typeof raw["model_count"] === "number" && Number.isFinite(raw["model_count"])) {
+        derived.models += raw["model_count"];
+      }
+      const rawErrors = Array.isArray(raw["errors"])
+        ? raw["errors"].filter((entry): entry is string => typeof entry === "string")
+        : [];
+      let errorCount = rawErrors.length;
+      if (
+        errorCount === 0 &&
+        typeof raw["error"] === "string" &&
+        raw["error"].trim().length > 0
+      ) {
+        errorCount = 1;
+      }
+      derived.errors += errorCount;
+    }
+    const pick = (key: keyof typeof derived): number => {
+      const value = rawCounts[key];
+      return typeof value === "number" && Number.isFinite(value)
+        ? value
+        : derived[key];
+    };
+    return {
+      ok: pick("ok"),
+      partial: pick("partial"),
+      error: pick("error"),
+      skipped: pick("skipped"),
+      models: pick("models"),
+      errors: pick("errors"),
+    };
+  }
+
+  function summarizeRefreshResult(result: RefreshModelsResult): {
+    message: string;
+    isError: boolean;
+  } {
+    const counts = refreshCounts(result);
+    const cloudErrors = refreshCloudErrorTexts(result, data.providers);
+    const changed = result.changed === true;
+    let message =
+      `Models refreshed: ok=${counts.ok} partial=${counts.partial} ` +
+      `error=${counts.error} skipped=${counts.skipped} ` +
+      `models=${counts.models} errors=${counts.errors} ` +
+      `changed=${changed ? "yes" : "no"}`;
+    if (cloudErrors.length > 0) {
+      message += ` | ${cloudErrors
+        .map((entry) => `CLOUD PROVIDER ERROR ${entry}`)
+        .join(" | ")}`;
+    }
+    const isError =
+      result.ok === false ||
+      cloudErrors.length > 0 ||
+      counts.error > 0 ||
+      counts.partial > 0;
+    return { message, isError };
+  }
+
+  function clampListIndexesAfterReload(): void {
+    modelsIndex = clamp(modelsIndex, 0, data.models.length);
+    providersIndex = clamp(providersIndex, 0, data.providers.length);
+    rolesIndex = clamp(rolesIndex, 0, Math.max(0, data.roles.length - 1));
+    profilesIndex = clamp(
+      profilesIndex,
+      0,
+      Math.max(0, data.profiles.length - 1),
+    );
+  }
+
+  function finishRefreshSuccess(token: number, result: unknown): void {
+    if (token !== refreshToken) return;
+    refreshPending = false;
+    if (exited) return;
+    if (!isValidRefreshResult(result)) {
+      const reloadError = reloadData();
+      clampListIndexesAfterReload();
+      let message = "Refresh failed: invalid refresh result";
+      if (reloadError !== null) message += ` | reload error: ${reloadError}`;
+      setStatus(message, true);
+      notifyUpdate();
+      return;
+    }
+    const reloadError = reloadData();
+    clampListIndexesAfterReload();
+    if (exited) return;
+    const summary = summarizeRefreshResult(result);
+    let message = summary.message;
+    if (reloadError !== null) message += ` | reload error: ${reloadError}`;
+    setStatus(message, summary.isError || reloadError !== null);
+    notifyUpdate();
+  }
+
+  function finishRefreshFailure(token: number, error: unknown): void {
+    if (token !== refreshToken) return;
+    refreshPending = false;
+    if (exited) return;
+    const reloadError = reloadData();
+    clampListIndexesAfterReload();
+    if (exited) return;
+    let message = `Refresh failed: ${sanitizeDisplayText(messageOf(error))}`;
+    if (reloadError !== null) message += ` | reload error: ${reloadError}`;
+    setStatus(message, true);
+    notifyUpdate();
+  }
+
+  function startRefresh(): void {
+    if (refreshPending) return;
+    refreshPending = true;
+    const token = ++refreshToken;
+    screen = refreshReturnScreen;
+    setStatus("Refreshing models...");
+    let pending: Promise<RefreshModelsResult>;
+    try {
+      pending = Promise.resolve(refreshModelsImpl({ coreDir }));
+    } catch (error) {
+      pending = Promise.reject(error);
+    }
+    pending.then(
+      (result) => finishRefreshSuccess(token, result),
+      (error) => finishRefreshFailure(token, error),
+    );
   }
 
   function previewBodyLines(columns: number): RenderLine[] {
@@ -788,10 +1244,12 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
         modelsIndex =
           nextIndex >= 0
             ? nextIndex
-            : clamp(modelsIndex, 0, Math.max(0, data.models.length - 1));
+            : clamp(modelsIndex, 0, data.models.length);
         selectedModelId = null;
         modelStaged = null;
         modelEditRow = 0;
+        modelDetailScroll = 0;
+        modelDetailMaxScroll = 0;
       } else if (pending.listScreen === "profiles") {
         const nextIndex = data.profiles.findIndex(
           (entry) => entry.id === pending.targetId,
@@ -813,7 +1271,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
         providersIndex =
           nextIndex >= 0
             ? nextIndex
-            : clamp(providersIndex, 0, Math.max(0, data.providers.length - 1));
+            : clamp(providersIndex, 0, data.providers.length);
         selectedProviderId = null;
         providerStaged = null;
         providerEditRow = 0;
@@ -1005,20 +1463,12 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
 
   function handleModelsKey(key: string): void {
     if (isUp(key)) {
-      modelsIndex = clamp(
-        modelsIndex - 1,
-        0,
-        Math.max(0, data.models.length - 1),
-      );
+      modelsIndex = clamp(modelsIndex - 1, 0, data.models.length);
       clearStatus();
       return;
     }
     if (isDown(key)) {
-      modelsIndex = clamp(
-        modelsIndex + 1,
-        0,
-        Math.max(0, data.models.length - 1),
-      );
+      modelsIndex = clamp(modelsIndex + 1, 0, data.models.length);
       clearStatus();
       return;
     }
@@ -1032,8 +1482,58 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       return;
     }
     if (key === "ENTER") {
+      if (modelsIndex >= data.models.length) {
+        openRefreshConfirm("models");
+        return;
+      }
       const model = data.models[modelsIndex];
-      if (model !== undefined) openModelEdit(model);
+      if (model !== undefined) {
+        if (model.inConfig) openModelEdit(model);
+        else openModelDetail(model);
+      }
+    }
+  }
+
+  function handleModelDetailKey(key: string): void {
+    if (key === "ESCAPE") {
+      selectedModelId = null;
+      modelDetailScroll = 0;
+      modelDetailMaxScroll = 0;
+      screen = "models";
+      clearStatus();
+      return;
+    }
+    if (key === "char:q") {
+      exited = true;
+      return;
+    }
+    if (isUp(key)) {
+      modelDetailScroll = Math.max(0, modelDetailScroll - 1);
+      return;
+    }
+    if (isDown(key)) {
+      modelDetailMaxScroll = computeModelDetailMax(lastColumns, lastRows);
+      modelDetailScroll = clamp(
+        modelDetailScroll + 1,
+        0,
+        modelDetailMaxScroll,
+      );
+      return;
+    }
+  }
+
+  function handleRefreshConfirmKey(key: string): void {
+    if (key === "char:y") {
+      startRefresh();
+      return;
+    }
+    if (key === "char:n" || key === "ESCAPE") {
+      screen = refreshReturnScreen;
+      clearStatus();
+      return;
+    }
+    if (key === "char:q") {
+      exited = true;
     }
   }
 
@@ -1293,20 +1793,12 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
 
   function handleProvidersKey(key: string): void {
     if (isUp(key)) {
-      providersIndex = clamp(
-        providersIndex - 1,
-        0,
-        Math.max(0, data.providers.length - 1),
-      );
+      providersIndex = clamp(providersIndex - 1, 0, data.providers.length);
       clearStatus();
       return;
     }
     if (isDown(key)) {
-      providersIndex = clamp(
-        providersIndex + 1,
-        0,
-        Math.max(0, data.providers.length - 1),
-      );
+      providersIndex = clamp(providersIndex + 1, 0, data.providers.length);
       clearStatus();
       return;
     }
@@ -1320,6 +1812,10 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       return;
     }
     if (key === "ENTER") {
+      if (providersIndex >= data.providers.length) {
+        openRefreshConfirm("providers");
+        return;
+      }
       const provider = data.providers[providersIndex];
       if (provider !== undefined) openProviderEdit(provider);
     }
@@ -1431,6 +1927,10 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       exited = true;
       return;
     }
+    if (refreshPending) {
+      if (key === "char:q") exited = true;
+      return;
+    }
     if (screen === "error") {
       handleErrorKey(key);
       return;
@@ -1457,6 +1957,14 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     }
     if (screen === "model-edit") {
       handleModelEditKey(key);
+      return;
+    }
+    if (screen === "model-detail") {
+      handleModelDetailKey(key);
+      return;
+    }
+    if (screen === "refresh-confirm") {
+      handleRefreshConfirmKey(key);
       return;
     }
     if (screen === "profiles") {
@@ -1537,17 +2045,156 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     ];
   }
 
+  function providerEntryText(provider: ProviderEntry): string {
+    const statusPart =
+      provider.status.length > 0 ? `  status=${provider.status}` : "";
+    const firstLine =
+      `${provider.id}  enabled=${provider.enabled}  locality=${provider.locality}  ` +
+      `data_class=${provider.dataClass}${statusPart}  discovery_status=${provider.cacheStatus}`;
+    const detailParts: string[] = [];
+    if (provider.cacheSource.length > 0) {
+      detailParts.push(`source=${provider.cacheSource}`);
+    }
+    if (provider.fetchedAt.length > 0) {
+      detailParts.push(`fetched_at=${provider.fetchedAt}`);
+    }
+    if (provider.lastAttemptAt.length > 0) {
+      detailParts.push(`last_attempt_at=${provider.lastAttemptAt}`);
+    }
+    detailParts.push(`models=${provider.modelCount}`);
+    const lines = [firstLine, `  ${detailParts.join("  ")}`];
+    if (provider.cacheStatus === "skipped") {
+      lines.push(
+        provider.enabled
+          ? "  skipped: discovery skipped"
+          : "  skipped: provider disabled (no discovery requested)",
+      );
+    } else if (provider.errors.length > 0) {
+      lines.push(`  errors: ${provider.errors.join("; ")}`);
+    }
+    if (provider.observations.length > 0) {
+      lines.push(`  observations: ${provider.observations}`);
+    }
+    return lines.join("\n");
+  }
+
+  function cloudProviderErrorText(provider: ProviderEntry): string | undefined {
+    if (!provider.cloud || !provider.enabled) return undefined;
+    if (provider.cacheStatus === "skipped") return undefined;
+    const failed =
+      provider.cacheStatus === "error" ||
+      provider.cacheStatus === "partial" ||
+      provider.errors.length > 0;
+    if (!failed) return undefined;
+    const detail =
+      provider.errors.length > 0
+        ? provider.errors.join("; ")
+        : `discovery_status=${provider.cacheStatus}`;
+    return `${provider.id}: ${sanitizeDisplayText(detail, 240)}`;
+  }
+
   function renderModels(columns: number, available: number): RenderLine[] {
-    if (data.models.length === 0) return [{ text: "  (no models)" }];
-    const entries = data.models.map(
-      (model) =>
-        `${model.id}  provider=${model.provider}  locality=${model.locality}  compaction=${model.compaction}\n` +
-        `fallbacks=${model.fallbacks.length} [${model.fallbacks.join(", ")}]`,
+    if (available <= 0) return [];
+    const lockInfo = `models.lock: ${data.lockState.status} — ${data.lockState.info}`;
+    const infoLines: RenderLine[] = wrapToWidth(lockInfo, columns).map(
+      (text) => ({ text }),
     );
-    return visibleListLines(
+    if (data.models.length === 0) {
+      infoLines.push({ text: "  (no models)" });
+    }
+    const entries = data.models.map((model) => {
+      const marker = modelOriginMarker(model);
+      const provider =
+        model.provider.length > 0 ? model.provider : "unknown";
+      const locality =
+        model.locality.length > 0 ? model.locality : "unknown";
+      const compaction =
+        model.compaction.length > 0 ? model.compaction : "(unset)";
+      return (
+        `${model.id}  ${marker}  provider=${provider}  locality=${locality}  compaction=${compaction}\n` +
+        `fallbacks=${model.fallbacks.length} [${model.fallbacks.join(", ")}]`
+      );
+    });
+    entries.push("Refresh models from providers");
+    const infoCap = Math.max(1, available - 1);
+    const shownInfo = infoLines.slice(0, Math.min(infoLines.length, infoCap));
+    const listAvailable = available - shownInfo.length;
+    if (listAvailable <= 0) return shownInfo.slice(0, available);
+    const listLines = visibleListLines(
       buildListGroups(entries, modelsIndex, columns),
-      available,
+      listAvailable,
     );
+    return [...shownInfo, ...listLines].slice(0, available);
+  }
+
+  function modelDetailBodyLines(columns: number): RenderLine[] {
+    const model = findModel(selectedModelId);
+    if (model === undefined) return [{ text: "(model not found)" }];
+    const resolved = model.resolved;
+    const provenance = resolved.provenance;
+    const provider =
+      model.provider.length > 0 ? model.provider : "unknown";
+    const providerModelId =
+      model.providerModelId.length > 0 ? model.providerModelId : "unknown";
+    const locality =
+      model.locality.length > 0 ? model.locality : "unknown";
+    const dataClass =
+      model.dataClass.length > 0 ? model.dataClass : "unknown";
+    const displayName =
+      model.displayName.length > 0 ? model.displayName : "unknown";
+    const tierHint =
+      model.tierHint.length > 0 ? model.tierHint : "unknown";
+    const statusLabel =
+      model.status.length > 0 ? model.status : "unknown";
+    const compactionLabel = !model.inConfig
+      ? "(unset)"
+      : model.compaction.length > 0
+        ? model.compaction
+        : "(unset)";
+    const fallbacksLabel = !model.inConfig
+      ? "(unset)"
+      : model.fallbacks.length > 0
+        ? model.fallbacks.join(", ")
+        : "(unset)";
+    const unknownFields: string[] = [];
+    if (model.displayName.length === 0) unknownFields.push("display_name");
+    if (model.tierHint.length === 0) unknownFields.push("tier_hint");
+    if (model.locality.length === 0) unknownFields.push("locality");
+    if (model.dataClass.length === 0) unknownFields.push("data_class");
+    if (model.profile.length === 0) unknownFields.push("profile");
+    if (!model.inConfig) {
+      unknownFields.push("compaction");
+      unknownFields.push("fallbacks");
+    }
+    if (resolved.runtime === undefined) unknownFields.push("runtime");
+    const rawLines = [
+      `id: ${model.id}`,
+      `origin=${model.origin}  marker=${modelOriginMarker(model)}  provider=${provider}  provider_model_id=${providerModelId}`,
+      `locality=${locality}  data_class=${dataClass}`,
+      `display_name=${displayName} (provenance=${String(provenance.display_name)})  tier_hint=${tierHint} (provenance=${String(provenance.tier_hint)})  status=${statusLabel} (provenance=${String(provenance.status)})`,
+      `compaction: ${compactionLabel}  fallbacks: ${fallbacksLabel}`,
+      `provenance: id=${String(provenance.id)} provider=${String(provenance.provider)} provider_model_id=${String(provenance.provider_model_id)} locality=${String(provenance.locality)} data_class=${String(provenance.data_class)} compaction=${String(provenance.compaction)} fallbacks=${String(provenance.fallbacks)}`,
+      `facts: capabilities: ${formatFactGroup(resolved.capabilities)}`,
+      `limits: ${formatFactGroup(resolved.limits)}`,
+      `cost: ${formatFactGroup(resolved.cost)}`,
+      `runtime: ${formatRuntime(resolved.runtime)}`,
+      `unknown fields: ${unknownFields.length > 0 ? unknownFields.join(", ") : "(none)"}`,
+      "refresh hint: run Refresh models from providers (Models) or Check providers (Providers) to update models.lock.",
+    ];
+    const lines: RenderLine[] = [];
+    for (const line of rawLines) {
+      for (const wrapped of wrapToWidth(line, columns)) {
+        lines.push({ text: wrapped });
+      }
+    }
+    return lines;
+  }
+
+  function computeModelDetailMax(columns: number, rows: number): number {
+    const available = bodyRowsFor(columns, rows, status);
+    if (available <= 0) return 0;
+    const total = modelDetailBodyLines(columns).length;
+    return Math.max(0, total - available);
   }
 
   function renderCompactionPicker(
@@ -1574,7 +2221,11 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     if (fallbackChecklistIds.length === 0) return [{ text: "  (no models)" }];
     const entries = fallbackChecklistIds.map((id) => {
       const position = fallbackChecklistSelected.indexOf(id);
-      return position >= 0 ? `[${position + 1}] ${id}` : `[ ] ${id}`;
+      const model = findModel(id);
+      const marker =
+        model !== undefined && !model.inConfig ? " [discovered]" : "";
+      const label = `${id}${marker}`;
+      return position >= 0 ? `[${position + 1}] ${label}` : `[ ] ${label}`;
     });
     return visibleListLines(
       buildListGroups(entries, fallbackChecklistIndex, columns),
@@ -1621,9 +2272,12 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       profileModelRoleId !== null && profileStaged !== null
         ? profileStaged.models[profileModelRoleId] ?? ""
         : "";
-    const entries = profileModelPickerIds.map((id) =>
-      id === current ? `${id} (current)` : id,
-    );
+    const entries = profileModelPickerIds.map((id) => {
+      const model = findModel(id);
+      const marker =
+        model !== undefined && !model.inConfig ? " [discovered]" : "";
+      return id === current ? `${id}${marker} (current)` : `${id}${marker}`;
+    });
     return visibleListLines(
       buildListGroups(entries, profileModelPickerIndex, columns),
       available,
@@ -1676,19 +2330,71 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
   }
 
   function renderProviders(columns: number, available: number): RenderLine[] {
-    if (data.providers.length === 0) return [{ text: "  (no providers)" }];
-    const entries = data.providers.map((provider) => {
-      const statusPart =
-        provider.status.length > 0 ? `  status=${provider.status}` : "";
-      return (
-        `${provider.id}  enabled=${provider.enabled}  locality=${provider.locality}  ` +
-        `data_class=${provider.dataClass}${statusPart}`
-      );
-    });
-    return visibleListLines(
+    if (available <= 0) return [];
+    const banner: RenderLine[] = [];
+    for (const provider of data.providers) {
+      const errorText = cloudProviderErrorText(provider);
+      if (errorText === undefined) continue;
+      for (const text of wrapToWidth(
+        `CLOUD PROVIDER ERROR ${errorText}`,
+        columns,
+      )) {
+        banner.push(styledLine(text, "error"));
+      }
+    }
+    const infoLines: RenderLine[] = [];
+    if (data.providers.length === 0) {
+      for (const text of wrapToWidth("  (no providers)", columns)) {
+        infoLines.push({ text });
+      }
+    }
+    const entries = data.providers.map((provider) => providerEntryText(provider));
+    entries.push("Check providers");
+    const lines: RenderLine[] = [];
+    let remaining = available;
+    if (banner.length > 0) {
+      const cap = Math.max(1, available - 1);
+      const shown = banner.slice(0, cap);
+      lines.push(...shown);
+      remaining -= shown.length;
+    }
+    if (remaining <= 0) return lines.slice(0, available);
+    if (infoLines.length > 0) {
+      const shownInfo = infoLines.slice(0, Math.max(0, remaining - 1));
+      lines.push(...shownInfo);
+      remaining -= shownInfo.length;
+    }
+    if (remaining <= 0) return lines.slice(0, available);
+    const listLines = visibleListLines(
       buildListGroups(entries, providersIndex, columns),
-      available,
+      remaining,
     );
+    lines.push(...listLines);
+    return lines.slice(0, available);
+  }
+
+  function renderRefreshConfirm(columns: number): RenderLine[] {
+    const textLines =
+      refreshReturnScreen === "models"
+        ? [
+            "Refresh models from providers",
+            "This will query enabled providers and update core/models.lock.",
+            "It does not load, unload, or run local models.",
+            "Press y to confirm or n/ESC to cancel.",
+          ]
+        : [
+            "Check providers",
+            "This will query enabled providers, update core/models.lock, and reload provider status.",
+            "It does not load, unload, or run local models.",
+            "Press y to confirm or n/ESC to cancel.",
+          ];
+    const lines: RenderLine[] = [];
+    for (const text of textLines) {
+      for (const wrapped of wrapToWidth(text, columns)) {
+        lines.push({ text: wrapped });
+      }
+    }
+    return lines;
   }
 
   function renderProviderEdit(available: number): RenderLine[] {
@@ -1747,13 +2453,31 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       body = renderFallbacksChecklist(columns, available);
     } else if (screen === "models") {
       header = "alh config > Models";
-      footer = "UP/DOWN/j/k move  ENTER edit  ESC back  q quit  Ctrl-C exit";
+      footer =
+        "UP/DOWN/j/k move  ENTER edit/detail/refresh  ESC back  q quit  Ctrl-C exit";
       body = renderModels(columns, available);
     } else if (screen === "model-edit") {
       header = `alh config > Models > Edit ${selectedModelId ?? ""}`;
       footer =
         "UP/DOWN move  ENTER choose/apply  ESC cancel  q quit  Ctrl-C exit";
       body = renderModelEdit(available);
+    } else if (screen === "model-detail") {
+      header = `alh config > Models > Detail ${selectedModelId ?? ""}`;
+      footer = "Read-only  UP/DOWN scroll  ESC back  q quit  Ctrl-C exit";
+      modelDetailMaxScroll = computeModelDetailMax(columns, rows);
+      modelDetailScroll = clamp(modelDetailScroll, 0, modelDetailMaxScroll);
+      const allLines = modelDetailBodyLines(columns);
+      body = allLines.slice(
+        modelDetailScroll,
+        modelDetailScroll + available,
+      );
+    } else if (screen === "refresh-confirm") {
+      header =
+        refreshReturnScreen === "models"
+          ? "alh config > Models > Refresh models"
+          : "alh config > Providers > Check providers";
+      footer = "y confirm  n/ESC cancel  q quit  Ctrl-C exit";
+      body = renderRefreshConfirm(columns).slice(0, available);
     } else if (screen === "profiles") {
       header = "alh config > Profiles";
       footer = "UP/DOWN/j/k move  ENTER edit  ESC back  q quit  Ctrl-C exit";
@@ -1768,7 +2492,8 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       body = renderProfileModelPicker(columns, available);
     } else if (screen === "providers") {
       header = "alh config > Providers";
-      footer = "UP/DOWN/j/k move  ENTER edit  ESC back  q quit  Ctrl-C exit";
+      footer =
+        "UP/DOWN/j/k move  ENTER edit/refresh  ESC back  q quit  Ctrl-C exit";
       body = renderProviders(columns, available);
     } else if (screen === "provider-edit") {
       header = `alh config > Providers > Edit ${selectedProviderId ?? ""}`;
@@ -1817,6 +2542,12 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     },
     shouldExit(): boolean {
       return exited;
+    },
+    onUpdate(listener: () => void): () => void {
+      updateListeners.add(listener);
+      return () => {
+        updateListeners.delete(listener);
+      };
     },
   };
 }

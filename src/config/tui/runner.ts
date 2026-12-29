@@ -1,4 +1,4 @@
-import { createConfigTui } from "./app";
+import { createConfigTui, type ConfigTuiRefreshModels } from "./app";
 import { createInputParser } from "./input";
 
 export interface TuiInputStream {
@@ -32,6 +32,7 @@ export interface RunConfigTuiOptions {
   input?: TuiInputStream | undefined;
   output?: TuiOutputStream | undefined;
   signalSource?: TuiSignalSource | undefined;
+  refreshModels?: ConfigTuiRefreshModels | undefined;
 }
 
 const ENTER_ALT_SCREEN = "\x1b[?1049h";
@@ -69,7 +70,12 @@ export async function runConfigTui(
     throw new Error("config tui requires an interactive terminal (TTY)");
   }
 
-  const app = createConfigTui({ coreDir: options.coreDir });
+  const app = createConfigTui({
+    coreDir: options.coreDir,
+    ...(options.refreshModels !== undefined
+      ? { refreshModels: options.refreshModels }
+      : {}),
+  });
   const parser = createInputParser();
   const getColumns = (): number => {
     const columns = output.columns;
@@ -86,6 +92,7 @@ export async function runConfigTui(
 
   let dataListener: ((chunk: Buffer | string) => void) | undefined;
   let resizeListener: (() => void) | undefined;
+  let unsubscribeUpdate: (() => void) | undefined;
   let escapeTimer: ReturnType<typeof setTimeout> | undefined;
   let finished = false;
   let restored = false;
@@ -156,6 +163,14 @@ export async function runConfigTui(
   };
 
   try {
+    unsubscribeUpdate = app.onUpdate(() => {
+      if (finished) return;
+      try {
+        writeFrame();
+      } catch (error) {
+        fail(error);
+      }
+    });
     if (typeof input.setRawMode === "function") {
       input.setRawMode(true);
     }
@@ -210,6 +225,13 @@ export async function runConfigTui(
     await exitPromise;
   } finally {
     clearEscapeTimer();
+    try {
+      if (unsubscribeUpdate !== undefined) {
+        unsubscribeUpdate();
+      }
+    } catch {
+      // Continue restoring the terminal if update cleanup fails.
+    }
     try {
       if (dataListener !== undefined) {
         detachListener(input, "data", dataListener);

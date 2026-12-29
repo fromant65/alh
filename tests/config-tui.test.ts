@@ -16,6 +16,7 @@ import * as path from "node:path";
 import { PassThrough } from "node:stream";
 import { parse, stringify } from "yaml";
 import { listBackups } from "../src/config/backups";
+import type { RefreshModelsResult } from "../src/config/model-discovery";
 import {
   createConfigTui,
   parseInputChunk,
@@ -83,6 +84,180 @@ function rewriteYaml(dir: string, file: string, mutate: (doc: any) => void): voi
   const doc = parse(raw) as any;
   mutate(doc);
   writeText(dir, file, stringify(doc, { lineWidth: 0 }));
+}
+
+function writeLockFile(dir: string, lock: unknown): void {
+  writeFileSync(
+    path.join(dir, "models.lock"),
+    `${JSON.stringify(lock, null, 2)}\n`,
+  );
+}
+
+function freshIso(): string {
+  return new Date().toISOString();
+}
+
+interface MergedLockOptions {
+  generatedAt?: string;
+  fetchedAt?: string;
+  opencodeStatus?: string;
+  opencodeError?: string;
+  opencodeErrors?: string[];
+  deepseekStatus?: string;
+  deepseekError?: string;
+  deepseekErrors?: string[];
+  llamaStatus?: string;
+  llamaError?: string;
+}
+
+function makeMergedLock(options: MergedLockOptions = {}): any {
+  const now = options.generatedAt ?? freshIso();
+  const fetched = options.fetchedAt ?? now;
+  const opencodeStatus = options.opencodeStatus ?? "ok";
+  const opencode: Record<string, unknown> = {
+    status: opencodeStatus,
+    source: "provider_catalog",
+    last_attempt_at: fetched,
+    models: [
+      {
+        id: "opencode-go/deepseek-v4.1-flash",
+        display_name: "DeepSeek V4.1 Flash",
+        status: "available",
+        source: "provider_catalog",
+      },
+      {
+        id: "opencode-go/deepseek-v4-mini",
+        provider_model_id: "deepseek-v4-mini",
+        display_name: "DeepSeek V4 Mini",
+        status: "available",
+        source: "provider_catalog",
+        capabilities: {
+          tools: true,
+          json: true,
+          source: "provider_catalog",
+        },
+        limits: {
+          context: 128000,
+          output: 8192,
+          source: "provider_catalog",
+        },
+        cost: {
+          known: true,
+          currency: "USD",
+          input_per_mtok: 0.05,
+          output_per_mtok: 0.2,
+          source: "provider_catalog",
+        },
+        runtime: { status: "available" },
+      },
+    ],
+  };
+  if (opencodeStatus === "ok") opencode["fetched_at"] = fetched;
+  if (options.opencodeError !== undefined) {
+    opencode["error"] = options.opencodeError;
+  }
+  if (options.opencodeErrors !== undefined) {
+    opencode["errors"] = options.opencodeErrors;
+  }
+  const strata = {
+    status: "ok",
+    source: "provider_catalog",
+    fetched_at: fetched,
+    last_attempt_at: fetched,
+    models: [],
+    observations: {
+      "strata-qwen4-1m": { runtime: { status: "loaded" } },
+    },
+  };
+  const llamaStatus = options.llamaStatus ?? "error";
+  const llama: Record<string, unknown> = {
+    status: llamaStatus,
+    last_attempt_at: fetched,
+    models: [],
+  };
+  if (llamaStatus === "error") {
+    const message = options.llamaError ?? "connection refused";
+    llama["error"] = message;
+    llama["errors"] = [message];
+  } else {
+    llama["source"] = "provider_catalog";
+    llama["fetched_at"] = fetched;
+  }
+  const deepseekStatus = options.deepseekStatus ?? "skipped";
+  const deepseek: Record<string, unknown> = {
+    status: deepseekStatus,
+    models: [],
+  };
+  if (deepseekStatus === "error") {
+    deepseek["models"] = [{ id: "deepseek-chat", source: "provider_catalog" }];
+    deepseek["error"] = options.deepseekError ?? "auth_failed";
+    deepseek["errors"] = options.deepseekErrors ?? [
+      options.deepseekError ?? "auth_failed",
+    ];
+  } else {
+    if (options.deepseekError !== undefined) {
+      deepseek["error"] = options.deepseekError;
+    }
+    if (options.deepseekErrors !== undefined) {
+      deepseek["errors"] = options.deepseekErrors;
+    }
+  }
+  return {
+    version: 1,
+    generated_at: now,
+    providers: {
+      "opencode-go": opencode,
+      strata,
+      llama,
+      deepseek,
+    },
+  };
+}
+
+function makeRefreshResult(
+  dir: string,
+  providers: Record<string, any>,
+  overrides: Partial<RefreshModelsResult> = {},
+): RefreshModelsResult {
+  const counts = {
+    providers: Object.keys(providers).length,
+    ok: 0,
+    partial: 0,
+    error: 0,
+    skipped: 0,
+    models: 0,
+    errors: 0,
+  };
+  for (const provider of Object.values(providers)) {
+    if (provider.status === "ok") counts.ok += 1;
+    else if (provider.status === "partial") counts.partial += 1;
+    else if (provider.status === "error") counts.error += 1;
+    else if (provider.status === "skipped") counts.skipped += 1;
+    counts.models +=
+      typeof provider.model_count === "number" ? provider.model_count : 0;
+    const errors = Array.isArray(provider.errors)
+      ? provider.errors
+      : typeof provider.error === "string" && provider.error.length > 0
+        ? [provider.error]
+        : [];
+    counts.errors += errors.length;
+  }
+  return {
+    ok: counts.error === 0 && counts.partial === 0 && counts.errors === 0,
+    coreDir: dir,
+    lockPath: path.join(dir, "models.lock"),
+    changed: true,
+    dryRun: false,
+    generatedAt: freshIso(),
+    providers,
+    counts,
+    ...overrides,
+  };
+}
+
+async function flushAsync(): Promise<void> {
+  await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 function backupNames(dir: string, file: string): string[] {
@@ -279,7 +454,7 @@ describe("config TUI home and navigation", () => {
     expect(view).toContain("opencode-go/deepseek-v4.1-flash");
     expect(view).toContain("provider=opencode-go");
     expect(view).toContain("llama/muse-glimmer-1.5");
-    expect(view).toMatch(/llama\/muse-glimmer-1\.5\s+provider=llama\s+locality=local\s+compaction=unprofiled/);
+    expect(view).toMatch(/llama\/muse-glimmer-1\.5\s+\[override\]\s+provider=llama\s+locality=local\s+compaction=unprofiled/);
     expect(view).toContain("fallbacks=0 []");
     view = press(app, "ESCAPE");
     expect(view).toContain("Models (6)");
@@ -1602,5 +1777,582 @@ describe("config TUI profiles flow", () => {
     for (const line of tiny.split("\n")) {
       expect(Array.from(line).length).toBeLessThanOrEqual(40);
     }
+  });
+});
+
+
+describe("config TUI merged models, cache status, and refresh flow", () => {
+  test("Models screen merges configured and discovered models with origin markers and lock status", () => {
+    const dir = makeCoreFixture();
+    writeLockFile(dir, makeMergedLock());
+    const lockBefore = readBytes(dir, "models.lock");
+    const app = createConfigTui({ coreDir: dir });
+
+    let view = openModels(app);
+    expect(view).toContain("alh config > Models");
+    expect(view).toContain("models.lock: ok");
+    expect(view).toContain(
+      "opencode-go/deepseek-v4.1-flash [override+discovered]",
+    );
+    expect(view).toContain("opencode-go/deepseek-v4-mini [discovered]");
+    expect(view).toContain("llama/muse-glimmer-1.5 [override]");
+    expect(view).not.toContain("deepseek/deepseek-chat");
+    expect(view).toContain("Refresh models from providers");
+
+    view = press(app, "ESCAPE");
+    expect(view).toContain("Models (7)");
+
+    view = openModels(app);
+    view = pressRepeated(app, "DOWN", 6);
+    expect(selectedLine(view)).toContain("opencode-go/deepseek-v4-mini");
+    expect(selectedLine(view)).toContain("[discovered]");
+    view = press(app, "ENTER");
+    expect(view).toContain(
+      "alh config > Models > Detail opencode-go/deepseek-v4-mini",
+    );
+    expect(view).toContain("Read-only");
+    expect(view).toContain("origin=discovered");
+    expect(view).toContain("provider=opencode-go");
+    expect(view).toContain("locality=cloud");
+    expect(view).toContain("data_class=external");
+    expect(view).toContain("compaction: (unset) fallbacks: (unset)");
+    expect(view).toContain(
+      "capabilities: tools=true, json=true (source=provider_catalog)",
+    );
+    expect(view).toContain(
+      "limits: context=128000, output=8192 (source=provider_catalog)",
+    );
+    expect(view).toContain("cost: known=true, currency=USD");
+    expect(view).toContain("runtime: status=available");
+    expect(view).toContain("provenance:");
+    expect(view).toContain("unknown fields:");
+    expect(view).toContain("refresh hint:");
+    expect(view).not.toContain("Preview & apply");
+    expect(view).not.toContain(" > Edit");
+    expect(view).not.toContain("alh config > Models > Edit");
+
+    view = press(app, "ENTER");
+    expect(view).toContain("alh config > Models > Detail");
+    view = press(app, "char:y");
+    expect(view).toContain("alh config > Models > Detail");
+    expect(readBytes(dir, "models.lock").equals(lockBefore)).toBe(true);
+
+    view = press(app, "ESCAPE");
+    expect(view).toContain("alh config > Models");
+    expect(selectedLine(view)).toContain("opencode-go/deepseek-v4-mini");
+    view = pressRepeated(app, "UP", 6);
+    expect(selectedLine(view)).toContain(
+      "opencode-go/deepseek-v4.1-flash [override+discovered]",
+    );
+    view = press(app, "ENTER");
+    expect(view).toContain(
+      "alh config > Models > Edit opencode-go/deepseek-v4.1-flash",
+    );
+    expect(view).toContain("Compaction: unprofiled");
+  });
+
+  test("Fallbacks checklist includes discovered-only models marked and applies them as fallback", () => {
+    const dir = makeCoreFixture();
+    writeLockFile(dir, makeMergedLock());
+    const beforeBytes = readBytes(dir, "models.yaml");
+    const app = createConfigTui({ coreDir: dir });
+
+    openModels(app);
+    press(app, "ENTER");
+    press(app, "DOWN");
+    let view = press(app, "ENTER");
+    expect(view).toContain("opencode-go/deepseek-v4-mini [discovered]");
+    expect(view).not.toContain("deepseek/deepseek-chat");
+    const rows = view
+      .split("\n")
+      .map((line) => line.replace(/^[> ] /, ""))
+      .filter((line) => /^\[(?: |\d+)\] /.test(line));
+    expect(rows).toContain("[ ] opencode-go/deepseek-v4-mini [discovered]");
+
+    view = pressRepeated(app, "DOWN", 5);
+    expect(selectedLine(view)).toContain(
+      "opencode-go/deepseek-v4-mini [discovered]",
+    );
+    view = press(app, "char: ");
+    expect(view).toContain("[3] opencode-go/deepseek-v4-mini [discovered]");
+    view = press(app, "ENTER");
+    expect(view).toContain(
+      "Fallbacks: opencode-go/deepseek-v4-pro,opencode-go/hy4-flash,opencode-go/deepseek-v4-mini",
+    );
+    expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
+
+    view = press(app, "DOWN");
+    expect(selectedLine(view)).toContain("Preview & apply");
+    view = press(app, "ENTER");
+    expect(view).toContain("alh config > Preview models.yaml");
+    expect(view).toContain("+      - opencode-go/deepseek-v4-mini");
+    view = press(app, "char:y");
+    expect(view).toContain("Applied models.yaml");
+    const updated = parse(readText(dir, "models.yaml")) as any;
+    const model = updated.models.find(
+      (entry: any) => entry.id === "opencode-go/deepseek-v4.1-flash",
+    );
+    expect(model.fallbacks).toContain("opencode-go/deepseek-v4-mini");
+    const result = runCli(["config", "validate", "--core", dir]);
+    expect(result.status).toBe(0);
+    expect((JSON.parse(result.stdout) as any).ok).toBe(true);
+  });
+
+  test("Profiles model picker includes discovered-only models marked and applies them", () => {
+    const dir = makeCoreFixture();
+    writeLockFile(dir, makeMergedLock());
+    const before = readText(dir, "profiles.yaml");
+    const app = createConfigTui({ coreDir: dir });
+
+    let view = openProfiles(app);
+    expect(view).toContain("alh config > Profiles");
+    view = press(app, "ENTER");
+    expect(view).toContain("alh config > Profiles > Edit sequential");
+    press(app, "DOWN");
+    press(app, "DOWN");
+    view = press(app, "ENTER");
+    expect(view).toContain("Select model (builder)");
+    expect(view).toContain("opencode-go/deepseek-v4-mini [discovered]");
+    view = pressRepeated(app, "DOWN", 3);
+    expect(selectedLine(view)).toContain(
+      "opencode-go/deepseek-v4-mini [discovered]",
+    );
+    view = press(app, "ENTER");
+    expect(view).toContain("builder: opencode-go/deepseek-v4-mini");
+    expect(readText(dir, "profiles.yaml")).toBe(before);
+
+    view = pressRepeated(app, "DOWN", 9);
+    expect(selectedLine(view)).toContain("Preview & apply");
+    view = press(app, "ENTER");
+    expect(view).toContain("alh config > Preview profiles.yaml");
+    expect(view).toContain("+      builder: opencode-go/deepseek-v4-mini");
+    view = press(app, "char:y");
+    expect(view).toContain("Applied profiles.yaml");
+    expect(view).toContain("provision: alh config install-open-code");
+    const updated = parse(readText(dir, "profiles.yaml")) as any;
+    expect(updated.profiles.sequential.models.builder).toBe(
+      "opencode-go/deepseek-v4-mini",
+    );
+    const result = runCli(["config", "validate", "--core", dir]);
+    expect(result.status).toBe(0);
+    expect((JSON.parse(result.stdout) as any).ok).toBe(true);
+  });
+
+  test("missing, stale, corrupt, and unreadable lock states are informational without error screen or validation findings", () => {
+    const cases: Array<{
+      name: string;
+      setup: (dir: string) => void;
+      expectedStatus: string;
+      hasDiscovered: boolean;
+    }> = [
+      {
+        name: "missing",
+        setup: () => {},
+        expectedStatus: "missing",
+        hasDiscovered: false,
+      },
+      {
+        name: "stale",
+        setup: (dir) =>
+          writeLockFile(
+            dir,
+            makeMergedLock({
+              generatedAt: "2020-01-01T00:00:00.000Z",
+              fetchedAt: "2020-01-01T00:00:00.000Z",
+            }),
+          ),
+        expectedStatus: "stale",
+        hasDiscovered: true,
+      },
+      {
+        name: "corrupt JSON",
+        setup: (dir) => writeText(dir, "models.lock", "{not-json"),
+        expectedStatus: "corrupt",
+        hasDiscovered: false,
+      },
+      {
+        name: "corrupt schema",
+        setup: (dir) =>
+          writeLockFile(dir, { version: 99, providers: {} }),
+        expectedStatus: "corrupt",
+        hasDiscovered: false,
+      },
+      {
+        name: "unreadable",
+        setup: (dir) => mkdirSync(path.join(dir, "models.lock")),
+        expectedStatus: "unreadable",
+        hasDiscovered: false,
+      },
+    ];
+    for (const entry of cases) {
+      const dir = makeCoreFixture();
+      entry.setup(dir);
+      const app = createConfigTui({ coreDir: dir });
+      let view = openModels(app);
+      expect(view).toContain(`models.lock: ${entry.expectedStatus}`);
+      expect(view).not.toContain("Error loading configuration");
+      expect(view).not.toContain("alh config > Error");
+      if (entry.hasDiscovered) {
+        expect(view).toContain("opencode-go/deepseek-v4-mini [discovered]");
+      } else {
+        expect(view).toContain("llama/muse-glimmer-1.5 [override]");
+        expect(view).not.toContain("opencode-go/deepseek-v4-mini");
+      }
+      view = press(app, "ESCAPE");
+      view = openValidate(app);
+      expect(view).toContain("Result: ok (0 findings)");
+      expect(view).toContain("No findings");
+    }
+  });
+
+  test("cache-only open and navigation never call the injected refresh dependency", () => {
+    const dir = makeCoreFixture();
+    writeLockFile(dir, makeMergedLock());
+    const before = new Map(
+      CONFIG_FILES.map((file) => [file, readBytes(dir, file)]),
+    );
+    const lockBefore = readBytes(dir, "models.lock");
+    let calls = 0;
+    const app = createConfigTui({
+      coreDir: dir,
+      refreshModels: () => {
+        calls += 1;
+        throw new Error("refresh must not run during cache-only navigation");
+      },
+    });
+    renderApp(app);
+    openRoles(app);
+    renderApp(app);
+    press(app, "ESCAPE");
+    openModels(app);
+    renderApp(app);
+    pressRepeated(app, "DOWN", 6);
+    press(app, "ENTER");
+    renderApp(app);
+    press(app, "ESCAPE");
+    press(app, "ESCAPE");
+    openProfiles(app);
+    renderApp(app);
+    press(app, "ESCAPE");
+    openProviders(app);
+    renderApp(app);
+    press(app, "ESCAPE");
+    openValidate(app);
+    renderApp(app);
+    expect(calls).toBe(0);
+    for (const file of CONFIG_FILES) {
+      expect(readBytes(dir, file).equals(before.get(file)!)).toBe(true);
+    }
+    expect(readBytes(dir, "models.lock").equals(lockBefore)).toBe(true);
+  });
+
+  test("Models refresh confirmation cancel does nothing and confirm ignores keys while pending then reloads lock", async () => {
+    const dir = makeCoreFixture();
+    const calls: Array<{ coreDir: string }> = [];
+    let resolveRefresh!: (value: RefreshModelsResult) => void;
+    const pending = new Promise<RefreshModelsResult>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    const app = createConfigTui({
+      coreDir: dir,
+      refreshModels: (options) => {
+        calls.push(options);
+        writeLockFile(dir, makeMergedLock());
+        return pending;
+      },
+    });
+
+    let view = openModels(app);
+    expect(view).toContain("models.lock: missing");
+    view = pressRepeated(app, "DOWN", 6);
+    expect(selectedLine(view)).toContain("Refresh models from providers");
+    view = press(app, "ENTER");
+    expect(view).toContain("alh config > Models > Refresh models");
+    expect(view).toContain(
+      "This will query enabled providers and update core/models.lock.",
+    );
+    expect(view).toContain("y to confirm or n/ESC to cancel");
+    view = press(app, "char:n");
+    expect(view).toContain("alh config > Models");
+    expect(calls.length).toBe(0);
+    expect(existsSync(path.join(dir, "models.lock"))).toBe(false);
+
+    view = press(app, "ENTER");
+    expect(view).toContain("alh config > Models > Refresh models");
+    view = press(app, "ESCAPE");
+    expect(view).toContain("alh config > Models");
+    expect(calls.length).toBe(0);
+    expect(existsSync(path.join(dir, "models.lock"))).toBe(false);
+
+    view = press(app, "ENTER");
+    view = press(app, "char:y");
+    expect(calls.length).toBe(1);
+    expect(calls[0]!.coreDir).toBe(dir);
+    expect(view).toContain("Refreshing models...");
+    expect(view).toContain("alh config > Models");
+    expect(view).toContain("models.lock: missing");
+
+    const pendingView = press(app, "ESCAPE");
+    expect(pendingView).toContain("Refreshing models...");
+    expect(pendingView).toContain("alh config > Models");
+
+    resolveRefresh(
+      makeRefreshResult(dir, {
+        "opencode-go": {
+          id: "opencode-go",
+          enabled: true,
+          status: "ok",
+          model_count: 2,
+          model_ids: [
+            "opencode-go/deepseek-v4.1-flash",
+            "opencode-go/deepseek-v4-mini",
+          ],
+        },
+        strata: {
+          id: "strata",
+          enabled: true,
+          status: "ok",
+          model_count: 0,
+          model_ids: [],
+        },
+        deepseek: {
+          id: "deepseek",
+          enabled: false,
+          status: "skipped",
+          model_count: 0,
+          model_ids: [],
+        },
+        llama: {
+          id: "llama",
+          enabled: true,
+          status: "error",
+          error: "connection refused",
+          errors: ["connection refused"],
+          model_count: 0,
+          model_ids: [],
+        },
+      }),
+    );
+    await flushAsync();
+    view = renderApp(app);
+    expect(view).toContain(
+      "Models refreshed: ok=2 partial=0 error=1 skipped=1 models=2 errors=1 changed=yes",
+    );
+    expect(view).toContain("models.lock: ok");
+    expect(view).toContain("opencode-go/deepseek-v4-mini [discovered]");
+    expect(view).not.toContain("Refreshing models...");
+    expect(app.shouldExit()).toBe(false);
+    app.handleKey("char:q");
+    expect(app.shouldExit()).toBe(true);
+  });
+
+  test("refresh rejection and invalid result report error status without affecting exit", async () => {
+    const dir = makeCoreFixture();
+    const rejectApp = createConfigTui({
+      coreDir: dir,
+      refreshModels: async () => {
+        throw new Error("network down");
+      },
+    });
+    let view = openModels(rejectApp);
+    pressRepeated(rejectApp, "DOWN", 6);
+    press(rejectApp, "ENTER");
+    view = press(rejectApp, "char:y");
+    expect(view).toContain("Refreshing models...");
+    await flushAsync();
+    view = renderApp(rejectApp);
+    expect(view).toContain("Refresh failed: network down");
+    expect(view).toContain("alh config > Models");
+    expect(rejectApp.shouldExit()).toBe(false);
+    rejectApp.handleKey("char:q");
+    expect(rejectApp.shouldExit()).toBe(true);
+
+    const invalidDir = makeCoreFixture();
+    const invalidApp = createConfigTui({
+      coreDir: invalidDir,
+      refreshModels: async () => ({}) as unknown as RefreshModelsResult,
+    });
+    openModels(invalidApp);
+    pressRepeated(invalidApp, "DOWN", 6);
+    press(invalidApp, "ENTER");
+    press(invalidApp, "char:y");
+    await flushAsync();
+    view = renderApp(invalidApp);
+    expect(view).toContain("Refresh failed: invalid refresh result");
+    expect(invalidApp.shouldExit()).toBe(false);
+  });
+});
+
+
+describe("config TUI provider discovery status and cloud errors", () => {
+  test("Providers screen shows discovery status, timestamps, observations, local errors, and skipped disabled cloud without alarm", () => {
+    const dir = makeCoreFixture();
+    writeLockFile(
+      dir,
+      makeMergedLock({
+        deepseekStatus: "error",
+        deepseekError: "prior auth failure",
+      }),
+    );
+    const app = createConfigTui({ coreDir: dir });
+    const view = openProviders(app);
+
+    expect(view).toContain("alh config > Providers");
+    expect(view).toContain(
+      "opencode-go enabled=true locality=cloud data_class=external discovery_status=ok",
+    );
+    expect(view).toContain("fetched_at=");
+    expect(view).toContain("last_attempt_at=");
+    expect(view).toContain(
+      "strata enabled=true locality=local data_class=internal discovery_status=ok",
+    );
+    expect(view).toContain("observations:");
+    expect(view).toContain("strata-qwen4-1m");
+    expect(view).toContain(
+      "llama enabled=true locality=local data_class=internal discovery_status=error",
+    );
+    expect(view).toContain("errors: connection refused");
+    expect(view).toContain(
+      "deepseek enabled=false locality=cloud data_class=external status=unverified",
+    );
+    expect(view).toContain("discovery_status=skipped");
+    expect(view).toContain("skipped: provider disabled");
+    expect(view).not.toContain("CLOUD PROVIDER ERROR");
+    expect(view).not.toContain("prior auth failure");
+    expect(view).toContain("Check providers");
+  });
+
+  test("enabled cloud provider failures render error-styled cloud notices distinct from local errors", () => {
+    const dir = makeCoreFixture();
+    writeLockFile(
+      dir,
+      makeMergedLock({
+        opencodeStatus: "error",
+        opencodeError: "auth_failed: unauthorized",
+        opencodeErrors: ["auth_failed: unauthorized"],
+        deepseekStatus: "error",
+        deepseekError:
+          "auth_missing: environment variable DEEPSEEK_API_KEY is not set",
+        deepseekErrors: [
+          "auth_missing: environment variable DEEPSEEK_API_KEY is not set",
+        ],
+      }),
+    );
+    rewriteYaml(dir, "providers.yaml", (doc) => {
+      doc.providers.deepseek.enabled = true;
+    });
+    const app = createConfigTui({ coreDir: dir });
+    openProviders(app);
+    const raw = app.render({ columns: 100, rows: 30 });
+    const view = stripAnsi(raw);
+
+    expect(view).toContain(
+      "CLOUD PROVIDER ERROR opencode-go: auth_failed: unauthorized",
+    );
+    expect(view).toContain(
+      "CLOUD PROVIDER ERROR deepseek: auth_missing: environment variable DEEPSEEK_API_KEY is not set",
+    );
+    expect(raw).toMatch(/\x1b\[31mCLOUD PROVIDER ERROR opencode-go:/);
+    expect(view).toContain("llama enabled=true locality=local");
+    expect(view).toContain("discovery_status=error");
+    expect(view).toContain("errors: connection refused");
+    expect(view).not.toContain("CLOUD PROVIDER ERROR llama");
+    expect(view).not.toContain("Error loading configuration");
+  });
+
+  test("Check providers confirmation cancel does nothing and confirm reloads lock with cloud error in screen and refresh status", async () => {
+    const dir = makeCoreFixture();
+    const calls: Array<{ coreDir: string }> = [];
+    let resolveRefresh!: (value: RefreshModelsResult) => void;
+    const pending = new Promise<RefreshModelsResult>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    const app = createConfigTui({
+      coreDir: dir,
+      refreshModels: (options) => {
+        calls.push(options);
+        writeLockFile(
+          dir,
+          makeMergedLock({
+            opencodeStatus: "error",
+            opencodeError: "auth_failed: unauthorized",
+            opencodeErrors: ["auth_failed: unauthorized"],
+          }),
+        );
+        return pending;
+      },
+    });
+
+    let view = openProviders(app);
+    expect(view).toContain("Check providers");
+    view = pressRepeated(app, "DOWN", 4);
+    expect(selectedLine(view)).toContain("Check providers");
+    view = press(app, "ENTER");
+    expect(view).toContain("alh config > Providers > Check providers");
+    expect(view).toContain(
+      "This will query enabled providers, update core/models.lock, and reload provider status.",
+    );
+    view = press(app, "char:n");
+    expect(view).toContain("alh config > Providers");
+    expect(calls.length).toBe(0);
+    expect(existsSync(path.join(dir, "models.lock"))).toBe(false);
+
+    view = press(app, "ENTER");
+    view = press(app, "char:y");
+    expect(calls.length).toBe(1);
+    expect(calls[0]!.coreDir).toBe(dir);
+    expect(view).toContain("Refreshing models...");
+    expect(view).toContain("alh config > Providers");
+
+    resolveRefresh(
+      makeRefreshResult(dir, {
+        "opencode-go": {
+          id: "opencode-go",
+          enabled: true,
+          status: "error",
+          error: "auth_failed: unauthorized",
+          errors: ["auth_failed: unauthorized"],
+          model_count: 0,
+          model_ids: [],
+        },
+        strata: {
+          id: "strata",
+          enabled: true,
+          status: "ok",
+          model_count: 0,
+          model_ids: [],
+        },
+        deepseek: {
+          id: "deepseek",
+          enabled: false,
+          status: "skipped",
+          model_count: 0,
+          model_ids: [],
+        },
+        llama: {
+          id: "llama",
+          enabled: true,
+          status: "error",
+          error: "connection refused",
+          errors: ["connection refused"],
+          model_count: 0,
+          model_ids: [],
+        },
+      }),
+    );
+    await flushAsync();
+    const raw = app.render({ columns: 100, rows: 30 });
+    view = stripAnsi(raw);
+    expect(view).toContain("alh config > Providers");
+    expect(view).toContain(
+      "Models refreshed: ok=1 partial=0 error=2 skipped=1 models=0 errors=2 changed=yes",
+    );
+    expect(view).toContain(
+      "CLOUD PROVIDER ERROR opencode-go: auth_failed: unauthorized",
+    );
+    expect(view).toContain("discovery_status=error");
+    expect(view).toContain("Check providers");
+    expect(raw).toMatch(/\x1b\[31mCLOUD PROVIDER ERROR opencode-go:/);
+    expect(view).not.toContain("alh config > Error");
   });
 });

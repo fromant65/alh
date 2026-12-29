@@ -17,8 +17,6 @@ import {
 export const DEFAULT_DISCOVERY_TIMEOUT_MS = 10_000;
 export const DEFAULT_LOCAL_HTTP_TIMEOUT_MS = 3_000;
 export const DEFAULT_CLOUD_HTTP_TIMEOUT_MS = 10_000;
-export const DEFAULT_OPENCODE_GO_CATALOG_URL =
-  "https://opencode.ai/inference/go/v1/models";
 export const DEFAULT_OPENCODE_GO_CATALOG_SNAPSHOT =
   "catalog/go.catalog.json";
 
@@ -1942,32 +1940,4 @@ export async function refreshModels(
   };
 }
 
-export type RefreshModelsOptions = ModelDiscoveryOptions;
 export type RefreshModelsResult = ModelDiscoveryResult;
-export type ModelDiscoveryProvider = ModelDiscoveryProviderResult;
-export const discoverModels = refreshModels;
-export const runModelDiscovery = refreshModels;
-export const refreshModelDiscovery = refreshModels;
-export const refreshModelsLock = refreshModels;
-export const discoverProviderModels = refreshModels;
-
-export function createModelDiscovery(
-  defaults: Partial<ModelDiscoveryOptions>,
-): (options: ModelDiscoveryOptions) => Promise<ModelDiscoveryResult> {
-  return (options) =>
-    refreshModels({
-      ...defaults,
-      ...options,
-      ...(defaults.dependencies !== undefined || options.dependencies !== undefined
-        ? {
-            dependencies: {
-              ...defaults.dependencies,
-              ...options.dependencies,
-            },
-          }
-        : {}),
-      ...(defaults.deps !== undefined || options.deps !== undefined
-        ? { deps: { ...defaults.deps, ...options.deps } }
-        : {}),
-    });
-}

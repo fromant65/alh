@@ -29,12 +29,6 @@ export function assertActiveRun(log: RunLog): void {
   }
 }
 
-export function openActiveRun(root: string, runId: string): RunLog {
-  const log = RunLog.open(root, runId);
-  assertActiveRun(log);
-  return log;
-}
-
 export function ledgerStartCommand(args: readonly string[]): number {
   const { flags } = parseFlags(args, ["--run", "--goal", "--cwd"]);
   const runId = requireRunId(flags);

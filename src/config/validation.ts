@@ -128,13 +128,6 @@ export function loadCompactionProfileOptions(
   return options;
 }
 
-export function loadSelectableInferenceProfileSet(
-  coreDir: string,
-): Set<string> | undefined {
-  const selectable = loadSelectableInferenceProfiles(coreDir);
-  return selectable === undefined ? undefined : new Set(selectable);
-}
-
 function indexLabel(entry: Record<string, unknown>, index: number): string {
   const id = entry["id"];
   return isNonEmptyString(id) ? `role "${id}"` : `roles[${index}]`;
@@ -533,7 +526,6 @@ function validateProviders(
 
 interface ProfilesCrossValidation {
   knownRoleIds?: ReadonlySet<string> | undefined;
-  roleModelById?: ReadonlyMap<string, string> | undefined;
   knownModelIds?: ReadonlySet<string> | undefined;
 }
 
@@ -792,7 +784,6 @@ export function validateConfigDocuments(
   }
 
   const knownRoleIds = new Set<string>();
-  const roleModelById = new Map<string, string>();
   const rawRoles = roots.roles?.["roles"];
   if (Array.isArray(rawRoles)) {
     for (const entry of rawRoles) {
@@ -800,10 +791,6 @@ export function validateConfigDocuments(
       const id = entry["id"];
       if (!isNonEmptyString(id)) continue;
       knownRoleIds.add(id);
-      const modelRef = entry["model_ref"];
-      if (!roleModelById.has(id) && isNonEmptyString(modelRef)) {
-        roleModelById.set(id, modelRef);
-      }
     }
   }
 
@@ -828,7 +815,6 @@ export function validateConfigDocuments(
       findings,
       {
         knownRoleIds: roots.roles === undefined ? undefined : knownRoleIds,
-        roleModelById: roots.roles === undefined ? undefined : roleModelById,
         knownModelIds,
       },
       options,

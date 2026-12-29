@@ -150,10 +150,6 @@ function sha256(bytes: Buffer | string): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-export function backupTimestamp(now: Date = new Date()): string {
-  return now.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
-}
-
 function readMapValue(map: YAMLMap<unknown, unknown>, key: string): unknown {
   const value: unknown = map.get(key);
   if (isMap(value) || isSeq(value) || isScalar(value)) return value.toJSON();
@@ -855,14 +851,6 @@ export function setModel(input: SetModelInput): MutationResult {
 
   return finishMutation(context, edits.length > 0, edits);
 }
-
-export {
-  restoreBackup,
-  type RestoreBackupInput,
-  type RestoredFrom,
-  type RestoreResult,
-  type RestoreWarning,
-} from "./restore";
 
 export function setProfile(input: SetProfileInput): MutationResult {
   if (input.active === undefined && input.models === undefined) {

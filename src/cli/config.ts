@@ -30,8 +30,6 @@ import {
 } from "../config/validation";
 import { USAGE } from "./usage";
 
-export { runConfigTui };
-
 const DEFAULT_CONFIG = "~/.config/opencode/opencode.json";
 const DEFAULT_CORE_DIR = path.resolve(import.meta.dir, "..", "..", "core");
 

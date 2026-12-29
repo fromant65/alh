@@ -3,9 +3,7 @@ import * as path from "node:path";
 
 export const MODELS_LOCK_FILENAME = "models.lock";
 export const MODELS_LOCK_VERSION = 1;
-export const MODELS_LOCK_SCHEMA_VERSION = MODELS_LOCK_VERSION;
 export const MODELS_LOCK_STALE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
-export const DEFAULT_MODELS_LOCK_STALE_AFTER_MS = MODELS_LOCK_STALE_AFTER_MS;
 
 export type ModelsLockStatus =
   | "missing"
@@ -455,18 +453,9 @@ export function readModelsLock(
   };
 }
 
-export function readModelsLockState(
-  coreDir: string,
-  options: ReadModelsLockOptions = {},
-): ModelsLockState {
-  return readModelsLock(coreDir, options);
-}
-
 export function serializeModelsLock(lock: ModelsLockDocument): string {
   return `${JSON.stringify(lock, null, 2)}\n`;
 }
-
-export const stringifyModelsLock = serializeModelsLock;
 
 export type ResolvedModelOrigin = "configured" | "discovered" | "merged";
 
@@ -1097,12 +1086,6 @@ export function resolveModelsCatalog(
     result.providers = providerStatuses;
   }
   return result;
-}
-
-export function resolveModels(
-  input: ResolveModelsInput,
-): ResolvedModelsResult {
-  return resolveModelsCatalog(input);
 }
 
 export function lockDiscoveredModelIds(

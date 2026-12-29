@@ -54,10 +54,6 @@ export const CURATED_TOOLCHAIN_ENV_ALLOWLIST = [
   "DOTNET_ROOT",
 ] as const;
 
-export function isValidEnvName(name: string): boolean {
-  return ENV_NAME_RE.test(name);
-}
-
 /** Parse a comma-separated allow-by-name list, rejecting invalid names. */
 export function parseEnvAllowList(raw: string, source = "env allowlist"): string[] {
   if (raw.trim().length === 0) return [];

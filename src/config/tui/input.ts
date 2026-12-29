@@ -21,6 +21,10 @@ function decodeChunk(chunk: string | Buffer | Uint8Array): string {
   return typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
 }
 
+// Maximum length of an incomplete escape sequence kept across feeds. Longer
+// unterminated sequences are discarded so pending input stays bounded.
+const MAX_PENDING_ESCAPE_LENGTH = 4096;
+
 function consumeOsc(
   text: string,
   start: number,
@@ -29,8 +33,21 @@ function consumeOsc(
   while (index < text.length) {
     const code = text.charCodeAt(index);
     if (code === 0x07) return { next: index + 1, incomplete: false };
-    if (code === 0x1b && text[index + 1] === "\\") {
-      return { next: index + 2, incomplete: false };
+    if (code === 0x1b) {
+      if (index + 1 >= text.length) {
+        return { next: text.length, incomplete: true };
+      }
+      if (text[index + 1] === "\\") {
+        return { next: index + 2, incomplete: false };
+      }
+      // ESC followed by anything else aborts the OSC; leave the ESC for the
+      // normal escape-sequence parser.
+      return { next: index, incomplete: false };
+    }
+    if (code < 0x20) {
+      // C0 control bytes other than BEL/ESC abort the OSC without consuming
+      // the control byte, so Ctrl-C and similar input are not swallowed.
+      return { next: index, incomplete: false };
     }
     index += 1;
   }
@@ -83,6 +100,11 @@ function consumeSso(
   return { next: start + 3, key };
 }
 
+function pendingEscape(text: string, start: number): string {
+  if (text.length - start > MAX_PENDING_ESCAPE_LENGTH) return "";
+  return text.slice(start);
+}
+
 function parseCompleteText(text: string): { keys: Key[]; pending: string } {
   const keys: Key[] = [];
   let index = 0;
@@ -93,12 +115,12 @@ function parseCompleteText(text: string): { keys: Key[]; pending: string } {
     if (code === 0x1b) {
       const next = text[index + 1];
       if (next === undefined) {
-        return { keys, pending: text.slice(index) };
+        return { keys, pending: pendingEscape(text, index) };
       }
       if (next === "[") {
         const parsed = consumeCsi(text, index);
         if (parsed.incomplete) {
-          return { keys, pending: text.slice(index) };
+          return { keys, pending: pendingEscape(text, index) };
         }
         if (parsed.key !== null) keys.push(parsed.key);
         index = parsed.next;
@@ -106,7 +128,7 @@ function parseCompleteText(text: string): { keys: Key[]; pending: string } {
       }
       if (next === "O") {
         if (index + 2 >= text.length) {
-          return { keys, pending: text.slice(index) };
+          return { keys, pending: pendingEscape(text, index) };
         }
         const parsed = consumeSso(text, index);
         if (parsed.key !== null) keys.push(parsed.key);
@@ -116,7 +138,7 @@ function parseCompleteText(text: string): { keys: Key[]; pending: string } {
       if (next === "]") {
         const parsed = consumeOsc(text, index);
         if (parsed.incomplete) {
-          return { keys, pending: text.slice(index) };
+          return { keys, pending: pendingEscape(text, index) };
         }
         index = parsed.next;
         continue;
@@ -173,7 +195,7 @@ export function createInputParser(): InputParser {
       return keys;
     },
     hasPendingEscape(): boolean {
-      return pending === "\x1b";
+      return pending.length > 0;
     },
   };
 }

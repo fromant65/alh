@@ -547,6 +547,72 @@ describe("stateful input parser", () => {
     expect(splitOsc.feed("tle\x07x")).toEqual(["char:x"]);
   });
 
+  test("aborts unterminated OSC on C0 controls without swallowing Ctrl-C or following keys", () => {
+    const parser = createInputParser();
+    expect(parser.feed("\x1b]")).toEqual([]);
+    expect(parser.hasPendingEscape()).toBe(true);
+    expect(parser.feed("\x03")).toEqual(["CTRL_C"]);
+    expect(parser.hasPendingEscape()).toBe(false);
+    expect(parser.feed("q")).toEqual(["char:q"]);
+
+    expect(parseInputChunk("\x1b]0;title\x03q")).toEqual([
+      "CTRL_C",
+      "char:q",
+    ]);
+  });
+
+  test("handles ESC inside OSC as ST terminator, incomplete tail, or abort", () => {
+    expect(parseInputChunk("\x1b]0;title\x1b\\q")).toEqual(["char:q"]);
+
+    const splitSt = createInputParser();
+    expect(splitSt.feed("\x1b]0;title\x1b")).toEqual([]);
+    expect(splitSt.hasPendingEscape()).toBe(true);
+    expect(splitSt.feed("\\q")).toEqual(["char:q"]);
+
+    expect(parseInputChunk("\x1b]0;title\x1b[A")).toEqual(["UP"]);
+    expect(parseInputChunk("\x1b]0;title\x1bq")).toEqual([
+      "ESCAPE",
+      "char:q",
+    ]);
+  });
+
+  test("reports any pending incomplete escape sequence and flush clears it", () => {
+    for (const sequence of ["\x1b", "\x1b[", "\x1bO", "\x1b]0;title"]) {
+      const parser = createInputParser();
+      expect(parser.feed(sequence)).toEqual([]);
+      expect(parser.hasPendingEscape()).toBe(true);
+      expect(parser.flush()).toEqual(sequence === "\x1b" ? ["ESCAPE"] : []);
+      expect(parser.hasPendingEscape()).toBe(false);
+      expect(parser.feed("q")).toEqual(["char:q"]);
+    }
+
+    const csi = createInputParser();
+    expect(csi.feed("\x1b[")).toEqual([]);
+    expect(csi.flush()).toEqual([]);
+    expect(csi.hasPendingEscape()).toBe(false);
+    expect(csi.feed("A")).toEqual(["char:A"]);
+  });
+
+  test("bounds unterminated OSC and CSI pending state and recovers", () => {
+    const hugeOsc = createInputParser();
+    expect(hugeOsc.feed(`\x1b]${"a".repeat(100_000)}`)).toEqual([]);
+    expect(hugeOsc.hasPendingEscape()).toBe(false);
+    expect(hugeOsc.flush()).toEqual([]);
+    expect(hugeOsc.feed("q")).toEqual(["char:q"]);
+
+    const hugeCsi = createInputParser();
+    expect(hugeCsi.feed(`\x1b[${"1".repeat(100_000)}`)).toEqual([]);
+    expect(hugeCsi.hasPendingEscape()).toBe(false);
+    expect(hugeCsi.flush()).toEqual([]);
+    expect(hugeCsi.feed("q")).toEqual(["char:q"]);
+
+    const bounded = createInputParser();
+    expect(bounded.feed(`\x1b]0;${"a".repeat(1000)}`)).toEqual([]);
+    expect(bounded.hasPendingEscape()).toBe(true);
+    expect(bounded.flush()).toEqual([]);
+    expect(bounded.feed("q")).toEqual(["char:q"]);
+  });
+
   test("keeps complete chunk behavior and emits pending ESC on flush only", () => {
     expect(parseInputChunk("\x1b[A\x1b[B\r\x7f\x08\x1b\x03")).toEqual([
       "UP",
@@ -597,6 +663,50 @@ describe("stateful input parser", () => {
     expect(stripAnsi(output.lastFrame)).toContain("alh config > Roles");
     input.pushText("q");
     await withTimeout(promise, 500, "runner did not exit on q");
+  });
+
+  test("runner recovers from Alt+] via timeout or Ctrl-C instead of freezing", async () => {
+    const dir = makeCoreFixture();
+
+    const input = new FakeInput();
+    const output = new FakeOutput();
+    const signals = new EventEmitter();
+    const promise = runConfigTui({
+      coreDir: dir,
+      input: input as any,
+      output: output as any,
+      signalSource: signals,
+    });
+    input.pushText("\r");
+    expect(stripAnsi(output.lastFrame)).toContain("alh config > Roles");
+    input.pushText("\x1b]");
+    expect(stripAnsi(output.lastFrame)).toContain("alh config > Roles");
+    await delay(80);
+    input.pushText("\x1b[B");
+    const navigated = stripAnsi(output.lastFrame);
+    expect(navigated).toContain("alh config > Roles");
+    expect(selectedLine(navigated)).toContain("builder");
+    input.pushText("q");
+    await withTimeout(promise, 500, "runner did not exit on q after OSC timeout");
+
+    const ctrlInput = new FakeInput();
+    const ctrlOutput = new FakeOutput();
+    const ctrlSignals = new EventEmitter();
+    const ctrlPromise = runConfigTui({
+      coreDir: dir,
+      input: ctrlInput as any,
+      output: ctrlOutput as any,
+      signalSource: ctrlSignals,
+    });
+    ctrlInput.pushText("\r");
+    expect(stripAnsi(ctrlOutput.lastFrame)).toContain("alh config > Roles");
+    ctrlInput.pushText("\x1b]");
+    ctrlInput.pushText("\x03");
+    await withTimeout(
+      ctrlPromise,
+      500,
+      "runner did not exit on Ctrl-C after incomplete OSC",
+    );
   });
 
   test("runner emits lone ESC after timeout and clears the timer", async () => {
@@ -695,6 +805,58 @@ describe("navigation, small screens, compaction, and invalid tier", () => {
       compactionOptions(dir, [{ compaction: "custom" }], "custom"),
     ).toEqual(["unprofiled", "custom"]);
     expect(compactionOptions(dir, [], undefined)).toEqual(["unprofiled"]);
+  });
+
+  test("Roles keeps the selected role visible when wrapped active profile info exceeds body rows", () => {
+    const dir = makeCoreFixture();
+    rewriteYaml(dir, "profiles.yaml", (doc) => {
+      doc.active = `invalid-${"very-long-profile-name-".repeat(8)}`;
+    });
+    const app = createConfigTui({ coreDir: dir });
+    openRoles(app);
+    const view = renderApp(app, 20, 6);
+    expect(view).toContain("Active profile:");
+    expect(selectedLine(view)).toContain("orchestrator");
+    expectAsciiFrameFits(view, 20, 6);
+
+    const down = press(app, "DOWN", 20, 6);
+    expect(selectedLine(down)).toContain("builder");
+    expectAsciiFrameFits(down, 20, 6);
+
+    const oneRow = press(app, "DOWN", 20, 3);
+    expectAsciiFrameFits(oneRow, 20, 3);
+    const zeroRows = renderApp(app, 20, 2);
+    expectAsciiFrameFits(zeroRows, 20, 2);
+  });
+
+  test("Roles with no roles still reports the empty list on narrow terminals", () => {
+    const dir = makeCoreFixture();
+    rewriteYaml(dir, "roles.yaml", (doc) => {
+      doc.roles = [];
+    });
+    const app = createConfigTui({ coreDir: dir });
+    openRoles(app);
+    const view = renderApp(app, 20, 6);
+    expect(view).toContain("(no roles)");
+    expectAsciiFrameFits(view, 20, 6);
+  });
+
+  test("missing and null role tiers render as (none) without rewriting roles.yaml", () => {
+    const dir = makeCoreFixture();
+    rewriteYaml(dir, "roles.yaml", (doc) => {
+      delete doc.roles[0].tier;
+      doc.roles[1].tier = null;
+    });
+    const beforeBytes = readBytes(dir, "roles.yaml");
+    const app = createConfigTui({ coreDir: dir });
+    openRoles(app);
+    const view = renderApp(app, 120, 60);
+    expect(view).toContain("orchestrator tier=(none) active=true");
+    expect(view).toContain("builder tier=(none) active=true");
+    expect(view).not.toContain("orchestrator tier=lead");
+    expect(view).not.toContain("builder tier=lead");
+    expect(readBytes(dir, "roles.yaml").equals(beforeBytes)).toBe(true);
+    expect(backupNames(dir, "roles.yaml")).toEqual([]);
   });
 
   test("invalid stored role tier renders raw in read-only Roles without rewriting the file", () => {

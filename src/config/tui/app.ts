@@ -432,7 +432,7 @@ function readLoadedData(coreDir: string): LoadedData {
     const record = isPlainObject(entry) ? entry : {};
     return {
       id: stringValue(record["id"], `roles[${index}]`),
-      tier: stringValue(record["tier"], "lead"),
+      tier: stringValue(record["tier"]),
       active: record["active"] === true,
       modelRef: stringValue(record["model_ref"]),
       purpose: stringValue(record["purpose"]),
@@ -2014,14 +2014,17 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
   }
 
   function renderRoles(columns: number, available: number): RenderLine[] {
+    if (available <= 0) return [];
     const profileView = activeProfileView();
     const innerWidth = Math.max(1, columns - 2);
     const infoLines: RenderLine[] = wrapToWidth(
       `Active profile: ${profileView.label}`,
       innerWidth,
     ).map((text) => ({ text: `  ${text}` }));
+    const infoCap = Math.max(1, available - 1);
+    const shownInfo = infoLines.slice(0, Math.min(infoLines.length, infoCap));
     if (data.roles.length === 0) {
-      return [...infoLines, { text: "  (no roles)" }].slice(0, available);
+      return [...shownInfo, { text: "  (no roles)" }].slice(0, available);
     }
     const entries = data.roles.map((role) => {
       const model =
@@ -2029,18 +2032,19 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       const modelLabel = model.length > 0 ? model : "(none)";
       const purpose = role.purpose.trim();
       const purposeLabel = purpose.length > 0 ? purpose : "(none)";
+      const tierLabel = role.tier.trim().length > 0 ? role.tier : "(none)";
       return (
-        `${role.id}  tier=${role.tier}  active=${role.active}  effective_model=${modelLabel}\n` +
+        `${role.id}  tier=${tierLabel}  active=${role.active}  effective_model=${modelLabel}\n` +
         `purpose: ${purposeLabel}`
       );
     });
-    const remaining = Math.max(0, available - infoLines.length);
-    if (remaining === 0) return infoLines.slice(0, available);
+    const listAvailable = available - shownInfo.length;
+    if (listAvailable <= 0) return shownInfo.slice(0, available);
     return [
-      ...infoLines,
+      ...shownInfo,
       ...visibleListLines(
         buildListGroups(entries, rolesIndex, columns),
-        remaining,
+        listAvailable,
       ),
     ];
   }

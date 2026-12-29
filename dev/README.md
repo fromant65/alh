@@ -1,7 +1,7 @@
 # Developing the harness with `alh`
 
 Dogfooding workflow for slices in this repo. Execution uses the native
-OpenCode agents (D-30/D-31/D-33/D-34/D-35/D-36/D-37) and the deterministic
+OpenCode agents (D-30/D-31/D-33/D-34/D-35/D-36/D-37/D-38) and the deterministic
 `alh` CLI; there is no external driver, FSM, replay, or transition table.
 
 ## Flow
@@ -123,20 +123,24 @@ OpenCode agents (D-30/D-31/D-33/D-34/D-35/D-36/D-37) and the deterministic
   included in `tsconfig.json`, and `.gitignore` covers `__pycache__/`/`*.pyc`
   (tracked bytecode removed).
 
-## Config CLI and TUI (shipped subset through dev-0092)
+## Config CLI and TUI (shipped subset through dev-0097)
 
 `alh config` includes the external-configuration CLI (dev-0047 and follow-ups
 dev-0054..dev-0063), external backups store/restore, the interactive config
 TUI (dev-0049, selectors dev-0052, hardening dev-0061), harness profiles
-(dev-0075..dev-0078, D-35), read-only Roles info and model discovery option A
-(dev-0080..dev-0084, D-36), and audit remediation (dev-0086..dev-0092, D-37):
+(dev-0075..dev-0078, D-35; renamed `deep`/`batch` + per-role `prompt_addenda`
+and batch methodology dev-0094..dev-0097, D-38), read-only Roles info and
+model discovery option A (dev-0080..dev-0084, D-36), and audit remediation
+(dev-0086..dev-0092, D-37):
 
 - `config install-open-code [--config <path>] [--core <dir>] [--dry-run]
   [--no-backup]` requires `core/roles.yaml` and `core/profiles.yaml`
   (fail-closed) and projects the active profile's `models.<role>` (fallback to
-  the homonymous role `model_ref`) into each agent `model`; the parallel
-  profile appends `core/opencode/profiles/parallel-orchestrator.md` to the
-  orchestrator `system` (sequential has no addendum). It parses JSONC
+  the homonymous role `model_ref`) into each agent `model`, plus each
+  `prompt_addenda` entry only to its matching installed `alh-*` agent (`deep`
+  has none; `batch` declares orchestrator/builder/verifier/researcher = 4;
+  legacy profile IDs and legacy `orchestrator_prompt_addendum` are rejected).
+  It parses JSONC
   (comments/trailing commas; rewrites normalize to pretty JSON), emits
   hardened V2 permissions (secret `read`/`edit` denies with `.env.example`
   exceptions, `external_directory` ask+denies, git commit/push shell rules
@@ -148,10 +152,12 @@ TUI (dev-0049, selectors dev-0052, hardening dev-0061), harness profiles
   global config was re-applied on 2026-12-20 with projected models/permissions
   and on 2026-12-28 for dev-0065..dev-0068 prompts (external backup; dry-run
   afterward `changed:false`). The 2026-12-29 dry-run after dev-0075..dev-0078
-  with the sequential seed reported `changed:false`; no real install was
-  performed after D-35/D-36, so changing profile/models/prompts still requires
-  `alh config install-open-code` in a new session with explicit confirmation.
-  `default_agent` remains `gentle-orchestrator`.
+  reported `changed:false` against the old `sequential` seed, before the audit
+  and D-38 changes. No real install was performed after D-35/D-36/D-37/D-38;
+  after D-38's `deep`/`batch` profiles and prompts/addenda the real config
+  needs an explicit reinstall (not performed), with confirmation, a new
+  session, and manual local model reload. `default_agent` remains
+  `gentle-orchestrator`.
 - Read-only CLI: `alh config roles|models|providers|profiles [--core <dir>]`
   prints `{coreDir, path, document}` (raw parsed YAML; `models` stays raw
   `models.yaml`); `config resolved-models` prints lock state/freshness, merged
@@ -162,14 +168,28 @@ TUI (dev-0049, selectors dev-0052, hardening dev-0061), harness profiles
   `profile models[role] ?? roles.yaml model_ref`, and `purpose`; missing/empty
   tier renders `(none)`, invalid stored tiers stay raw, no role editing/model
   picker/tier cycle/active toggle/staged edits/previews).
-- Harness profiles: `core/profiles.yaml` defines `sequential` (default) and
-  `parallel`, `active`, and per-role models for all 10 catalog roles (fallback
-  `core/roles.yaml`); the parallel profile sets `orchestrator_prompt_addendum`
-  under `opencode/` (trailing-slash/escape paths rejected). CLI `config
-  profiles`, `set-profile`, `set-profile-model` and TUI Profiles list/edit
-  active and role models using single-file CAS, backup, and atomic writes only
-  to `core/profiles.yaml`; selecting a profile or model does not load/unload
-  models and needs `install-open-code` + a new session (local reload manual).
+- Harness profiles: `core/profiles.yaml` defines `deep` (versioned default)
+  and `batch` with `active` and per-role models for all 10 catalog roles
+  (fallback `core/roles.yaml`); legacy IDs `sequential`/`parallel` are
+  rejected without aliases. Optional per-profile `prompt_addenda` is a map
+  role→path relative to core under `opencode/`, restricted to the 5 installed
+  agent roles (`orchestrator`, `builder`, `verifier`, `researcher`,
+  `architect`); catalog roles without an installed agent are rejected, legacy
+  `orchestrator_prompt_addendum` is rejected with a migration hint, and paths
+  reject absolute/`..`/NUL/backslash/trailing slash/`opencode/` itself/
+  directories while requiring existing readable non-empty regular files.
+  `deep` declares no addenda; `batch` declares four
+  (`batch-{orchestrator,builder,verifier,researcher}.md`). CLI `config
+  profiles`, `set-profile <deep|batch>`, `set-profile-model <deep|batch>`, and
+  TUI Profiles list/edit active and role models using single-file CAS, backup,
+  and atomic writes only to `core/profiles.yaml`; the TUI has no addenda
+  editing (unused `addendum` field removed) and lists `deep`/`batch`. Selecting
+  a profile or model does not load/unload models and needs `install-open-code`
+  + a new session (local reload manual). Local checkout state: `core/profiles.yaml`
+  migrated preserving `active: batch` and its models (only that line differs
+  from the versioned default `active: deep`); local `core/models.yaml` remains
+  dirty/untouched (Muse changes; sha256 `a34b770407892a2d3ff440cc9f8dd48532181c3167561a81baef6a5b404d17d4`).
+  No real install after D-35..D-38.
 - Explicit model discovery (D-36, option A): generated `<coreDir>/models.lock`
   is JSON v1, gitignored (`core/models.lock` in `.gitignore`, not versioned),
   and only written by `alh config refresh-models [--core <dir>] [--dry-run]`
@@ -212,13 +232,19 @@ TUI (dev-0049, selectors dev-0052, hardening dev-0061), harness profiles
   ordered Fallbacks checklist; Fallbacks and Profiles picker use the merged
   model list above (configured entries including disabled providers, then
   discovered-only from enabled providers in a valid lock, marked
-  `[discovered]`); empty fallbacks apply cleanly.
+  `[discovered]`); empty fallbacks apply cleanly. Profiles lists `deep`/`batch`
+  and edits active/models only; it has no addenda editing and no addendum
+  field.
 - CLI validation checks structural YAML/shape/ids/refs/active bounds,
   `fallbacks` (empty valid), `compaction` against selectable
   `policies/profiles.yaml` values when present, `catalog.active_default`,
-  `defaults.tier_provider`, and `profiles.yaml` (`sequential`/`parallel`,
-  active, 10-role model refs, safe addendum under `opencode/` with no
-  trailing slash); discovered-only refs from a valid enabled-provider lock are
+  `defaults.tier_provider`, and `profiles.yaml` (required `deep`/`batch`,
+  legacy `sequential`/`parallel` rejected, active, 10-role model refs,
+  `prompt_addenda` map keys only the 5 installed agent roles, paths relative
+  under `opencode/` with trailing slash/directories/absolute/`..`/NUL/
+  backslash/`opencode/` itself rejected and files existing/readable regular/
+  non-empty; legacy `orchestrator_prompt_addendum` rejected with migrate-to-
+  `prompt_addenda` error); discovered-only refs from a valid enabled-provider lock are
   valid in validate, mutation candidates, and restore candidates. Combination
   warnings `model.cloud_fallback_egress`, `roles.disabled_provider`,
   `profiles.incompatible_local_profiles`, `profiles.unknown_inference_profile`
@@ -249,7 +275,7 @@ TUI (dev-0049, selectors dev-0052, hardening dev-0061), harness profiles
   Error→Validate→ESC. No free-text input fields exist in the config TUI.
 - Editing `core/roles.yaml` or `core/profiles.yaml` does not rewrite
   already-installed agents; re-run `install-open-code` to project updated
-  models/addendum. Config commands never execute sessions or touch run state.
+  models/addenda. Config commands never execute sessions or touch run state.
 - The permission profile is policy, not a sandbox: `shell` runs with host
   authority and can bypass `read`/`edit` denies. The generated secret/
   external_directory/git-shell rules reduce risk but do not isolate the host.
@@ -259,7 +285,7 @@ TUI (dev-0049, selectors dev-0052, hardening dev-0061), harness profiles
   `tests/model-discovery.test.ts`, `tests/model-discovery-http.test.ts`,
   `tests/config-refresh-models.test.ts`, `tests/tui-robustness.test.ts`, and
   `tests/opencode-install.test.ts` with fixtures decoupled from mutable
-  `core/` (dev-0090); the full suite is **577 tests across 23 files** (8801
+  `core/` (dev-0090); the full suite is **590 tests across 23 files** (9057
   expect calls), typecheck clean, and `python3 core/schemas/validate.py` reports
   7 valid / 5 invalid / 0 unexpected / 12 total (builtin-subset fallback).
   Doctor, dated override provenance/formats, full config schemas/validator,
@@ -267,7 +293,15 @@ TUI (dev-0049, selectors dev-0052, hardening dev-0061), harness profiles
   active-session coordination, credentials UX, compaction/profile policy
   editing, charter/skill/permission edit boundaries, a separate `alh-tui`
   app, and per-project gate test globs remain pending per `docs/tui-spec.md`
-  / D-37.
+  / D-37/D-38.
+
+### Deep/batch profile closure (dev-0094..dev-0097, D-38)
+
+- **dev-0094 (`f067b1f`)** `refactor(config): rename harness profiles to deep and batch` — canonical IDs `deep`/`batch`, old `sequential`/`parallel` rejected with no aliases across validation, installer, CLI, management, TUI, fixtures, and docs-in-code (`batch-orchestrator.md` renamed).
+- **dev-0095 (`c258091`)** `feat(config): support per-role prompt addenda` — `prompt_addenda` map replaces legacy `orchestrator_prompt_addendum` (explicit migration error), 5 installed-agent role keys only, strict relative path/file validation under `opencode/`, installer appends each addendum only to its matching `alh-*` agent; TUI drops the unused addendum field; `deep` none, `batch` four.
+- **dev-0096 (`4e04362`)** `feat(agents): add batch workflow prompt addenda` — short batch addenda for orchestrator/builder/verifier/researcher (research once + surgical briefs, right-sized change+tests tasks, grouped tiny same-file fixes, disjoint batches with serial fallback, focused builder tests only with cheap scoped typecheck, one full `alh gate run` per batch at close, integrated verifier with task→files map + seal/log, targeted fix on gate failure, TDD RED→GREEN, cross-worker review, brief-ready researcher package); minimal base orchestrator/builder alignment so check cadence/scope follow the active profile/addendum; security/tool-selection/context/docs sections preserved; no FSM/state.
+- **dev-0097** documentation closure + D-38 (this slice; docs-only; commit pending at writing). Task brief: `dev/tasks/0097-docs-deep-batch.md`.
+- Historical note: dev-0075..dev-0079 built the original D-35 `sequential`/`parallel` profiles and dev-0077 (`7564519`) added the `orchestrator_prompt_addendum`/`parallel-orchestrator.md` projection; D-38 renamed those paths/IDs and superseded that single-addendum design with per-role `prompt_addenda` (history preserved in `docs/OPEN-DECISIONS.md` D-35/D-38).
 
 ## Roles
 
@@ -341,13 +375,17 @@ TUI (dev-0049, selectors dev-0052, hardening dev-0061), harness profiles
   `opencode-go/deepseek-v4.1-flash`; builder/verifier/researcher →
   `strata/strata-qwen4-1m`), hardened rules, and the dev-0065..dev-0068
   prompts (external backup on each apply; dry-run afterward `changed:false`).
-  The dry-run after dev-0075..dev-0078 (sequential seed) also reported
-  `changed:false`, but no real install was performed after D-35/D-36.
-  Changing `core/profiles.yaml` (active profile/models), `core/roles.yaml`,
-  or prompts requires `alh config install-open-code` in a new session with
-  explicit confirmation. The sequential defaults pin local Strata models for
-  builder/verifier/researcher (and the parallel seed uses the p4-256k local
-  profile); remember local reloads are manual and GPU/RAM are constrained.
+  The dry-run after dev-0075..dev-0078 reported `changed:false` against the old
+  `sequential` seed, but no real install was performed after D-35/D-36/D-37/D-38.
+  After D-38's `deep`/`batch` profiles and prompts/addenda, the real config
+  needs an explicit reinstall (not performed). Changing `core/profiles.yaml`
+  (active profile/models), `core/roles.yaml`, or prompts/addenda requires
+  `alh config install-open-code` in a new session with explicit confirmation.
+  The `deep` defaults pin local Strata 1M models for builder/verifier/researcher
+  (and `batch` uses the p4-256k local profile); remember local reloads are
+  manual and GPU/RAM are constrained. The local checkout migrated
+  `core/profiles.yaml` preserving `active: batch` and its models (versioned
+  default `deep`); local `core/models.yaml` remains untouched.
 - The shell-context measurement protocol is prepared in
   `dev/probes/0067-orchestrator-shell-context.md`; before/after real-session
   measurement awaits new sessions running with the updated prompts.

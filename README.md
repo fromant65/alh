@@ -1,7 +1,8 @@
 # alh — native OpenCode orchestrator with deterministic execution evidence
 
 `alh` is a native OpenCode coding harness (D-30/D-31; audit remediation D-33;
-native workflow adjustments D-34; harness profiles D-35; read-only roles info
+native workflow adjustments D-34; harness profiles D-35, renamed `deep`/`batch`
+plus per-role `prompt_addenda` and batch methodology D-38; read-only roles info
 and model discovery D-36; final audit remediation D-37): agents coordinate and implement work inside
 OpenCode, while a deterministic CLI records run evidence (ledger, sealed
 gates, artifacts, landing).
@@ -11,20 +12,23 @@ gates, artifacts, landing).
 Two separate branches plus the benchmark:
 
 - **Execution branch (native agents + execution CLI):**
-  - Native prompts in `core/opencode/*.md` (plus the parallel-profile addendum
-    `core/opencode/profiles/parallel-orchestrator.md`, appended only when the
-    active profile sets it). `alh config install-open-code` installs OpenCode V2
+  - Native prompts in `core/opencode/*.md` plus optional per-role addenda in
+    `core/opencode/profiles/batch-{orchestrator,builder,verifier,researcher}.md`
+    (each addendum is appended only to its matching `alh-*` agent when the
+    active profile sets `prompt_addenda`; `deep` has none).
+    `alh config install-open-code` installs OpenCode V2
     `agents`: visible primary `alh-orchestrator` and hidden subagents
     `alh-builder`, `alh-verifier`, `alh-researcher`, `alh-architect`. Each
     agent's `model` is projected fail-closed from the active harness profile in
-    `core/profiles.yaml` (`sequential` default; per-profile `models` map for all
+    `core/profiles.yaml` (`deep` default; per-profile `models` map for all
     10 catalog roles, falling back to the homonymous role `model_ref` in
     `core/roles.yaml`; the installer requires valid `roles.yaml` and
-    `profiles.yaml`; missing/invalid/duplicate roles or profiles, empty refs, or
-    invalid addendum paths/files fail). Agents have no `steps`/`variant`; re-run
-    `install-open-code` after changing `core/roles.yaml` or `core/profiles.yaml`
-    to project new models or the parallel orchestrator addendum. The profile is
-    chosen at load, not dynamically per task.
+    `profiles.yaml`; legacy profile IDs, missing/invalid/duplicate roles or
+    profiles, empty refs, legacy `orchestrator_prompt_addendum`, invalid
+    `prompt_addenda` role keys or paths/files fail). Agents have no
+    `steps`/`variant`; re-run `install-open-code` after changing
+    `core/roles.yaml` or `core/profiles.yaml` to project new models or per-role
+    addenda. The profile is chosen at load, not dynamically per task.
   - Generated agents carry ordered OpenCode V2 permission rules: secret
     `read`/`edit` denies (`.env*`, keys, ssh/aws/gnupg, credentials dotfiles)
     with `.env.example` exceptions (read for all agents; edit for builder
@@ -41,10 +45,18 @@ Two separate branches plus the benchmark:
     builder handoff `docs` field, safe parallel delegation (read-only
     subagents concurrently when independent; multiple builders only for
     independent tasks with disjoint allowed paths and no shared mutable
-    state/resources, otherwise serialize; one writer per file/path), the
-    parallel-profile orchestrator addendum pushing smaller atomic tasks with
-    bounded context and clean handoffs (sequential has no addendum),
-    post-builder git inspection, and gate-env approval flow. C+ is policy, not
+    state/resources, otherwise serialize; one writer per file/path), the batch
+    profile addenda (research once and surgical briefs with minimal builder
+    context; right-sized tasks fitting 256k with change+tests together and tiny
+    same-file fixes grouped; disjoint-path batches with serial fallback for
+    small/overlapping/stateful/dependent work; builders run focused area tests
+    only and no full suite; one full `alh gate run` per batch at close after
+    combined-diff review; integrated `alh-verifier` receives the task→files map
+    plus gate seal/log; gate failure dispatches one targeted fix, not a batch
+    redo), base orchestrator/builder prompts deferring check cadence/scope to
+    the active profile/addendum, post-builder git inspection, and gate-env
+    approval flow. `deep` has no addenda and runs the base prompts (no new
+    FSM/state machinery). C+ is policy, not
     a sandbox: `shell` runs with host authority and can bypass `read`/`edit`
     rules; permissions must not be presented as a security boundary.
   - Deterministic execution CLI (`src/cli.ts`, package/bin `alh`):
@@ -102,26 +114,35 @@ Two separate branches plus the benchmark:
     existing JSONC (comments/trailing commas; rewrites normalize to pretty
     JSON), requires `core/roles.yaml` and `core/profiles.yaml`, resolves each
     agent `model` from the active profile's `models.<role>` (fallback role
-    `model_ref`), appends `orchestrator_prompt_addendum` to the orchestrator
-    `system` only when the active profile sets it (parallel), emits the
-    hardened V2 permission rules above, merges idempotently preserving other
-    top-level keys and existing agents, removes legacy managed `harness-*`
-    entries, never changes `default_agent` (still `gentle-orchestrator`), backs
-    up original bytes in the external backup store by default, and writes
-    atomically (temp + fsync + rename + dir fsync) preserving mode and symlink
-    target. `core/profiles.yaml` defines two fixed profiles (`sequential`,
-    `parallel`), `active: sequential` by default, and configurable models for
-    all 10 roles per profile; the sequential seed reproduces the current real
-    config. The real `~/.config/opencode/opencode.json` was re-applied on
+    `model_ref`), appends each `prompt_addenda` entry only to its matching
+    installed `alh-*` agent's `system` (`deep` has no addenda; `batch` declares
+    four), emits the hardened V2 permission rules above, merges idempotently
+    preserving other top-level keys and existing agents, removes legacy managed
+    `harness-*` entries, never changes `default_agent` (still
+    `gentle-orchestrator`), backs up original bytes in the external backup
+    store by default, and writes atomically (temp + fsync + rename + dir fsync)
+    preserving mode and symlink target. `core/profiles.yaml` defines two fixed
+    profiles (`deep`, `batch`) with `active: deep` by default and configurable
+    models for all 10 roles per profile; `prompt_addenda` is an optional
+    per-profile map restricted to the five installed agent roles (`orchestrator`,
+    `builder`, `verifier`, `researcher`, `architect`), with paths relative under
+    `opencode/` (absolute/`..`/NUL/backslash/trailing slash/`opencode/` itself/
+    directories rejected; files must exist, be readable regular files, and be
+    non-empty). Legacy `orchestrator_prompt_addendum` is explicitly rejected in
+    validation and the installer with a migrate-to-`prompt_addenda` error.
+    The real `~/.config/opencode/opencode.json` was re-applied on
     2026-12-20 and again on 2026-12-28 to project the dev-0065..dev-0068
     prompt/workflow adjustments (backup in the external store); the read-only
-    dry-run after dev-0075..dev-0078 (2026-12-29) reports `changed:false`, so no
-    real config write was needed. No real install/re-apply has been performed
-    after D-35/D-36; changing the active profile, models, roles, or prompts
-    still requires `install-open-code` in a new session with explicit
-    confirmation. Agents carry projected models
+    dry-run after dev-0075..dev-0078 (2026-12-29) reported `changed:false`
+    against the old `sequential` seed before the audit and D-38 changes. No
+    real install/re-apply has been performed after D-35/D-36/D-37/D-38;
+    changing the active profile, models, roles, prompts, or addenda still
+    requires `install-open-code` in a new session with explicit confirmation
+    (after D-38 profiles/prompts require an explicit reinstall, not performed).
+    Agents carry projected models
     (`alh-orchestrator`/`alh-architect` → `opencode-go/deepseek-v4.1-flash`;
-    builder/verifier/researcher → `strata/strata-qwen4-1m` in sequential) and
+    builder/verifier/researcher → `strata/strata-qwen4-1m` in `deep` or
+    `strata/strata-qwen4-256k-p4` in `batch`) and
     hardened permissions; `default_agent` remains `gentle-orchestrator`.
   - Interactive TUI: `alh config tui [--core <dir>]` requires a TTY. It uses
     raw mode + alternate screen with a pure ANSI renderer (no new deps). Open
@@ -148,11 +169,12 @@ Two separate branches plus the benchmark:
     locality/data class, unset compaction/fallbacks,
     facts/provenance/unknown/runtime and refresh hint; selectable
     `Refresh models from providers` confirmation action), Profiles list + edit
-    (active marker, derived local inference profile, Set active, and a model
-    picker per each of the 10 catalog roles using the merged model list with
-    `[discovered]` markers; edits `core/profiles.yaml` only, with a reminder to
-    run `alh config install-open-code` and open a new session and that local
-    model reloads are manual), Providers list + edit (per-provider discovery
+    (lists `deep`/`batch` with the active marker, derived local inference
+    profile, Set active, and a model picker per each of the 10 catalog roles
+    using the merged model list with `[discovered]` markers; edits
+    `core/profiles.yaml` active/models only, with no addenda editing and no
+    addendum field in the TUI; reminder to run `alh config install-open-code`
+    and open a new session and that local model reloads are manual), Providers list + edit (per-provider discovery
     status/source/timestamps/errors/observations, `enabled` toggle, cloud
     egress warning, and selectable `Check providers` confirmation action;
     enabled cloud providers `opencode-go`/`deepseek` in error/partial/auth
@@ -252,9 +274,14 @@ Two separate branches plus the benchmark:
     bounds, `fallbacks` (including empty `[]`) and `compaction` against
     selectable `policies/profiles.yaml` values when present,
     `catalog.active_default`, `defaults.tier_provider`; `profiles.yaml`
-    requires `sequential` and `parallel`, valid `active`, known role/model refs
-    for all 10 roles, and safe/non-empty `orchestrator_prompt_addendum` under
-    `opencode/`. Discovered-only IDs from a valid lock for enabled providers
+    requires `deep` and `batch`, valid `active`, known role/model refs for all
+    10 roles, and (when present) a `prompt_addenda` map whose keys are only the
+    five installed agent roles (`orchestrator`, `builder`, `verifier`,
+    `researcher`, `architect`) and whose paths are relative under `opencode/`
+    (no absolute/`..`/NUL/backslash/trailing slash/`opencode/` itself/
+    directories) resolving to existing readable non-empty regular files; legacy
+    `orchestrator_prompt_addendum` is rejected with a migration error.
+    Discovered-only IDs from a valid lock for enabled providers
     are valid refs alongside configured models in validate, mutation candidate
     validation, and restore candidate validation; stale lock facts remain
     usable and missing/corrupt/unreadable locks are ignored (discovered-only
@@ -270,8 +297,8 @@ Two separate branches plus the benchmark:
     `--clear-fallbacks`; CSV list otherwise), `set-provider-enabled`
     (`enabled`; enabling a cloud provider returns a non-blocking
     `provider.cloud_egress` mutation warning), `set-profile
-    <sequential|parallel>` (active profile), and `set-profile-model
-    <sequential|parallel> <role-id> --model <ref>` (per-profile role model;
+    <deep|batch>` (active profile), and `set-profile-model
+    <deep|batch> <role-id> --model <ref>` (per-profile role model;
     model refs may be configured or discovered-only from a valid lock).
     The TUI uses the same management/validation/diff layer for model/provider/
     profile declared fields; Roles is informational only;
@@ -291,8 +318,8 @@ Two separate branches plus the benchmark:
     `*.bak-pre-alh-*` pattern. Config commands never execute sessions or touch
     run state; editing `core/roles.yaml` or `core/profiles.yaml` does not
     rewrite already-installed agents or the OpenCode config, but re-running
-    `install-open-code` projects the updated roles/models/addendum. Selecting
-    the parallel profile or a different local model does not load/unload
+    `install-open-code` projects the updated roles/models/addenda. Selecting
+    the `batch` or `deep` profile or a different local model does not load/unload
     models; the operator must load the matching local inference profile
     (switching 1M ↔ p4-256k observed ~60–80 s reload) and start a new session;
   - backups: `alh config backups list [--core <dir>] [--all]` lists core
@@ -356,8 +383,8 @@ bun src/cli.ts config tui   # requires an interactive terminal (TTY)
 bun src/cli.ts config set-provider-enabled <provider-id> --enabled true --dry-run
 bun src/cli.ts config set-model <model-id> --clear-fallbacks --dry-run
 bun src/cli.ts config profiles
-bun src/cli.ts config set-profile parallel --dry-run
-bun src/cli.ts config set-profile-model parallel builder --model strata/strata-qwen4-256k-p4 --dry-run
+bun src/cli.ts config set-profile batch --dry-run
+bun src/cli.ts config set-profile-model batch builder --model strata/strata-qwen4-256k-p4 --dry-run
 bun src/cli.ts config backups list
 ```
 
@@ -368,7 +395,7 @@ validation result without normalization. Mutations return JSON
 with a unified diff; usage/runtime errors go to stderr with exit 1 and do not
 write or back up; unknown `config`/`backups` subcommands (and `config backups`
 with no subcommand) exit 2 with usage; duplicate flags are rejected. The suite
-has 577 tests across 23 files (8801 expect calls), including
+has 590 tests across 23 files (9057 expect calls), including
 `tests/config-cli.test.ts`,
 `tests/config-tui.test.ts`, `tests/config-backups.test.ts`,
 `tests/config-validation.test.ts`, `tests/models-lock.test.ts`,
@@ -422,8 +449,9 @@ driver, or counters.
 - `docs/NEXT-SESSION.md` — current handoff.
 - `docs/OPEN-DECISIONS.md` — decision log (D-30/D-31/D-32/D-33 architecture,
   audit remediation, D-34 native workflow adjustments, D-35 harness profiles,
-  D-36 read-only Roles info + model discovery option A, and D-37 final audit
-  remediation closure).
+  D-36 read-only Roles info + model discovery option A, D-37 final audit
+  remediation closure, and D-38 `deep`/`batch` rename, per-role
+  `prompt_addenda`, and batch methodology).
 - `docs/tui-spec.md` — management/configuration TUI spec (draft; config TUI MVP
   and model discovery shipped, registry/TODO updated).
 - `benchmark/evaluator/README.md` — Evaluator A draft.

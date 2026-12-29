@@ -4,15 +4,17 @@ Estado: draft para el pilot (Fase 3).
 
 Fecha: 2026-12-13; actualización nativa: 2026-12-19; cierre de auditoría: 2026-12-29.
 
-Autoridad: `docs/NEXT-SESSION.md`, `docs/OPEN-DECISIONS.md` (D-30/D-31/D-33/D-35/D-36/D-37) y este protocolo ganan sobre `docs/design-dossier.md` y las reviews. `docs/fsm-spec.md` es referencia histórica pre-D-30. Métricas: `benchmark/metrics-spec.md`.
+Autoridad: `docs/NEXT-SESSION.md`, `docs/OPEN-DECISIONS.md` (D-30/D-31/D-33/D-35/D-36/D-37/D-38) y este protocolo ganan sobre `docs/design-dossier.md` y las reviews. `docs/fsm-spec.md` es referencia histórica pre-D-30. Métricas: `benchmark/metrics-spec.md`.
 
 Alcance: runner/evaluador externo `harness-bench`. No es parte del harness; no comparte proceso, filesystem ni credenciales con el agente.
 
 > **Vigencia (2026-12-19, post-D-30/D-33):** el harness `H` es nativo sobre
 > OpenCode (`alh-orchestrator` + subagentes ocultos `alh-*` con prompts y
 > permisos de `core/opencode/*.md`, proyección del perfil activo de
-> `core/profiles.yaml` (modelos por rol con fallback a `model_ref` de
-> `core/roles.yaml`, más addendum paralelo opcional) vía
+> `core/profiles.yaml` (perfiles `deep`/`batch`; modelos por rol con fallback a
+> `model_ref` de `core/roles.yaml`, más `prompt_addenda` por rol solo para los
+> 5 agentes instalados: `deep` sin addenda, `batch` cuatro; legacy
+> `orchestrator_prompt_addendum` rechazado) vía
 > `alh config install-open-code`, y evidencia
 > determinística con la CLI `alh`: ledger v2, `gate run/verify`, artifacts,
 > `land`/`publish`). Ya **no** hay driver externo, FSM, contadores de
@@ -42,7 +44,8 @@ Ningún `TODO`/`ASSUMPTION` se presenta como decisión tomada.
 | Pilot = smoke test, no ranking; 24–27 runs; B0/B1/H/H-adv; B2 solo 3 tareas o fuera; 1 seed + 2 seeds en subset. | `NEXT-SESSION.md` §2.9; review §4.7. |
 | Confirmatorio: 24–30 tasks, `H` vs `B1` + `B0`, seeds. | `NEXT-SESSION.md` §2.9; review §4.7. |
 | Product trial vs mechanism experiment separados; `H − B1` es el comparativo causal; `B2` es referencia de producto. | review §2 #11–#12 y §4.7; `NEXT-SESSION.md` §2.9. |
-| Brazos nativos (D-33): `H` harness nativo `alh` (`alh-orchestrator` + subagentes ocultos `alh-*`, prompts/permisos, proyección de roles, evidencia CLI `alh`); `B1` delegación nativa OpenCode tiered sin `alh-*`/prompts/proyección/CLI `alh`; `B0` stock single agent; `B2` Gentle-AI nativo o product trial; `B3` single local opcional; `H-adv` ablaciones TODO. | `NEXT-SESSION.md` §2.9; `D-30`/`D-31`/`D-33`; dossier §8.2. |
+| Brazos nativos (D-33): `H` harness nativo `alh` (`alh-orchestrator` + subagentes ocultos `alh-*`, prompts/permisos, proyección de perfiles/roles `deep`/`batch` con `prompt_addenda` por rol, evidencia CLI `alh`); `B1` delegación nativa OpenCode tiered sin `alh-*`/prompts/proyección/CLI `alh`; `B0` stock single agent; `B2` Gentle-AI nativo o product trial; `B3` single local opcional; `H-adv` ablaciones TODO. | `NEXT-SESSION.md` §2.9; `D-30`/`D-31`/`D-33`; dossier §8.2. |
+| Perfiles de harness (D-35/D-38): `deep` (default versionado) y `batch` elegidos al cargar/provisionar; `models` por rol para los 10 roles con fallback `core/roles.yaml`; `prompt_addenda` opcional por rol solo para los 5 agentes instalados (`orchestrator`, `builder`, `verifier`, `researcher`, `architect`), paths relativos bajo `opencode/` a archivos existentes/legibles/no vacíos, legacy `orchestrator_prompt_addendum` y IDs `sequential`/`parallel` rechazados; `deep` sin addenda, `batch` cuatro addenda cortos (research once + briefs quirúrgicos, tareas 256k con tests, paths disjuntos con fallback serial, tests focalizados por builder, un gate completo por lote, verifier con mapa tarea→archivos + sello/log, fix puntual); sin FSM/estado nuevo. | `NEXT-SESSION.md` §2.1/§9; `D-35`/`D-38`. |
 | `B2` no se mapea a tiers sin documentar el cambio de comportamiento; conflicto de interés si se construye una capa Gentle-AI-style. | `NEXT-SESSION.md` §2.9; review §4.7. |
 | Mismo prompt/repo/gates; clarify con mismo canal `ask_user` + oráculo; proxy independiente; leakage audit. | `NEXT-SESSION.md` §2.9; review §4.7. |
 | Juez humano independiente + LLM externo opcional; ciego a arm y gates; blinding check; kappa. | review §4.7. |
@@ -106,7 +109,7 @@ Contraste primario:
 τ = E[ acceptable(H) − acceptable(B1) | misma task, repo, modelo, tools, oracle, profile ]
 ```
 
-`H − B1` identifica el efecto del **bundle nativo `alh`**: agentes `alh-orchestrator` + subagentes ocultos `alh-*` con prompts/permisos de `core/opencode/*.md`, proyección del perfil activo de `core/profiles.yaml` (modelos por rol con fallback a `core/roles.yaml`) vía `alh config install-open-code`, evidencia determinística con la CLI `alh` (ledger v2, `gate run/verify` con GateSeal v2, `artifact`, `land`/`publish`) y clarify nativo por `question`. **No hay** driver externo, FSM, contadores de transición, `REPRODUCE` ni `LandingController` en `H` nativo (esas descripciones son históricas pre-D-30). **No identifica el efecto de un componente individual**; para eso está `H-adv` (contenido `TODO`) o futuras ablaciones.
+`H − B1` identifica el efecto del **bundle nativo `alh`**: agentes `alh-orchestrator` + subagentes ocultos `alh-*` con prompts/permisos de `core/opencode/*.md`, proyección del perfil activo de `core/profiles.yaml` (`deep`/`batch`; modelos por rol con fallback a `core/roles.yaml` y `prompt_addenda` por rol) vía `alh config install-open-code`, evidencia determinística con la CLI `alh` (ledger v2, `gate run/verify` con GateSeal v2, `artifact`, `land`/`publish`) y clarify nativo por `question`. **No hay** driver externo, FSM, contadores de transición, `REPRODUCE` ni `LandingController` en `H` nativo (esas descripciones son históricas pre-D-30). **No identifica el efecto de un componente individual**; para eso está `H-adv` (contenido `TODO`) o futuras ablaciones.
 
 Contrastes y su interpretación:
 
@@ -153,7 +156,7 @@ Todos los arms corren con el mismo envelope, salvo la diferencia que define el a
 - Model registry y `models.lock` pinneados; `profile` pinneado por task.
 - Ejecución **C+**: mismo usuario, shell libre, lectura amplia, escritura limitada a worktree + `/tmp/harness-<run>`, sin container. C+ es política, no sandbox (§12). Los permisos generados por `alh config install-open-code` son reglas de política (`read`/`edit` denies de secretos, `external_directory`, shell git); `shell` puede bypassar `read`/`edit` (D-33).
 - Cualquier desviación del envelope se documenta en `run_manifest.json` y puede invalidar la run.
-- La configuración exacta de cada baseline/arm (prompts, agentes, permisos, versiones, proyección de perfiles/modelos de `core/profiles.yaml` con fallback `core/roles.yaml` y `models.lock`) se congela antes del pilot; `TODO (T37)`.
+- La configuración exacta de cada baseline/arm (prompts, agentes, permisos, versiones, perfil `deep`/`batch` y proyección de `core/profiles.yaml` con `models` por rol, `prompt_addenda` por rol, fallback `core/roles.yaml` y `models.lock`) se congela antes del pilot; `TODO (T37)`.
 
 ### 2.2 B0 — stock single T1 `[fijado]`
 
@@ -181,7 +184,7 @@ Todos los arms corren con el mismo envelope, salvo la diferencia que define el a
 
 ### 2.5 H — harness nativo `alh` `[fijado]`
 
-- Harness nativo `alh` sobre OpenCode: agente primario visible `alh-orchestrator` + subagentes ocultos `alh-builder`, `alh-verifier`, `alh-researcher`, `alh-architect`, con prompts y permisos de `core/opencode/*.md` (secret `read`/`edit` denies, `.env.example` exceptions, `external_directory`, reglas shell git por rol; política, no sandbox), `model` proyectado desde el perfil activo de `core/profiles.yaml` (modelos por rol con fallback al `model_ref` de la rol homónima de `core/roles.yaml`) vía `alh config install-open-code` (fail-closed; addendum paralelo opcional), y evidencia determinística con la CLI `alh`: `ledger` (v2: `run_started`, `gate_sealed`, `landed`, `published`, `run_finished`), `gate run/verify` (GateSeal v2, árbol pinneado, hashes de tests/lockfiles/toolchains, entorno filtrado, artifacts), `artifact`, `land`, `publish` (cadena de evidencia verificada, post-gate, reachability desde `alh/integration`). Clarify con la tool nativa `question` y el mismo oráculo/answer bank.
+- Harness nativo `alh` sobre OpenCode: agente primario visible `alh-orchestrator` + subagentes ocultos `alh-builder`, `alh-verifier`, `alh-researcher`, `alh-architect`, con prompts y permisos de `core/opencode/*.md` (secret `read`/`edit` denies, `.env.example` exceptions, `external_directory`, reglas shell git por rol; política, no sandbox), `model` proyectado desde el perfil activo de `core/profiles.yaml` (`deep`/`batch`; modelos por rol con fallback al `model_ref` de la rol homónima de `core/roles.yaml`) y `prompt_addenda` por rol proyectado solo a su agente homónimo (`deep` sin addenda, `batch` cuatro; claves limitadas a los 5 agentes instalados, paths bajo `opencode/` validados, legacy `orchestrator_prompt_addendum` rechazado) vía `alh config install-open-code` (fail-closed), y evidencia determinística con la CLI `alh`: `ledger` (v2: `run_started`, `gate_sealed`, `landed`, `published`, `run_finished`), `gate run/verify` (GateSeal v2, árbol pinneado, hashes de tests/lockfiles/toolchains, entorno filtrado, artifacts), `artifact`, `land`, `publish` (cadena de evidencia verificada, post-gate, reachability desde `alh/integration`). Clarify con la tool nativa `question` y el mismo oráculo/answer bank.
 - **Sin** driver externo, FSM, contadores de transición, replay, `REPRODUCE` ni `LandingController`; esas descripciones de `fsm-spec.md` son históricas pre-D-30.
 - Tier models: `lead` T1, `review` T2, `exec` T3 local; la asignación concreta se congela en `roles.yaml`/`profiles.yaml`/`models.lock` (`TODO T37`). Single writer por task (un `alh-builder` a la vez).
 - UI de ejecución: OpenCode TUI; el runner del benchmark es headless vía CLI/API y no usa la TUI para scoring. La instalación/proyección de agentes se hace con `alh config install-open-code` antes de la run.

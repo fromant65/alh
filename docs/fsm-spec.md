@@ -1,7 +1,7 @@
 # FSM specification v0.1
 
 > **Estado: histórica — superseded por D-30/D-31.** El FSM/driver externo ya
-> no se ejecuta (retirado en dev-0043, `843d707`). Se conserva como
+> no se ejecuta (retirado en dev-0043, `205de63`). Se conserva como
 > referencia histórica; arquitectura vigente en `docs/NEXT-SESSION.md` y
 > `docs/OPEN-DECISIONS.md` (D-30/D-31).
 

@@ -4,7 +4,8 @@
 native workflow adjustments D-34; harness profiles D-35, renamed `deep`/`batch`
 plus per-role `prompt_addenda` and batch methodology D-38; read-only roles info
 and model discovery D-36; final audit remediation D-37; re-audit lock/validation
-fixes D-39): agents coordinate and implement work inside
+fixes D-39; third `multi-session` profile D-40, dev-0099 `f2d304b`/dev-0100
+`154ac6e`, docs closure dev-0101): agents coordinate and implement work inside
 OpenCode, while a deterministic CLI records run evidence (ledger, sealed
 gates, artifacts, landing).
 
@@ -15,8 +16,10 @@ Two separate branches plus the benchmark:
 - **Execution branch (native agents + execution CLI):**
   - Native prompts in `core/opencode/*.md` plus optional per-role addenda in
     `core/opencode/profiles/batch-{orchestrator,builder,verifier,researcher}.md`
+    and `core/opencode/profiles/multi-session-orchestrator.md`
     (each addendum is appended only to its matching `alh-*` agent when the
-    active profile sets `prompt_addenda`; `deep` has none).
+    active profile sets `prompt_addenda`: `deep` none, `batch` four,
+    `multi-session` orchestrator only).
     `alh config install-open-code` installs OpenCode V2
     `agents`: visible primary `alh-orchestrator` and hidden subagents
     `alh-builder`, `alh-verifier`, `alh-researcher`, `alh-architect`. Each
@@ -24,9 +27,10 @@ Two separate branches plus the benchmark:
     `core/profiles.yaml` (`deep` default; per-profile `models` map for all
     10 catalog roles, falling back to the homonymous role `model_ref` in
     `core/roles.yaml`; the installer requires valid `roles.yaml` and
-    `profiles.yaml`; legacy profile IDs, missing/invalid/duplicate roles or
-    profiles, empty refs, legacy `orchestrator_prompt_addendum`, invalid
-    `prompt_addenda` role keys or paths/files fail). Agents have no
+    `profiles.yaml` with required `deep`/`batch`/`multi-session`; legacy
+    profile IDs, missing/invalid/duplicate roles or profiles, empty refs,
+    legacy `orchestrator_prompt_addendum`, invalid `prompt_addenda` role keys
+    or paths/files fail). Agents have no
     `steps`/`variant`; re-run `install-open-code` after changing
     `core/roles.yaml` or `core/profiles.yaml` to project new models or per-role
     addenda. The profile is chosen at load, not dynamically per task.
@@ -56,8 +60,33 @@ Two separate branches plus the benchmark:
     plus gate seal/log; gate failure dispatches one targeted fix, not a batch
     redo), base orchestrator/builder prompts deferring check cadence/scope to
     the active profile/addendum, post-builder git inspection, and gate-env
-    approval flow. `deep` has no addenda and runs the base prompts (no new
-    FSM/state machinery). C+ is policy, not
+    approval flow. `deep` has no addenda and runs the base prompts;
+    `multi-session` uses the `batch` model mapping and a single orchestrator
+    addendum (`multi-session-orchestrator.md`): precedence over base delegation
+    rules, strictly sequential intra-session work (at most one active
+    subagent/local agent, never parallel builders/local agents within a
+    session), other sessions/projects share the same 4 `p4-256k` slots (no
+    exclusive engine capacity assumed; bounded tasks and finish verification/gate
+    before the next task), distinct projects/worktrees per session (never two
+    sessions on the same working tree), and base check cadence (no
+    single-gate-per-batch rule). There is no new FSM/state machinery. The
+    `multi-session` profile is global to the OpenCode config: no per-session/
+    per-project profile selection and no mixing `deep` 1M with `p4-256k` on the
+    same GPU; the harness does not enforce/count 4 sessions or validate project
+    isolation (operator convention; 2–3 active sessions recommended, the 4th
+    slot is headroom); no cross-session locks/scheduler. Local Qwen4/Strata
+    experiment findings (2026-12-29): the original `p4-256k` config is optimal
+    (4 slots, 256k, spec 3, `--mtp on`, `--batch-mtp off`, `--kv-resident
+    32768`, expert cache auto, prefill 4096, vram reserve 512, vision on,
+    effort high); ~180 t/s weighted, solo MTP median ~197–223 t/s, 2 concurrent
+    ~148–150 t/s aggregate (~74–75/session), 3 concurrent ~189–190 t/s
+    aggregate (~63/session), 4-slot synthetic peak ~222 t/s but ~55–70/session;
+    `--batch-mtp` costs 10–20% at K≥2; `--kv-resident 32768` is the right
+    default (48k/64k within noise, 128k clearly worse; does not free pinned
+    RAM); 3@324k is a valid ~3–5% throughput tradeoff for +26% context but not
+    adopted; 2@512k is discarded (conversation-cache thrashing at K=3).
+    `multi-session` is for developer concurrency (reviewing/deciding while other
+    sessions progress), not token throughput; engine flags unchanged. C+ is policy, not
     a sandbox: `shell` runs with host authority and can bypass `read`/`edit`
     rules; permissions must not be presented as a security boundary.
   - Deterministic execution CLI (`src/cli.ts`, package/bin `alh`):
@@ -117,33 +146,45 @@ Two separate branches plus the benchmark:
     agent `model` from the active profile's `models.<role>` (fallback role
     `model_ref`), appends each `prompt_addenda` entry only to its matching
     installed `alh-*` agent's `system` (`deep` has no addenda; `batch` declares
-    four), emits the hardened V2 permission rules above, merges idempotently
+    four; `multi-session` declares only the orchestrator addendum), emits the
+    hardened V2 permission rules above, merges idempotently
     preserving other top-level keys and existing agents, removes legacy managed
     `harness-*` entries, never changes `default_agent` (still
     `gentle-orchestrator`), backs up original bytes in the external backup
     store by default, and writes atomically (temp + fsync + rename + dir fsync)
-    preserving mode and symlink target. `core/profiles.yaml` defines two fixed
-    profiles (`deep`, `batch`) with `active: deep` by default and configurable
-    models for all 10 roles per profile; `prompt_addenda` is an optional
+    preserving mode and symlink target. `core/profiles.yaml` defines three fixed
+    profiles (`deep`, `batch`, `multi-session`) with `active: deep` by default
+    and configurable models for all 10 roles per profile (`batch` and
+    `multi-session` use the same role mapping: workers `builder`, `verifier`,
+    `researcher`, `builder-cleanup`, `builder-test-author` →
+    `strata/strata-qwen4-256k-p4`; `orchestrator`, `architect`,
+    `verifier-structural`, `verifier-security`, `verifier-plan-review` →
+    `opencode-go/deepseek-v4.1-flash`); `prompt_addenda` is an optional
     per-profile map restricted to the five installed agent roles (`orchestrator`,
     `builder`, `verifier`, `researcher`, `architect`), with paths relative under
     `opencode/` (absolute/`..`/NUL/backslash/trailing slash/`opencode/` itself/
     directories rejected; files must exist, be readable regular files, and be
     non-empty). Legacy `orchestrator_prompt_addendum` is explicitly rejected in
-    validation and the installer with a migrate-to-`prompt_addenda` error.
+    validation and the installer with a migrate-to-`prompt_addenda` error;
+    validation lists `expected deep, batch, multi-session` and
+    installer/management/CLI list `deep, batch, or multi-session`.
     The real `~/.config/opencode/opencode.json` was re-applied on
     2026-12-20 and again on 2026-12-28 to project the dev-0065..dev-0068
     prompt/workflow adjustments (backup in the external store); the read-only
     dry-run after dev-0075..dev-0078 (2026-12-29) reported `changed:false`
     against the old `sequential` seed before the audit and D-38 changes. No
-    real install/re-apply has been performed after D-35/D-36/D-37/D-38;
+    real install/re-apply has been performed after D-35..D-40;
     changing the active profile, models, roles, prompts, or addenda still
     requires `install-open-code` in a new session with explicit confirmation
-    (after D-38 profiles/prompts require an explicit reinstall, not performed).
+    (after D-38/D-40 profiles/prompts require an explicit reinstall, not
+    performed). The local checkout `core/profiles.yaml` was migrated adding
+    `multi-session` while preserving `active: batch` and its models; local
+    `core/models.yaml` remains untouched (sha256
+    `a34b770407892a2d3ff440cc9f8dd48532181c3167561a81baef6a5b404d17d4`).
     Agents carry projected models
     (`alh-orchestrator`/`alh-architect` → `opencode-go/deepseek-v4.1-flash`;
     builder/verifier/researcher → `strata/strata-qwen4-1m` in `deep` or
-    `strata/strata-qwen4-256k-p4` in `batch`) and
+    `strata/strata-qwen4-256k-p4` in `batch`/`multi-session`) and
     hardened permissions; `default_agent` remains `gentle-orchestrator`.
   - Interactive TUI: `alh config tui [--core <dir>]` requires a TTY. It uses
     raw mode + alternate screen with a pure ANSI renderer (no new deps). Open
@@ -170,8 +211,9 @@ Two separate branches plus the benchmark:
     locality/data class, unset compaction/fallbacks,
     facts/provenance/unknown/runtime and refresh hint; selectable
     `Refresh models from providers` confirmation action), Profiles list + edit
-    (lists `deep`/`batch` with the active marker, derived local inference
-    profile, Set active, and a model picker per each of the 10 catalog roles
+    (`Profiles (3)`: lists `deep`/`batch`/`multi-session` with the active
+    marker, derived local inference profile, Set active, and a model picker
+    per each of the 10 catalog roles
     using the merged model list with `[discovered]` markers; edits
     `core/profiles.yaml` active/models only, with no addenda editing and no
     addendum field in the TUI; reminder to run `alh config install-open-code`
@@ -275,7 +317,9 @@ Two separate branches plus the benchmark:
     bounds, `fallbacks` (including empty `[]`) and `compaction` against
     selectable `policies/profiles.yaml` values when present,
     `catalog.active_default`, `defaults.tier_provider`; `profiles.yaml`
-    requires `deep` and `batch`, valid `active`, known role/model refs for all
+    requires `deep`, `batch` and `multi-session` (invalid/legacy `active`
+    reports `expected deep, batch, multi-session`), valid `active`, known
+    role/model refs for all
     10 roles, and (when present) a `prompt_addenda` map whose keys are only the
     five installed agent roles (`orchestrator`, `builder`, `verifier`,
     `researcher`, `architect`) and whose paths are relative under `opencode/`
@@ -298,8 +342,8 @@ Two separate branches plus the benchmark:
     `--clear-fallbacks`; CSV list otherwise), `set-provider-enabled`
     (`enabled`; enabling a cloud provider returns a non-blocking
     `provider.cloud_egress` mutation warning), `set-profile
-    <deep|batch>` (active profile), and `set-profile-model
-    <deep|batch> <role-id> --model <ref>` (per-profile role model;
+    <deep|batch|multi-session>` (active profile), and `set-profile-model
+    <deep|batch|multi-session> <role-id> --model <ref>` (per-profile role model;
     model refs may be configured or discovered-only from a valid lock).
     The TUI uses the same management/validation/diff layer for model/provider/
     profile declared fields; Roles is informational only;
@@ -320,9 +364,10 @@ Two separate branches plus the benchmark:
     run state; editing `core/roles.yaml` or `core/profiles.yaml` does not
     rewrite already-installed agents or the OpenCode config, but re-running
     `install-open-code` projects the updated roles/models/addenda. Selecting
-    the `batch` or `deep` profile or a different local model does not load/unload
-    models; the operator must load the matching local inference profile
-    (switching 1M ↔ p4-256k observed ~60–80 s reload) and start a new session;
+    the `deep`, `batch` or `multi-session` profile or a different local model
+    does not load/unload models; the operator must load the matching local
+    inference profile (switching 1M ↔ p4-256k observed ~60–80 s reload) and
+    start a new session;
   - backups: `alh config backups list [--core <dir>] [--all]` lists core
     targets by default or all backups with `--all`; `alh config backups restore
     <id> [--core <dir> | --config <path>] [--dry-run] [--no-backup]` validates
@@ -364,7 +409,7 @@ Two separate branches plus the benchmark:
   `docs/benchmark-protocol.md` (native H/B1/B0/B2/B3 arms post-D-30).
 
 The legacy external driver, FSM, Go Orchestrator, adapter, and brief are
-retired (`843d707`); `docs/driver-design.md`, `docs/fsm-spec.md`, and
+retired (`205de63`); `docs/driver-design.md`, `docs/fsm-spec.md`, and
 `docs/runtime-spec.md` are retained as historical references.
 
 ## Quick commands
@@ -383,7 +428,7 @@ bun src/cli.ts config refresh-models --dry-run   # explicit discovery; writes co
 bun src/cli.ts config tui   # requires an interactive terminal (TTY)
 bun src/cli.ts config set-provider-enabled <provider-id> --enabled true --dry-run
 bun src/cli.ts config set-model <model-id> --clear-fallbacks --dry-run
-bun src/cli.ts config profiles
+bun src/cli.ts config profiles   # lists deep, batch, multi-session
 bun src/cli.ts config set-profile batch --dry-run
 bun src/cli.ts config set-profile-model batch builder --model strata/strata-qwen4-256k-p4 --dry-run
 bun src/cli.ts config backups list
@@ -396,7 +441,7 @@ validation result without normalization. Mutations return JSON
 with a unified diff; usage/runtime errors go to stderr with exit 1 and do not
 write or back up; unknown `config`/`backups` subcommands (and `config backups`
 with no subcommand) exit 2 with usage; duplicate flags are rejected. The suite
-has 592 tests across 23 files (9075 expect calls), including
+has 602 tests across 23 files (9323 expect calls), including
 `tests/config-cli.test.ts`,
 `tests/config-tui.test.ts`, `tests/config-backups.test.ts`,
 `tests/config-validation.test.ts`, `tests/models-lock.test.ts`,
@@ -452,7 +497,11 @@ driver, or counters.
   audit remediation, D-34 native workflow adjustments, D-35 harness profiles,
   D-36 read-only Roles info + model discovery option A, D-37 final audit
   remediation closure, D-38 `deep`/`batch` rename, per-role `prompt_addenda`,
-  and batch methodology, and D-39 re-audit lock/validation fixes).
+  and batch methodology, D-39 re-audit lock/validation fixes, and D-40 third
+  `multi-session` profile/limits/experiment findings). Recent slices:
+  dev-0099 `f2d304b` `feat(config): add multi-session harness profile`;
+  dev-0100 `154ac6e` `feat(agents): add multi-session orchestrator addendum`;
+  dev-0101 docs closure + D-40 (pending at writing).
 - `docs/tui-spec.md` — management/configuration TUI spec (draft; config TUI MVP
   and model discovery shipped, registry/TODO updated).
 - `benchmark/evaluator/README.md` — Evaluator A draft.

@@ -12,23 +12,23 @@ Work ONLY in the linked worktree `/tmp/opencode/alh-audit-fixes`
 (branch `fix/audit-20261219`). The main worktree's dirty `core/models.yaml` is
 user-owned; never touch it or the main worktree.
 
-## Verified current state (HEAD before docs: `6729355`)
+## Verified current state (HEAD before docs: `99528c6`)
 
 - Tests: **441 pass, 0 fail** (`bun test`, 19 files, 6255 expect calls);
   `bun run typecheck` clean (`src`, `tests`, `benchmark` included);
   `python3 core/schemas/validate.py` passes with builtin-subset fallback
   (`jsonschema` Python module unavailable). Do not claim otherwise.
 - Remediation slices/commits all gated+verified+kicked dev ledgers done:
-  - dev-0054 `e9adc19` fix(config): harden surgical YAML edits and decouple test fixtures
-  - dev-0055 `4073a40` fix(gate): harden seals, verification, and env hashing
-  - dev-0056 `1d194e8` fix(ledger): serialize run writes and harden locks
-  - dev-0057 `7139405` fix(landing): verify gate evidence chain and landing artifacts
-  - dev-0058 `40ef325` fix(config): allow empty fallbacks and complete validation
-  - dev-0059 `7cdc9a1` fix(config): move backups to state store and add restore
-  - dev-0060 `2221c0d` feat(config): project role models and harden agent permissions
-  - dev-0061 `73caedc` fix(tui): harden preview apply, input parsing, signals and rendering
-  - dev-0062 `3a701fd` fix(evaluator): enforce test integrity, isolate hidden tests, clean up timeouts
-  - dev-0063 `6729355` fix(cli): polish argument parsing, artifact integrity and cleanup
+  - dev-0054 `d5231df` fix(config): harden surgical YAML edits and decouple test fixtures
+  - dev-0055 `743c8da` fix(gate): harden seals, verification, and env hashing
+  - dev-0056 `40f3fa5` fix(ledger): serialize run writes and harden locks
+  - dev-0057 `922e04c` fix(landing): verify gate evidence chain and landing artifacts
+  - dev-0058 `baf20d8` fix(config): allow empty fallbacks and complete validation
+  - dev-0059 `4785069` fix(config): move backups to state store and add restore
+  - dev-0060 `0b16b4c` feat(config): project role models and harden agent permissions
+  - dev-0061 `bbdb909` fix(tui): harden preview apply, input parsing, signals and rendering
+  - dev-0062 `179e3ad` fix(evaluator): enforce test integrity, isolate hidden tests, clean up timeouts
+  - dev-0063 `99528c6` fix(cli): polish argument parsing, artifact integrity and cleanup
 - Shipped behavior/contracts to document accurately:
   - **Execution/evidence**: ledger v2 with per-run lock, re-read+fsync+lifecycle
     (`run_started` first, no events after `run_finished`), run_id/timestamp

@@ -12,7 +12,7 @@ Close two gaps found while reviewing slice 0001:
 
 ## Context
 
-- Slice 0001 is integrated at `61805f6`; read `src/gate/tree.ts`,
+- Slice 0001 is integrated at `af83e87`; read `src/gate/tree.ts`,
   `src/gate/run.ts`, and `tests/gate.test.ts`.
 - `tree_hash` is a git tree object (D-04). The seal is audit-only, but the tree
   it references must stay resolvable.

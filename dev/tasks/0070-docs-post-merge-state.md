@@ -22,7 +22,7 @@ Work ONLY in the linked worktree `/tmp/opencode/alh-workflow-adjustments`
 
 ## Required updates
 
-- Record that dev-0065..dev-0068 were merged to `master` (tip `1ef84c4`) and
+- Record that dev-0065..dev-0068 were merged to `master` (tip `b07ef01`) and
   prompts were re-applied to `~/.config/opencode/opencode.json` on 2026-12-28
   with external backup
   `.../opencode.json-14a489b771aa/20261228T234910Z-d2a2277d368e.bak` and

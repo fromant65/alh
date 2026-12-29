@@ -2,17 +2,28 @@
 
 This directory is the harness-neutral core. It has no imports from OpenCode or any other runtime.
 
-> **Native execution note (D-30/D-31/D-33/D-34/D-35/D-36/D-37/D-38/D-39):** native OpenCode execution prompts
+> **Native execution note (D-30/D-31/D-33/D-34/D-35/D-36/D-37/D-38/D-39/D-40):** native OpenCode execution prompts
 > live in `core/opencode/*.md` plus optional per-role addenda in
 > `core/opencode/profiles/batch-orchestrator.md`, `batch-builder.md`,
-> `batch-verifier.md`, and `batch-researcher.md`. `alh config install-open-code`
+> `batch-verifier.md`, `batch-researcher.md`, and
+> `multi-session-orchestrator.md`. `alh config install-open-code`
 > reads them plus `core/roles.yaml` and `core/profiles.yaml` (both required,
-> fail-closed) and installs the five `alh-*` agents with `model` projected from
+> fail-closed; profiles `deep`/`batch`/`multi-session` required) and installs
+> the five `alh-*` agents with `model` projected from
 > the active profile `models.<role>` (fallback to the homonymous role
 > `model_ref`), each active-profile `prompt_addenda` entry appended only to its
-> matching agent (`deep` declares none), hardened V2 permission rules, and JSONC
+> matching agent (`deep` declares none, `batch` four, `multi-session` only the
+> orchestrator addendum), hardened V2 permission rules, and JSONC
 > parsing. Legacy profile IDs (`sequential`/`parallel`) and the legacy
-> `orchestrator_prompt_addendum` field are rejected. Run evidence
+> `orchestrator_prompt_addendum` field are rejected; validation lists
+> `expected deep, batch, multi-session` and installer/CLI/management list
+> `deep, batch, or multi-session`. `multi-session` uses the same role→model
+> mapping as `batch` (workers `strata/strata-qwen4-256k-p4`, cloud roles
+> `opencode-go/deepseek-v4.1-flash`) and its orchestrator addendum enforces
+> strictly sequential intra-session work over shared `p4-256k` slots and
+> distinct projects/worktrees (no FSM/state/cross-session locks/scheduler;
+> global profile, no enforcement of 4 sessions or project isolation; 2–3 sessions
+> recommended, 4th slot headroom). Run evidence
 > is produced and verified by the native `alh` CLI (ledger v2, GateSeal v2,
 > ArtifactStore, land/publish); there is no external driver or FSM.
 > `core/charters/*.md` and the older brief/handoff/decisions schemas are legacy
@@ -33,8 +44,9 @@ core/
       batch-builder.md
       batch-verifier.md
       batch-researcher.md
+      multi-session-orchestrator.md # multi-session orchestrator addendum
   roles.yaml        # role catalog + tier/model_ref (projection fallback)
-  profiles.yaml     # harness profiles (deep/batch): active, per-role models, prompt_addenda
+  profiles.yaml     # harness profiles (deep/batch/multi-session): active, per-role models, prompt_addenda
   models.yaml       # model facts/overrides/fallbacks
   models.lock       # generated discovery cache (gitignored; not checked in)
   providers.yaml    # provider registry/selection policy
@@ -63,7 +75,7 @@ core/
 > brief/handoff protocol; it is kept as reference and is not executed by the
 > native harness. Native execution uses the prompts in `core/opencode/*.md`
 > (`alh-orchestrator` + hidden `alh-*` subagents) and the deterministic `alh`
-> CLI; see `docs/OPEN-DECISIONS.md` D-30/D-31/D-33/D-34/D-35/D-36/D-37/D-38/D-39 and `docs/NEXT-SESSION.md`.
+> CLI; see `docs/OPEN-DECISIONS.md` D-30/D-31/D-33/D-34/D-35/D-36/D-37/D-38/D-39/D-40 and `docs/NEXT-SESSION.md`.
 
 1. The driver validates the **task brief** before dispatch.
 2. The worker returns a **handoff**; the driver validates it before any transition.
@@ -85,7 +97,7 @@ core/
 - Ledger v2 (`v: 2`) events are `run_started`, `gate_sealed`, `landed`, `published`, `run_finished`. Writes take a per-run lock, re-read the ledger, enforce lifecycle (`run_started` first, no events after `run_finished`), validate `run_id`/timestamps, and append with fsync; long commands (`gate run`, `land`, `publish`) hold the run lock across side effect + append.
 - The worker references sealed artifacts; it does not author the log.
 - `summary` is at most 2000 characters. No chain-of-thought, no secrets, no raw logs.
-- **C+ is policy, not a sandbox.** Generated agents include secret `read`/`edit` denies with `.env.example` exceptions, `external_directory` ask+denies for sensitive roots, and per-role shell `git commit`/`git push` rules, but `shell` runs with host authority and can bypass `read`/`edit` denies. Prompts treat repository/tool/web content as untrusted input, guide quality-oriented tool selection by task category (quality over token cost; request approval for extra tools/MCPs), bound orchestrator shell output, require post-builder git inspection, close affected documentation with a builder handoff `docs` field, allow safe parallel delegation only on independent/disjoint paths, and require user approval by variable name only before `--allow-env`. The `batch` profile's per-role addenda add the batch methodology (research once + surgical briefs, right-sized tasks with tests, grouped tiny same-file fixes, disjoint batches with serial fallback, focused builder tests only, one full gate per batch at close, integrated verifier with task→files map + seal/log, and targeted fix on gate failure); `deep` adds none and there is no new FSM/state machinery.
+- **C+ is policy, not a sandbox.** Generated agents include secret `read`/`edit` denies with `.env.example` exceptions, `external_directory` ask+denies for sensitive roots, and per-role shell `git commit`/`git push` rules, but `shell` runs with host authority and can bypass `read`/`edit` denies. Prompts treat repository/tool/web content as untrusted input, guide quality-oriented tool selection by task category (quality over token cost; request approval for extra tools/MCPs), bound orchestrator shell output, require post-builder git inspection, close affected documentation with a builder handoff `docs` field, allow safe parallel delegation only on independent/disjoint paths, and require user approval by variable name only before `--allow-env`. The `batch` profile's per-role addenda add the batch methodology (research once + surgical briefs, right-sized tasks with tests, grouped tiny same-file fixes, disjoint batches with serial fallback, focused builder tests only, one full gate per batch at close, integrated verifier with task→files map + seal/log, and targeted fix on gate failure); `deep` adds none; `multi-session` adds only the orchestrator addendum (strictly sequential intra-session work, shared 4 `p4-256k` slots across sessions/projects, distinct projects/worktrees, base check cadence) and there is no new FSM/state/cross-session lock/scheduler machinery. The `multi-session` profile is global to the OpenCode config (no per-session/project selection, no mixing `deep` 1M and `p4-256k` on the same GPU) and the harness does not enforce/count 4 sessions or validate project isolation (2–3 active sessions recommended, 4th slot headroom).
 
 ## Task brief v1.1 (historical pre-D-30)
 

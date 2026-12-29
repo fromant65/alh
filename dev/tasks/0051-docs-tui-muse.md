@@ -3,10 +3,10 @@
 ## Goal
 
 Update docs for the two shipped slices:
-- `dev-0049` commit `dd22b93` `feat(config): add interactive config TUI`
+- `dev-0049` commit `fbab9aa` `feat(config): add interactive config TUI`
   (`alh config tui [--core <dir>]` added alongside CLI; 24 tests in
   `tests/config-tui.test.ts`);
-- `dev-0050` commit `60b58c8` `feat(config): add llama muse-glimmer-1.5 model
+- `dev-0050` commit `f95da66` `feat(config): add llama muse-glimmer-1.5 model
   registry entry` (provider `llama` + model `llama/muse-glimmer-1.5` in
   `core/providers.yaml`/`core/models.yaml`, tests updated; 222 tests total).
 
@@ -28,13 +28,13 @@ Nothing else.
 
 ## Verified current facts
 
-- Repo HEAD before this docs slice: `60b58c8`; git clean; tests **222 pass**
+- Repo HEAD before this docs slice: `f95da66`; git clean; tests **222 pass**
   (`bun test`, 11 files, 3077 expect calls), `bun run typecheck` clean,
   `python3 core/schemas/validate.py` passes (builtin-subset fallback; Python
   `jsonschema` module unavailable). Gate run via `alh gate run`, seal tree
   `916996faec78a0a0501b93b18e94502b934b1895`, `alh gate verify` valid true;
   ledger dev-0050 finished `done`; dev-0049 finished `done`.
-- **TUI shipped (dev-0049, `dd22b93`)**: `alh config tui [--core <dir>]`:
+- **TUI shipped (dev-0049, `fbab9aa`)**: `alh config tui [--core <dir>]`:
   - interactive terminal full-screen UI using raw mode + alternate screen,
     pure ANSI renderer, no new dependencies, no local models/network;
   - requires TTY (`stdin.isTTY && stdout.isTTY`); non-TTY errors `config tui
@@ -70,7 +70,7 @@ Nothing else.
     apply/locks/CAS/crash recovery, active-session coordination, profile/
     compaction policy editing, charters/skills/permissions edit boundaries,
     separate `alh-tui` app — keep all TODO/ASSUMPTION IDs intact.
-- **Muse Glimmer configured (dev-0050, `60b58c8`)**:
+- **Muse Glimmer configured (dev-0050, `f95da66`)**:
   - `core/providers.yaml`: appended `llama` after `deepseek` (order
     opencode-go, strata, deepseek, llama): `type: openai_compatible`,
     `enabled: true`, `optional: false`, `locality: local`,
@@ -111,12 +111,12 @@ Nothing else.
 Add **D-32 — TUI de configuración + CLI y registro de Muse Glimmer — ✅
 RESUELTO** (Spanish, concise) recording:
 - User decision: TUI interactiva convive con la CLI de configuración (no la
-  reemplaza); implemented `alh config tui` (dev-0049, `dd22b93`, 222 tests at
+  reemplaza); implemented `alh config tui` (dev-0049, `fbab9aa`, 222 tests at
   that point) over the same management/validation/diff layer; reuses TUI spec
   boundary D-11/D-31; no new dependencies; screen/flow scope + PTY smoke;
   doctor/models.lock/overrides/refresh/multi-file transaction/TUI separate app
   remain open TODOs.
-- User request: register Muse Glimmer as configured model (dev-0050, `60b58c8`):
+- User request: register Muse Glimmer as configured model (dev-0050, `f95da66`):
   provider `llama` + model `llama/muse-glimmer-1.5` with observed facts;
   unknown `limits.output/json/reasoning` left absent per D-07; `PV-3` health
   TODO; `MD-5`; no role default changed; no model loaded; validate ok; 222
@@ -144,7 +144,7 @@ Update authoritative Spanish handoff:
 - add Muse provider/model to current model registry summary (observed facts /
   unknown fields / PV-3/MD-5 / not loaded / role defaults unchanged /
   selectable via CLI/TUI picker).
-- completed status: add dev-0049 (`dd22b93`) and dev-0050 (`60b58c8`), tests
+- completed status: add dev-0049 (`fbab9aa`) and dev-0050 (`f95da66`), tests
   222, gate tree `916996faec78a0a0501b93b18e94502b934b1895` verified; files
   list include `src/config/tui/**`, `tests/config-tui.test.ts`, core providers/
   models notes.

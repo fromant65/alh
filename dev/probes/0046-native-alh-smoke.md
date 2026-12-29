@@ -5,7 +5,7 @@ Date: 2026-12-19
 Environment:
 
 - Repo: `~/dev/local_harness` (docs/code state after dev-0045,
-  commits `843d707`, `9fe42c8`, `30c4f4c`).
+  commits `205de63`, `52ad42e`, `2f283b8`).
 - OpenCode CLI 2.3.0; model `llama/muse-glimmer-1.5` (GPU-only provider
   `llama`); one worker at a time.
 - `alh` on `PATH` as a wrapper pointing to

@@ -39,9 +39,9 @@ Nothing else.
 ## Verified current facts (use these; do not invent others)
 
 - Repo `~/dev/local_harness`, git clean before this slice; commits:
-  - `843d707` `refactor: retire legacy driver and adopt native ledger v2`
-  - `9fe42c8` `refactor(alh): rename to alh and move OpenCode installer into config CLI`
-  - `30c4f4c` `feat(cli): add native execution tools for gate, ledger, artifacts, and landing`
+  - `205de63` `refactor: retire legacy driver and adopt native ledger v2`
+  - `52ad42e` `refactor(alh): rename to alh and move OpenCode installer into config CLI`
+  - `2f283b8` `feat(cli): add native execution tools for gate, ledger, artifacts, and landing`
   - Last slice test gate: 145 tests pass (`bun test`), typecheck clean,
     `python3 core/schemas/validate.py` passes (builtin-subset fallback because
     Python `jsonschema` module is not installed).

@@ -2,7 +2,7 @@
 
 > **Status: superseded (historical).** The driver, FSM, Go Orchestrator,
 > adapter, and brief contracts described here were retired in dev-0043
-> (`843d707`) by D-30/D-31. Current architecture and handoff:
+> (`205de63`) by D-30/D-31. Current architecture and handoff:
 > `docs/NEXT-SESSION.md` and `docs/OPEN-DECISIONS.md` (D-30, D-31).
 
 Status: decided 2026-12-14 (D-16..D-21). This document is the implementation

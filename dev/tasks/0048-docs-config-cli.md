@@ -3,7 +3,7 @@
 ## Goal
 
 Document the shipped first external-configuration CLI slice (`dev-0047`,
-commit `b40f4b3`) in README, `docs/NEXT-SESSION.md`, `docs/OPEN-DECISIONS.md`,
+commit `c782cde`) in README, `docs/NEXT-SESSION.md`, `docs/OPEN-DECISIONS.md`,
 and `docs/tui-spec.md`, keeping open `TODO`/`ASSUMPTION` registries intact and
 not inventing product decisions. Docs-only slice; do not change code, tests,
 package files, configs, or real `core/*.yaml`.
@@ -21,7 +21,7 @@ Nothing else. Do not edit `core/**`, `src/**`, `tests/**`, `benchmark/**`,
 
 ## Current verified facts for the update
 
-- Commit `b40f4b3` `feat(config): add roles, models, and providers management CLI`
+- Commit `c782cde` `feat(config): add roles, models, and providers management CLI`
   (dev-0047), repo clean before this docs slice; **198 tests pass**
   (`bun test`, 10 files), `bun run typecheck` clean, `python3
   core/schemas/validate.py` passes (builtin-subset fallback; `jsonschema`
@@ -107,14 +107,14 @@ Nothing else. Do not edit `core/**`, `src/**`, `tests/**`, `benchmark/**`,
   override provenance/TUI remain pending. Keep concise English overview;
   update test count to 198 where mentioned.
 - `docs/NEXT-SESSION.md`: update §1.2 configuration branch, add commands to
-  §2.1/§2.2, update completed status through dev-0047 (`b40f4b3`, 198 tests,
+  §2.1/§2.2, update completed status through dev-0047 (`c782cde`, 198 tests,
   gate/verify evidence), files list (`src/config/{management,validation,diff,args}.ts`,
   `tests/config-cli.test.ts`), pending work list (config CLI first slice
   shipped; still pending models.lock/doctor/diff-apply/TUI/overrides/health/
   credentials/etc.), keep smoke gaps/risks and Spanish style. Don't claim
   roles.yaml affects native agent model.
 - `docs/OPEN-DECISIONS.md`: append concise implementation status under D-31
-  (or D-30/D-31 status line) recording dev-0047 (`b40f4b3`) as first external
+  (or D-30/D-31 status line) recording dev-0047 (`c782cde`) as first external
   config CLI slice and listing scope/limits; do not reopen or change decisions.
 - `docs/tui-spec.md`: targeted updates, preserve every TODO/ASSUMPTION ID:
   - note current shipped CLI subset in header/§2.1/§5.2/§6.2/§6.3 (§2.1's

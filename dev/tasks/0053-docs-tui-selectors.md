@@ -2,7 +2,7 @@
 
 ## Goal
 
-Update docs for dev-0052 (`0e414e0` `feat(config): replace TUI model text
+Update docs for dev-0052 (`ba93d2d` `feat(config): replace TUI model text
 inputs with selectors`): the config TUI Models edit now uses selectable
 controls only — Compaction single-choice picker and Fallbacks ordered
 multi-select checklist — with no free-text input fields. Docs-only slice; do
@@ -20,12 +20,12 @@ no new product decisions; no invented facts.
 
 ## Verified current facts
 
-- HEAD before docs: `0e414e0`; git clean; **229 tests pass** (`bun test`, 11
+- HEAD before docs: `ba93d2d`; git clean; **229 tests pass** (`bun test`, 11
   files, 3186 expect calls), `bun run typecheck` clean, `python3
   core/schemas/validate.py` passes (builtin-subset fallback; jsonschema module
   unavailable). Gate dev-0052 tree
   `ccd2e9ab58237f11d7177d1127c4191908ba310a`, `alh gate verify` valid true,
-  ledger dev-0052 finished `done`; commit `0e414e0`.
+  ledger dev-0052 finished `done`; commit `ba93d2d`.
 - TUI selector behavior shipped (`src/config/tui/app.ts`,
   `tests/config-tui.test.ts`):
   - **No free-text editor anywhere** in config TUI (`TextEditorState` removed;
@@ -80,7 +80,7 @@ no new product decisions; no invented facts.
   excluded, empty rejected at preview), mention no free-text inputs; update
   test count to 229/11 files if mentioned.
 - `docs/NEXT-SESSION.md`: update TUI section/screen summary and risks; add
-  dev-0052 (`0e414e0`) to completed status with 229 tests, gate tree
+  dev-0052 (`ba93d2d`) to completed status with 229 tests, gate tree
   `ccd2e9ab58237f11d7177d1127c4191908ba310a` verified, PTY smoke facts; update
   files/tests count; keep pending list accurate (selector controls shipped;
   rest open).
@@ -88,9 +88,9 @@ no new product decisions; no invented facts.
   behavior: replace "inline editors" with Compaction picker + ordered
   Fallbacks checklist/no free-text editors; describe options source/markers/
   keys/empty-preview error/self exclusion; preserve all TODO/ASSUMPTION IDs
-  and open TODOs; note dev-0052 `0e414e0` in shipped status.
+  and open TODOs; note dev-0052 `ba93d2d` in shipped status.
 - `docs/OPEN-DECISIONS.md`: append concise update to D-32 implementation status
-  recording dev-0052 (`0e414e0`): selector controls replace free-text editors,
+  recording dev-0052 (`ba93d2d`): selector controls replace free-text editors,
   behavior summary, 229 tests, PTY smoke, no decision reopened. Do not rewrite
   prior history.
 

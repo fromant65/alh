@@ -47,7 +47,9 @@ Precedencia de terminación: `safety > risk > no_progress > same_signature > cou
 - C+ es política, no sandbox.
 - Landing con lock/queue por proyecto y gate cache por `tree_hash`.
 - 1M parallel 1 por default; P4 256k parallel 4; MTP en ambos.
+- `p4-256k` es el engine local usado por los perfiles de harness `batch` y `multi-session` (D-38/D-40); la config óptima verificada es la original: 4 slots, 256k, spec 3, `--mtp on`, `--batch-mtp off`, `--kv-resident 32768`, expert cache auto, prefill 4096, vram reserve 512, vision on, effort high (~180 t/s ponderado; 2–3 sesiones concurrentes ~63–75 t/s por sesión; 2–3 sesiones activas recomendadas, 4.º slot headroom; `--batch-mtp` cuesta 10–20% con K≥2; 3@324k no adoptado; 2@512k descartado). `multi-session` es para concurrencia del desarrollador, no throughput; los flags del engine y `core/policies/profiles.yaml` quedan sin cambios.
 - Compactación custom al 25% en perfiles 1M/P4; native 85% como backstop; sin children. Los modelos cloud sin perfil quedan con custom driver deshabilitado.
+- Perfiles de harness (D-40): `deep`/`batch`/`multi-session` viven en `core/profiles.yaml` (no en este archivo); `multi-session` comparte el engine `p4-256k` con `batch`, sin cambios de flags ni de `core/policies/profiles.yaml`.
 
 ## Abiertos
 

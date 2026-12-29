@@ -4,13 +4,11 @@ import {
   setModel,
   setProfile,
   setProviderEnabled,
-  setRole,
   type MutationResult,
   type MutationWarning,
   type SetModelInput,
   type SetProfileInput,
   type SetProviderEnabledInput,
-  type SetRoleInput,
 } from "../management";
 import {
   HARNESS_PROFILE_IDS,
@@ -39,13 +37,10 @@ export interface ConfigTuiApp {
   shouldExit(): boolean;
 }
 
-type RoleTier = "lead" | "review" | "exec";
 type Screen =
   | "error"
   | "home"
   | "roles"
-  | "role-edit"
-  | "model-picker"
   | "compaction-picker"
   | "fallbacks-checklist"
   | "models"
@@ -58,14 +53,12 @@ type Screen =
   | "preview"
   | "validate";
 
-type ListScreen = "roles" | "models" | "profiles" | "providers";
-type EditScreen = "role-edit" | "model-edit" | "profile-edit" | "provider-edit";
-
 interface RoleEntry {
   id: string;
   tier: string;
   active: boolean;
   modelRef: string;
+  purpose: string;
 }
 
 interface ModelEntry {
@@ -82,6 +75,7 @@ interface ProfileEntry {
   id: HarnessProfileId;
   models: Record<string, string>;
   addendum: string;
+  defined: boolean;
 }
 
 interface ProviderEntry {
@@ -101,17 +95,6 @@ interface LoadedData {
 }
 
 type PendingPreview =
-  | {
-      kind: "role";
-      file: string;
-      beforeSha256: string;
-      diff: string;
-      warnings: MutationWarning[];
-      listScreen: "roles";
-      editScreen: "role-edit";
-      targetId: string;
-      input: SetRoleInput;
-    }
   | {
       kind: "model";
       file: string;
@@ -146,12 +129,6 @@ type PendingPreview =
       input: SetProfileInput;
     };
 
-interface RoleStaged {
-  modelRef: string;
-  tier: string;
-  active: boolean;
-}
-
 interface ModelStaged {
   compaction: string;
   fallbacks: string[];
@@ -166,7 +143,6 @@ interface ProfileStaged {
   models: Record<string, string>;
 }
 
-const VALID_TIERS: readonly RoleTier[] = ["lead", "review", "exec"];
 const HOME_MENU = ["roles", "models", "profiles", "providers", "validate"] as const;
 
 function messageOf(error: unknown): string {
@@ -181,15 +157,6 @@ function stringValue(value: unknown, fallback = ""): string {
   if (typeof value === "string") return value;
   if (value === undefined || value === null) return fallback;
   return String(value);
-}
-
-function isRoleTier(value: string): value is RoleTier {
-  return value === "lead" || value === "review" || value === "exec";
-}
-
-function cycleTier(tier: string): RoleTier {
-  const index = VALID_TIERS.indexOf(tier as RoleTier);
-  return VALID_TIERS[(index + 1) % VALID_TIERS.length]!;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -276,6 +243,7 @@ function readLoadedData(coreDir: string): LoadedData {
       tier: stringValue(record["tier"], "lead"),
       active: record["active"] === true,
       modelRef: stringValue(record["model_ref"]),
+      purpose: stringValue(record["purpose"]),
     };
   });
 
@@ -337,6 +305,9 @@ function readLoadedData(coreDir: string): LoadedData {
       id: profileId,
       models,
       addendum: stringValue(record["orchestrator_prompt_addendum"]),
+      defined:
+        Object.prototype.hasOwnProperty.call(rawProfiles, profileId) &&
+        isPlainObject(rawEntry),
     };
   });
 
@@ -457,12 +428,6 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
   let modelsIndex = 0;
   let providersIndex = 0;
 
-  let selectedRoleId: string | null = null;
-  let roleStaged: RoleStaged | null = null;
-  let roleEditRow = 0;
-  let modelPickerIds: string[] = [];
-  let modelPickerIndex = 0;
-
   let selectedModelId: string | null = null;
   let modelStaged: ModelStaged | null = null;
   let modelEditRow = 0;
@@ -503,11 +468,6 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     statusError = isError;
   }
 
-  function findRole(id: string | null): RoleEntry | undefined {
-    if (id === null) return undefined;
-    return data.roles.find((entry) => entry.id === id);
-  }
-
   function findModel(id: string | null): ModelEntry | undefined {
     if (id === null) return undefined;
     return data.models.find((entry) => entry.id === id);
@@ -536,6 +496,23 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       effective.set(role.id, value);
     }
     return effective;
+  }
+
+  function activeProfileView(): {
+    label: string;
+    effective: Map<string, string> | null;
+  } {
+    const raw = data.activeProfile;
+    if (raw.length === 0) {
+      return { label: "unknown", effective: null };
+    }
+    if (isHarnessProfileId(raw)) {
+      const profile = findProfile(raw);
+      if (profile !== undefined && profile.defined) {
+        return { label: raw, effective: effectiveProfileModels(profile) };
+      }
+    }
+    return { label: `${raw} (unknown)`, effective: null };
   }
 
   function resetModelSelectorState(): void {
@@ -612,18 +589,6 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     validateScroll = 0;
     validateMaxScroll = 0;
     screen = "validate";
-    clearStatus();
-  }
-
-  function openRoleEdit(role: RoleEntry): void {
-    selectedRoleId = role.id;
-    roleStaged = {
-      modelRef: role.modelRef,
-      tier: role.tier,
-      active: role.active,
-    };
-    roleEditRow = 0;
-    screen = "role-edit";
     clearStatus();
   }
 
@@ -772,13 +737,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     const pending = pendingPreview;
     try {
       let result: MutationResult;
-      if (pending.kind === "role") {
-        result = setRole({
-          ...pending.input,
-          dryRun: false,
-          expectedBeforeSha256: pending.beforeSha256,
-        });
-      } else if (pending.kind === "model") {
+      if (pending.kind === "model") {
         result = setModel({
           ...pending.input,
           dryRun: false,
@@ -822,18 +781,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       previewMaxScroll = 0;
       resetModelSelectorState();
 
-      if (pending.listScreen === "roles") {
-        const nextIndex = data.roles.findIndex(
-          (entry) => entry.id === pending.targetId,
-        );
-        rolesIndex =
-          nextIndex >= 0
-            ? nextIndex
-            : clamp(rolesIndex, 0, Math.max(0, data.roles.length - 1));
-        selectedRoleId = null;
-        roleStaged = null;
-        roleEditRow = 0;
-      } else if (pending.listScreen === "models") {
+      if (pending.listScreen === "models") {
         const nextIndex = data.models.findIndex(
           (entry) => entry.id === pending.targetId,
         );
@@ -879,53 +827,6 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       previewMaxScroll = 0;
       resetModelSelectorState();
       screen = pending.editScreen;
-      setStatus(messageOf(error), true);
-    }
-  }
-
-  function beginRolePreview(): void {
-    const current = findRole(selectedRoleId);
-    if (current === undefined || roleStaged === null) return;
-    const unchanged =
-      roleStaged.modelRef === current.modelRef &&
-      roleStaged.tier === current.tier &&
-      roleStaged.active === current.active;
-    if (unchanged) {
-      setStatus("No changes");
-      return;
-    }
-    const input: SetRoleInput = {
-      coreDir,
-      roleId: current.id,
-      dryRun: true,
-    };
-    if (roleStaged.modelRef !== current.modelRef) {
-      input.model = roleStaged.modelRef;
-    }
-    if (roleStaged.tier !== current.tier && isRoleTier(roleStaged.tier)) {
-      input.tier = roleStaged.tier;
-    }
-    if (roleStaged.active !== current.active) {
-      input.active = roleStaged.active;
-    }
-    try {
-      const result = setRole(input);
-      if (!result.changed) {
-        setStatus("No changes");
-        return;
-      }
-      openPreview({
-        kind: "role",
-        file: result.file,
-        beforeSha256: result.beforeSha256,
-        diff: result.diff,
-        warnings: result.warnings ?? [],
-        listScreen: "roles",
-        editScreen: "role-edit",
-        targetId: current.id,
-        input,
-      });
-    } catch (error) {
       setStatus(messageOf(error), true);
     }
   }
@@ -1099,94 +1000,6 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     if (key === "char:q") {
       exited = true;
       return;
-    }
-    if (key === "ENTER") {
-      const role = data.roles[rolesIndex];
-      if (role !== undefined) openRoleEdit(role);
-    }
-  }
-
-  function handleRoleEditKey(key: string): void {
-    if (key === "ESCAPE") {
-      selectedRoleId = null;
-      roleStaged = null;
-      roleEditRow = 0;
-      screen = "roles";
-      clearStatus();
-      return;
-    }
-    if (key === "char:q") {
-      exited = true;
-      return;
-    }
-    if (isUp(key)) {
-      roleEditRow = clamp(roleEditRow - 1, 0, 3);
-      clearStatus();
-      return;
-    }
-    if (isDown(key)) {
-      roleEditRow = clamp(roleEditRow + 1, 0, 3);
-      clearStatus();
-      return;
-    }
-    if (key !== "ENTER") return;
-    if (roleStaged === null) return;
-    if (roleEditRow === 0) {
-      modelPickerIds = data.models.map((entry) => entry.id);
-      const currentIndex = modelPickerIds.indexOf(roleStaged.modelRef);
-      modelPickerIndex = currentIndex >= 0 ? currentIndex : 0;
-      screen = "model-picker";
-      clearStatus();
-      return;
-    }
-    if (roleEditRow === 1) {
-      roleStaged.tier = cycleTier(roleStaged.tier);
-      clearStatus();
-      return;
-    }
-    if (roleEditRow === 2) {
-      roleStaged.active = !roleStaged.active;
-      clearStatus();
-      return;
-    }
-    beginRolePreview();
-  }
-
-  function handleModelPickerKey(key: string): void {
-    if (isUp(key)) {
-      modelPickerIndex = clamp(
-        modelPickerIndex - 1,
-        0,
-        Math.max(0, modelPickerIds.length - 1),
-      );
-      clearStatus();
-      return;
-    }
-    if (isDown(key)) {
-      modelPickerIndex = clamp(
-        modelPickerIndex + 1,
-        0,
-        Math.max(0, modelPickerIds.length - 1),
-      );
-      clearStatus();
-      return;
-    }
-    if (key === "ESCAPE") {
-      screen = "role-edit";
-      clearStatus();
-      return;
-    }
-    if (key === "char:q") {
-      exited = true;
-      return;
-    }
-    if (key === "ENTER") {
-      const chosen = modelPickerIds[modelPickerIndex];
-      if (chosen !== undefined && roleStaged !== null) {
-        roleStaged.modelRef = chosen;
-        screen = "role-edit";
-        clearStatus();
-      }
     }
   }
 
@@ -1630,14 +1443,6 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       handleRolesKey(key);
       return;
     }
-    if (screen === "role-edit") {
-      handleRoleEditKey(key);
-      return;
-    }
-    if (screen === "model-picker") {
-      handleModelPickerKey(key);
-      return;
-    }
     if (screen === "compaction-picker") {
       handleCompactionPickerKey(key);
       return;
@@ -1701,41 +1506,35 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
   }
 
   function renderRoles(columns: number, available: number): RenderLine[] {
-    if (data.roles.length === 0) return [{ text: "  (no roles)" }];
-    const entries = data.roles.map(
-      (role) =>
-        `${role.id}  tier=${role.tier}  active=${role.active}  model_ref=${role.modelRef}`,
-    );
-    return visibleListLines(
-      buildListGroups(entries, rolesIndex, columns),
-      available,
-    );
-  }
-
-  function renderModelPicker(
-    columns: number,
-    available: number,
-  ): RenderLine[] {
-    if (modelPickerIds.length === 0) return [{ text: "  (no models)" }];
-    const current = roleStaged?.modelRef;
-    const entries = modelPickerIds.map((id) =>
-      id === current ? `${id} (current)` : id,
-    );
-    return visibleListLines(
-      buildListGroups(entries, modelPickerIndex, columns),
-      available,
-    );
-  }
-
-  function renderRoleEdit(available: number): RenderLine[] {
-    if (roleStaged === null) return [{ text: "  (no role selected)" }];
-    const lines: RenderLine[] = [
-      rowLine(roleEditRow === 0, `Model: ${roleStaged.modelRef}`),
-      rowLine(roleEditRow === 1, `Tier: ${roleStaged.tier}`),
-      rowLine(roleEditRow === 2, `Active: ${roleStaged.active ? "true" : "false"}`),
-      rowLine(roleEditRow === 3, "Preview & apply"),
+    const profileView = activeProfileView();
+    const innerWidth = Math.max(1, columns - 2);
+    const infoLines: RenderLine[] = wrapToWidth(
+      `Active profile: ${profileView.label}`,
+      innerWidth,
+    ).map((text) => ({ text: `  ${text}` }));
+    if (data.roles.length === 0) {
+      return [...infoLines, { text: "  (no roles)" }].slice(0, available);
+    }
+    const entries = data.roles.map((role) => {
+      const model =
+        profileView.effective?.get(role.id) ?? role.modelRef;
+      const modelLabel = model.length > 0 ? model : "(none)";
+      const purpose = role.purpose.trim();
+      const purposeLabel = purpose.length > 0 ? purpose : "(none)";
+      return (
+        `${role.id}  tier=${role.tier}  active=${role.active}  effective_model=${modelLabel}\n` +
+        `purpose: ${purposeLabel}`
+      );
+    });
+    const remaining = Math.max(0, available - infoLines.length);
+    if (remaining === 0) return infoLines.slice(0, available);
+    return [
+      ...infoLines,
+      ...visibleListLines(
+        buildListGroups(entries, rolesIndex, columns),
+        remaining,
+      ),
     ];
-    return windowLines(lines, roleEditRow, available);
   }
 
   function renderModels(columns: number, available: number): RenderLine[] {
@@ -1934,16 +1733,9 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       body = renderHome(columns, available);
     } else if (screen === "roles") {
       header = "alh config > Roles";
-      footer = "UP/DOWN/j/k move  ENTER edit  ESC back  q quit  Ctrl-C exit";
+      footer =
+        "Read-only  UP/DOWN/j/k move  ESC back  q quit  Ctrl-C exit";
       body = renderRoles(columns, available);
-    } else if (screen === "role-edit") {
-      header = `alh config > Roles > Edit ${selectedRoleId ?? ""}`;
-      footer = "UP/DOWN move  ENTER change  ESC cancel  q quit  Ctrl-C exit";
-      body = renderRoleEdit(available);
-    } else if (screen === "model-picker") {
-      header = "alh config > Roles > Select model";
-      footer = "UP/DOWN/j/k move  ENTER select  ESC back  q quit  Ctrl-C exit";
-      body = renderModelPicker(columns, available);
     } else if (screen === "compaction-picker") {
       header = `alh config > Models > Edit ${selectedModelId ?? ""} > Compaction`;
       footer = "UP/DOWN/j/k move  ENTER select  ESC cancel  q quit  Ctrl-C exit";

@@ -331,34 +331,36 @@ describe("preview compare-and-swap", () => {
     expect(backupNames(dir, "roles.yaml")).toEqual([]);
   });
 
-  test("TUI preview refuses to apply when the target changed since preview", () => {
+  test("TUI Roles screen is read-only and never writes or opens a preview", () => {
     const dir = makeCoreFixture();
+    const before = new Map(
+      CONFIG_FILES.map((file) => [file, readBytes(dir, file)]),
+    );
     const app = createConfigTui({ coreDir: dir });
     openRoles(app);
-    press(app, "ENTER");
+    expect(renderApp(app)).toContain("Active profile: sequential");
     press(app, "ENTER");
     press(app, "DOWN");
     press(app, "ENTER");
-    expect(renderApp(app)).toContain("Model: opencode-go/hy4-flash");
-    for (let index = 0; index < 3; index += 1) app.handleKey("DOWN");
-    const preview = press(app, "ENTER");
-    expect(preview).toContain("--- a/roles.yaml");
+    const view = press(app, "ENTER");
+    expect(view).toContain("alh config > Roles");
+    expect(view).not.toContain("Preview & apply");
+    expect(view).not.toContain("--- a/roles.yaml");
+    for (const file of CONFIG_FILES) {
+      expect(readBytes(dir, file).equals(before.get(file)!)).toBe(true);
+      expect(backupNames(dir, file)).toEqual([]);
+    }
+    expect(coreBackups(dir, "roles.yaml")).toEqual([]);
 
     const externalText = `${readText(dir, "roles.yaml")}# external edit\n`;
     writeText(dir, "roles.yaml", externalText);
     const externalBytes = readBytes(dir, "roles.yaml");
-
-    const view = press(app, "char:y");
-    expect(view).toMatch(/changed since preview|stale/i);
-    expect(view).toContain(sha256(externalBytes).slice(0, 12));
+    const after = press(app, "char:y");
+    expect(after).toContain("alh config > Roles");
+    expect(after).not.toContain("Applied roles.yaml");
     expect(readText(dir, "roles.yaml")).toBe(externalText);
     expect(readBytes(dir, "roles.yaml").equals(externalBytes)).toBe(true);
     expect(backupNames(dir, "roles.yaml")).toEqual([]);
-    expect(coreBackups(dir, "roles.yaml")).toEqual([]);
-
-    const again = press(app, "char:y");
-    expect(again).not.toContain("Applied roles.yaml");
-    expect(readText(dir, "roles.yaml")).toBe(externalText);
     expect(coreBackups(dir, "roles.yaml")).toEqual([]);
   });
 
@@ -598,12 +600,11 @@ describe("navigation, small screens, compaction, and invalid tier", () => {
 
     const roleApp = createConfigTui({ coreDir: dir });
     openRoles(roleApp);
-    press(roleApp, "ENTER");
-    for (let index = 0; index < 3; index += 1) roleApp.handleKey("DOWN");
-    const noChangeRole = press(roleApp, "ENTER", 40, 6);
-    expect(noChangeRole).toContain("No changes");
-    expect(selectedLine(noChangeRole)).toContain("Preview & apply");
-    expectAsciiFrameFits(noChangeRole, 40, 6);
+    const roleView = press(roleApp, "DOWN", 40, 6);
+    expect(roleView).toContain("Active profile: sequential");
+    expect(selectedLine(roleView)).toContain("builder");
+    expect(roleView).not.toContain("Preview & apply");
+    expectAsciiFrameFits(roleView, 40, 6);
 
     const modelApp = createConfigTui({ coreDir: dir });
     openModels(modelApp);
@@ -633,7 +634,7 @@ describe("navigation, small screens, compaction, and invalid tier", () => {
     expect(compactionOptions(dir, [], undefined)).toEqual(["unprofiled"]);
   });
 
-  test("invalid stored role tier is shown raw, not rewritten on other edits, and cycles to valid on request", () => {
+  test("invalid stored role tier renders raw in read-only Roles without rewriting the file", () => {
     const dir = makeCoreFixture();
     rewriteYaml(dir, "roles.yaml", (doc) => {
       doc.roles[0].tier = "supervisor";
@@ -641,28 +642,22 @@ describe("navigation, small screens, compaction, and invalid tier", () => {
     const beforeBytes = readBytes(dir, "roles.yaml");
     const app = createConfigTui({ coreDir: dir });
     openRoles(app);
-    let view = press(app, "ENTER");
-    expect(view).toContain("Tier: supervisor");
-    expect(view).not.toContain("Tier: lead");
+    let view = renderApp(app, 120, 60);
+    expect(view).toContain("orchestrator tier=supervisor active=true");
+    expect(view).not.toContain("orchestrator tier=lead");
 
+    press(app, "ENTER");
     press(app, "DOWN");
     press(app, "DOWN");
-    view = press(app, "ENTER");
-    expect(view).toContain("Active: false");
-    press(app, "DOWN");
-    view = press(app, "ENTER");
-    expect(view).toMatch(/invalid_tier|tier must be one of/i);
-    expect(view).toContain("Preview & apply");
+    view = press(app, "ENTER", 120, 60);
+    expect(view).toContain("orchestrator tier=supervisor active=true");
+    expect(view).not.toContain("Preview & apply");
     expect(readBytes(dir, "roles.yaml").equals(beforeBytes)).toBe(true);
     expect(readText(dir, "roles.yaml")).toContain("tier: supervisor");
     expect((parse(readText(dir, "roles.yaml")) as any).roles[0].tier).toBe(
       "supervisor",
     );
-
-    press(app, "UP");
-    press(app, "UP");
-    view = press(app, "ENTER");
-    expect(view).toContain("Tier: lead");
+    expect(backupNames(dir, "roles.yaml")).toEqual([]);
   });
 });
 

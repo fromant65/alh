@@ -262,11 +262,16 @@ describe("config TUI home and navigation", () => {
     expect(selectedLine(view)).toContain("Roles (10)");
 
     view = press(app, "ENTER");
-    expect(view).toContain("Roles");
+    expect(view).toContain("alh config > Roles");
+    expect(view).toContain("Active profile: sequential");
     expect(view).toContain("orchestrator");
     expect(view).toContain("tier=lead");
     expect(view).toContain("active=true");
-    expect(view).toContain("model_ref=opencode-go/deepseek-v4.1-flash");
+    expect(view).toContain(
+      "effective_model=opencode-go/deepseek-v4.1-flash",
+    );
+    expect(view).toContain("Servicio de decisión stateless");
+    expect(view).not.toContain("ENTER edit");
     view = press(app, "ESCAPE");
     expect(view).toContain("Roles (10)");
 
@@ -303,11 +308,11 @@ describe("config TUI home and navigation", () => {
     quitRoles.handleKey("char:q");
     expect(quitRoles.shouldExit()).toBe(true);
 
-    const ctrlEdit = createConfigTui({ coreDir: dir });
-    openRoles(ctrlEdit);
-    ctrlEdit.handleKey("ENTER");
-    ctrlEdit.handleKey("CTRL_C");
-    expect(ctrlEdit.shouldExit()).toBe(true);
+    const ctrlRoles = createConfigTui({ coreDir: dir });
+    openRoles(ctrlRoles);
+    ctrlRoles.handleKey("ENTER");
+    ctrlRoles.handleKey("CTRL_C");
+    expect(ctrlRoles.shouldExit()).toBe(true);
   });
 
   test("shows an error screen when files cannot be loaded and writes nothing", () => {
@@ -342,195 +347,196 @@ describe("config TUI home and navigation", () => {
   });
 });
 
-describe("config TUI roles flow", () => {
-  test("selects builder model, previews diff without writing, applies with backup, and reloads", () => {
+describe("config TUI roles info (read-only)", () => {
+  test("shows active profile, all roles with effective sequential models, markers, and purpose text", () => {
     const dir = makeCoreFixture();
-    const rolesPath = path.join(dir, "roles.yaml");
-    const beforeBytes = readBytes(dir, "roles.yaml");
-    const beforeText = readText(dir, "roles.yaml");
-    const beforeLines = beforeText.split("\n");
     const app = createConfigTui({ coreDir: dir });
+    let view = openRoles(app);
+    expect(view).toContain("alh config > Roles");
+    expect(view).toContain("Active profile: sequential");
+    expect(view).toContain("Read-only");
+    expect(view).not.toContain("ENTER edit");
+    expect(view).not.toContain("Preview & apply");
+    expect(selectedLine(view)).toContain("orchestrator");
 
-    openRoles(app);
-    let view = press(app, "DOWN");
-    expect(selectedLine(view)).toContain("builder");
-    view = press(app, "ENTER");
-    expect(view).toContain("Model:");
-    expect(view).toContain("strata/strata-qwen4-1m");
-    expect(view).toContain("Tier: exec");
-    expect(view).toContain("Active: true");
-    expect(view).toContain("Preview & apply");
-
-    view = press(app, "ENTER");
-    for (const id of [
-      "opencode-go/deepseek-v4.1-flash",
-      "opencode-go/hy4-flash",
-      "opencode-go/deepseek-v4-pro",
-      "strata/strata-qwen4-1m",
-      "strata/strata-qwen4-256k-p4",
-      "llama/muse-glimmer-1.5",
-    ]) {
-      expect(view).toContain(id);
+    view = renderApp(app, 120, 60);
+    const expectedRoles = [
+      ["orchestrator", "lead", "true", "opencode-go/deepseek-v4.1-flash"],
+      ["builder", "exec", "true", "strata/strata-qwen4-1m"],
+      ["verifier", "review", "true", "strata/strata-qwen4-1m"],
+      ["researcher", "review", "true", "strata/strata-qwen4-1m"],
+      ["architect", "lead", "false", "opencode-go/deepseek-v4.1-flash"],
+      ["builder-cleanup", "exec", "false", "strata/strata-qwen4-1m"],
+      ["verifier-structural", "lead", "false", "opencode-go/deepseek-v4.1-flash"],
+      ["verifier-security", "lead", "false", "opencode-go/deepseek-v4.1-flash"],
+      ["builder-test-author", "exec", "false", "strata/strata-qwen4-1m"],
+      ["verifier-plan-review", "lead", "false", "opencode-go/deepseek-v4.1-flash"],
+    ] as const;
+    for (const [id, tier, active, model] of expectedRoles) {
+      expect(view).toContain(
+        `${id} tier=${tier} active=${active} effective_model=${model}`,
+      );
     }
-    expect(view).toMatch(/strata\/strata-qwen4-1m.*current|current.*strata\/strata-qwen4-1m/);
-    expect(view).toContain("(current)");
-
-    view = pressRepeated(app, "UP", 2);
-    view = press(app, "ENTER");
-    expect(view).toContain("Model: opencode-go/hy4-flash");
-
-    view = pressRepeated(app, "DOWN", 3);
-    expect(selectedLine(view)).toContain("Preview & apply");
-    view = press(app, "ENTER");
-    expect(view).toContain("roles.yaml");
-    expect(view).toContain("--- a/roles.yaml");
-    expect(view).toContain("+++ b/roles.yaml");
-    expect(view).toMatch(/^-    model_ref: strata\/strata-qwen4-1m$/m);
-    expect(view).toMatch(/^\+    model_ref: opencode-go\/hy4-flash$/m);
-    expect(readBytes(dir, "roles.yaml").equals(beforeBytes)).toBe(true);
-    expect(backupNames(dir, "roles.yaml")).toEqual([]);
-
-    view = press(app, "char:y");
-    expect(view).toContain("Applied roles.yaml");
-    expect(view).toContain("backup:");
-    expect(view).not.toContain(".bak-pre-alh-");
-    expect(view).toContain("builder");
-    expect(view).toContain("model_ref=opencode-go/hy4-flash");
-
-    expect(backupNames(dir, "roles.yaml")).toEqual([]);
-    const backups = coreBackups(dir, "roles.yaml");
-    expect(backups.length).toBe(1);
-    expect(backups[0]!.backupPath.startsWith(`${path.join(stateHome, "alh", "backups")}${path.sep}`)).toBe(true);
-    expect(readFileSync(backups[0]!.backupPath).equals(beforeBytes)).toBe(true);
-    const afterBytes = readBytes(dir, "roles.yaml");
-    const afterText = readText(dir, "roles.yaml");
-    const afterLines = afterText.split("\n");
-    expect(afterLines.length).toBe(beforeLines.length);
-    const changedIndexes = beforeLines
-      .map((line, index) => (line === afterLines[index] ? -1 : index))
-      .filter((index) => index !== -1);
-    expect(changedIndexes.length).toBe(1);
-    expect(afterLines[changedIndexes[0]!]).toBe(
-      "    model_ref: opencode-go/hy4-flash",
-    );
-    expect(afterText.startsWith("# core/roles.yaml")).toBe(true);
-    expect((parse(afterText) as any).roles.find((role: any) => role.id === "builder").model_ref).toBe(
-      "opencode-go/hy4-flash",
-    );
-
-    const afterApply = readBytes(dir, "roles.yaml");
-    app.handleKey("char:y");
-    expect(readBytes(dir, "roles.yaml").equals(afterApply)).toBe(true);
-    expect(backupNames(dir, "roles.yaml")).toEqual([]);
-    expect(coreBackups(dir, "roles.yaml").length).toBe(1);
-    expect(readBytes(dir, "roles.yaml").equals(afterBytes)).toBe(true);
-    expect(existsSync(rolesPath)).toBe(true);
+    expect(view.match(/purpose:/g)?.length).toBe(10);
+    for (const fragment of [
+      "stateless",
+      "bounded",
+      "provenance.",
+      "referenciada.",
+      "cross-cutting",
+      "behavior-preserving",
+      "structural",
+      "secretos",
+      "aceptación/repro",
+      "plan/acceptance",
+    ]) {
+      expect(view).toContain(fragment);
+    }
   });
 
-  test("n and Esc cancel preview without writing, and picker Esc returns without changing staged model", () => {
+  test("resolves effective models for the parallel profile and falls back to role model_ref when omitted", () => {
     const dir = makeCoreFixture();
-    const beforeBytes = readBytes(dir, "roles.yaml");
-    const app = createConfigTui({ coreDir: dir });
-
-    openRoles(app);
-    press(app, "ENTER");
-    press(app, "ENTER");
-    let view = press(app, "ESCAPE");
-    expect(view).toContain("Model: opencode-go/deepseek-v4.1-flash");
-    expect(view).toContain("Tier: lead");
-
-    view = press(app, "ENTER");
-    press(app, "DOWN");
-    view = press(app, "ENTER");
-    expect(view).toContain("Model: opencode-go/hy4-flash");
-    pressRepeated(app, "DOWN", 3);
-    let preview = press(app, "ENTER");
-    expect(preview).toContain("--- a/roles.yaml");
-
-    view = press(app, "char:n");
-    expect(view).toContain("Model: opencode-go/hy4-flash");
-    expect(readBytes(dir, "roles.yaml").equals(beforeBytes)).toBe(true);
-    expect(backupNames(dir, "roles.yaml")).toEqual([]);
-
-    preview = press(app, "ENTER");
-    expect(preview).toContain("--- a/roles.yaml");
-    view = press(app, "ESCAPE");
-    expect(view).toContain("Model: opencode-go/hy4-flash");
-    expect(readBytes(dir, "roles.yaml").equals(beforeBytes)).toBe(true);
-    expect(backupNames(dir, "roles.yaml")).toEqual([]);
-
-    view = press(app, "ESCAPE");
-    expect(view).toContain("Roles");
-    expect(readBytes(dir, "roles.yaml").equals(beforeBytes)).toBe(true);
-  });
-
-  test("tier cycles lead -> review -> exec -> lead, active toggles, and Esc discards staged changes", () => {
-    const dir = makeCoreFixture();
-    const beforeBytes = readBytes(dir, "roles.yaml");
-    const app = createConfigTui({ coreDir: dir });
-
-    openRoles(app);
-    press(app, "ENTER");
-    let view = press(app, "DOWN");
-    expect(selectedLine(view)).toContain("Tier: lead");
-    view = press(app, "ENTER");
-    expect(view).toContain("Tier: review");
-    view = press(app, "ENTER");
-    expect(view).toContain("Tier: exec");
-    view = press(app, "ENTER");
-    expect(view).toContain("Tier: lead");
-
-    view = press(app, "DOWN");
-    expect(selectedLine(view)).toContain("Active: true");
-    view = press(app, "ENTER");
-    expect(view).toContain("Active: false");
-
-    view = press(app, "ESCAPE");
-    expect(view).toContain("Roles");
-    view = press(app, "ENTER");
-    expect(view).toContain("Tier: lead");
-    expect(view).toContain("Active: true");
-    expect(readBytes(dir, "roles.yaml").equals(beforeBytes)).toBe(true);
-    expect(backupNames(dir, "roles.yaml")).toEqual([]);
-  });
-
-  test("Preview & apply with no staged changes reports No changes", () => {
-    const dir = makeCoreFixture();
-    const beforeBytes = readBytes(dir, "roles.yaml");
-    const app = createConfigTui({ coreDir: dir });
-    openRoles(app);
-    press(app, "ENTER");
-    pressRepeated(app, "DOWN", 3);
-    const view = press(app, "ENTER");
-    expect(view).toContain("No changes");
-    expect(view).toContain("Preview & apply");
-    expect(readBytes(dir, "roles.yaml").equals(beforeBytes)).toBe(true);
-    expect(backupNames(dir, "roles.yaml")).toEqual([]);
-  });
-
-  test("invalid active-count candidate stays on edit, shows the error, and never writes", () => {
-    const dir = makeCoreFixture();
-    rewriteYaml(dir, "roles.yaml", (doc) => {
-      doc.catalog.active_min = 3;
-      doc.roles.find((role: any) => role.id === "researcher").active = false;
+    rewriteYaml(dir, "profiles.yaml", (doc) => {
+      doc.active = "parallel";
     });
-    const beforeBytes = readBytes(dir, "roles.yaml");
+    const parallelApp = createConfigTui({ coreDir: dir });
+    openRoles(parallelApp);
+    let view = renderApp(parallelApp, 120, 60);
+    expect(view).toContain("Active profile: parallel");
+    expect(view).toContain(
+      "builder tier=exec active=true effective_model=strata/strata-qwen4-256k-p4",
+    );
+    expect(view).toContain(
+      "builder-cleanup tier=exec active=false effective_model=strata/strata-qwen4-256k-p4",
+    );
+    expect(view).toContain(
+      "builder-test-author tier=exec active=false effective_model=strata/strata-qwen4-256k-p4",
+    );
+    expect(view).toContain(
+      "orchestrator tier=lead active=true effective_model=opencode-go/deepseek-v4.1-flash",
+    );
+
+    rewriteYaml(dir, "profiles.yaml", (doc) => {
+      delete doc.profiles.parallel.models.builder;
+    });
+    const fallbackApp = createConfigTui({ coreDir: dir });
+    openRoles(fallbackApp);
+    view = renderApp(fallbackApp, 120, 60);
+    expect(view).toContain(
+      "builder tier=exec active=true effective_model=strata/strata-qwen4-1m",
+    );
+  });
+
+  test("handles missing or invalid active profiles gracefully and leaves findings to Validate", () => {
+    const invalidDir = makeCoreFixture();
+    rewriteYaml(invalidDir, "profiles.yaml", (doc) => {
+      doc.active = "custom";
+    });
+    const invalidApp = createConfigTui({ coreDir: invalidDir });
+    let view = openRoles(invalidApp);
+    expect(view).toContain("Active profile: custom (unknown)");
+    view = renderApp(invalidApp, 120, 60);
+    expect(view).toContain(
+      "builder tier=exec active=true effective_model=strata/strata-qwen4-1m",
+    );
+    expect(view).not.toContain("Error loading configuration");
+    view = press(invalidApp, "ESCAPE");
+    expect(view).toContain("alh config - Home");
+    expect(view).toMatch(/Validation: errors/i);
+    view = openValidate(invalidApp);
+    expect(view).toContain("profiles.invalid_active");
+    expect(view).toContain("custom");
+
+    const missingDir = makeCoreFixture();
+    rewriteYaml(missingDir, "profiles.yaml", (doc) => {
+      delete doc.active;
+    });
+    const missingApp = createConfigTui({ coreDir: missingDir });
+    expect(openRoles(missingApp)).toContain("Active profile: unknown");
+    expect(renderApp(missingApp, 120, 60)).toContain(
+      "builder tier=exec active=true effective_model=strata/strata-qwen4-1m",
+    );
+
+    const undefinedDir = makeCoreFixture();
+    rewriteYaml(undefinedDir, "profiles.yaml", (doc) => {
+      doc.active = "parallel";
+      delete doc.profiles.parallel;
+    });
+    const undefinedApp = createConfigTui({ coreDir: undefinedDir });
+    expect(openRoles(undefinedApp)).toContain(
+      "Active profile: parallel (unknown)",
+    );
+  });
+
+  test("Enter and other keys stay read-only without writes; Esc returns Home and q exits", () => {
+    const dir = makeCoreFixture();
+    const before = new Map(
+      CONFIG_FILES.map((file) => [file, readBytes(dir, file)]),
+    );
     const app = createConfigTui({ coreDir: dir });
+    let view = openRoles(app);
+    for (const key of [
+      "ENTER",
+      "DOWN",
+      "ENTER",
+      "UP",
+      "char:j",
+      "char:k",
+      "SPACE",
+      "char: ",
+      "char:y",
+      "char:n",
+      "char:z",
+    ]) {
+      view = press(app, key);
+      expect(view).toContain("alh config > Roles");
+      expect(view).not.toContain("Edit");
+      expect(view).not.toContain("Preview & apply");
+      expect(view).not.toContain("--- a/roles.yaml");
+    }
+    for (const file of CONFIG_FILES) {
+      expect(readBytes(dir, file).equals(before.get(file)!)).toBe(true);
+      expect(backupNames(dir, file)).toEqual([]);
+    }
+    expect(coreBackups(dir, "roles.yaml")).toEqual([]);
 
+    view = press(app, "ESCAPE");
+    expect(view).toContain("alh config - Home");
+    expect(view).toContain("Roles (10)");
+
+    const quitApp = createConfigTui({ coreDir: dir });
+    openRoles(quitApp);
+    quitApp.handleKey("char:q");
+    expect(quitApp.shouldExit()).toBe(true);
+  });
+
+  test("renders read-only roles within small terminals and keeps the selected role visible", () => {
+    const dir = makeCoreFixture();
+    const app = createConfigTui({ coreDir: dir });
     openRoles(app);
-    press(app, "ENTER");
-    pressRepeated(app, "DOWN", 2);
-    let view = press(app, "ENTER");
-    expect(view).toContain("Active: false");
-    view = press(app, "DOWN");
-    expect(selectedLine(view)).toContain("Preview & apply");
-    view = press(app, "ENTER");
+    let view = renderApp(app, 40, 12);
+    let lines = view.split("\n");
+    expect(lines.length).toBeLessThanOrEqual(12);
+    for (const line of lines) {
+      expect(Array.from(line).length).toBeLessThanOrEqual(40);
+    }
+    expect(view).toContain("Active profile: sequential");
+    expect(selectedLine(view)).toContain("orchestrator");
 
-    expect(view).toContain("Preview & apply");
-    expect(view).toMatch(/active|active_count|count/i);
-    expect(view).toMatch(/error|failed/i);
-    expect(readBytes(dir, "roles.yaml").equals(beforeBytes)).toBe(true);
-    expect(backupNames(dir, "roles.yaml")).toEqual([]);
+    view = press(app, "DOWN", 40, 12);
+    expect(selectedLine(view)).toContain("builder");
+    view = press(app, "DOWN", 40, 12);
+    expect(selectedLine(view)).toContain("verifier");
+
+    const tiny = press(app, "ENTER", 40, 4);
+    const tinyLines = tiny.split("\n");
+    expect(tinyLines.length).toBeLessThanOrEqual(4);
+    for (const line of tinyLines) {
+      expect(Array.from(line).length).toBeLessThanOrEqual(40);
+    }
+    expect(tiny).toContain("Active profile: sequential");
+    expect(selectedLine(tiny)).toContain("verifier");
+    expect(tiny).not.toContain("Preview & apply");
   });
 });
 

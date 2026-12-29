@@ -1948,6 +1948,9 @@ describe("config help and dispatch compatibility", () => {
       "config set-role",
       "config set-model",
       "config set-provider-enabled",
+      "config profiles",
+      "config set-profile",
+      "config set-profile-model",
     ]) {
       expect(result.stdout).toContain(command);
     }
@@ -2032,5 +2035,223 @@ describe("config argument parsing", () => {
     expect(result.status).toBe(2);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("usage: alh <command> [options]");
+  });
+});
+
+
+describe("config set-profile and set-profile-model", () => {
+  test("set-profile dry-run, apply with backup, no-op, and active readback", () => {
+    const dir = makeCoreFixture();
+    const before = readBytes(dir, "profiles.yaml");
+    const dry = runConfig([
+      "set-profile",
+      "parallel",
+      "--core",
+      dir,
+      "--dry-run",
+    ]);
+    expect(dry.status).toBe(0);
+    expect(dry.stderr).toBe("");
+    const dryOutput = JSON.parse(dry.stdout) as any;
+    expect(dryOutput.changed).toBe(true);
+    expect(dryOutput.dryRun).toBe(true);
+    expect(dryOutput.file).toBe(path.join(dir, "profiles.yaml"));
+    expect(dryOutput.diff).toContain("-active: sequential");
+    expect(dryOutput.diff).toContain("+active: parallel");
+    expect("backupPath" in dryOutput).toBe(false);
+    expect(readBytes(dir, "profiles.yaml").equals(before)).toBe(true);
+    expect(coreBackups(dir, "profiles.yaml").length).toBe(0);
+
+    const real = runConfig(["set-profile", "parallel", "--core", dir]);
+    expect(real.status).toBe(0);
+    expect(real.stderr).toBe("");
+    const output = JSON.parse(real.stdout) as any;
+    expect(output.changed).toBe(true);
+    expect(output.dryRun).toBe(false);
+    expect(typeof output.backupPath).toBe("string");
+    expect(existsSync(output.backupPath)).toBe(true);
+    expect(backupNames(dir, "profiles.yaml")).toEqual([]);
+    expect(coreBackups(dir, "profiles.yaml").length).toBe(1);
+    expect((parse(readText(dir, "profiles.yaml")) as any).active).toBe("parallel");
+    expect(readText(dir, "profiles.yaml")).toContain("# core/profiles.yaml (fixture)");
+
+    const read = runConfig(["profiles", "--core", dir]);
+    expect(read.status).toBe(0);
+    expect((JSON.parse(read.stdout) as any).document.active).toBe("parallel");
+
+    const noOp = runConfig(["set-profile", "parallel", "--core", dir]);
+    expect(noOp.status).toBe(0);
+    const noOpOutput = JSON.parse(noOp.stdout) as any;
+    expect(noOpOutput.changed).toBe(false);
+    expect(noOpOutput.diff).toBe("");
+    expect(coreBackups(dir, "profiles.yaml").length).toBe(1);
+  });
+
+  test("set-profile-model dry-run and apply update only one profile role model", () => {
+    const dir = makeCoreFixture();
+    const beforeText = readText(dir, "profiles.yaml");
+    const beforeLines = beforeText.split("\n");
+    const dry = runConfig([
+      "set-profile-model",
+      "parallel",
+      "builder",
+      "--core",
+      dir,
+      "--model",
+      "llama/muse-glimmer-1.5",
+      "--dry-run",
+    ]);
+    expect(dry.status).toBe(0);
+    expect(dry.stderr).toBe("");
+    const dryOutput = JSON.parse(dry.stdout) as any;
+    expect(dryOutput.changed).toBe(true);
+    expect(dryOutput.diff).toContain("-      builder: strata/strata-qwen4-256k-p4");
+    expect(dryOutput.diff).toContain("+      builder: llama/muse-glimmer-1.5");
+    expect(readText(dir, "profiles.yaml")).toBe(beforeText);
+
+    const real = runConfig([
+      "set-profile-model",
+      "parallel",
+      "builder",
+      `--model=llama/muse-glimmer-1.5`,
+      "--core",
+      dir,
+    ]);
+    expect(real.status).toBe(0);
+    expect(real.stderr).toBe("");
+    const output = JSON.parse(real.stdout) as any;
+    expect(output.changed).toBe(true);
+    expect(typeof output.backupPath).toBe("string");
+    expect(existsSync(output.backupPath)).toBe(true);
+    const afterText = readText(dir, "profiles.yaml");
+    expect(afterText).toContain("# core/profiles.yaml (fixture)");
+    const afterLines = afterText.split("\n");
+    const beforeBuilder = beforeLines.findIndex(
+      (line) => line === "      builder: strata/strata-qwen4-256k-p4",
+    );
+    const afterBuilder = afterLines.findIndex(
+      (line) => line === "      builder: llama/muse-glimmer-1.5",
+    );
+    expect(beforeBuilder).toBeGreaterThan(0);
+    expect(afterBuilder).toBe(beforeBuilder);
+    expect(afterLines.length).toBe(beforeLines.length);
+    const doc = parse(afterText) as any;
+    expect(doc.profiles.parallel.models.builder).toBe("llama/muse-glimmer-1.5");
+    expect(doc.profiles.parallel.models.verifier).toBe("strata/strata-qwen4-256k-p4");
+    expect(doc.profiles.sequential.models.builder).toBe("strata/strata-qwen4-1m");
+    expect(backupNames(dir, "profiles.yaml")).toEqual([]);
+    expect(coreBackups(dir, "profiles.yaml").length).toBe(1);
+
+    const noOp = runConfig([
+      "set-profile-model",
+      "parallel",
+      "builder",
+      "--model",
+      "llama/muse-glimmer-1.5",
+      "--core",
+      dir,
+    ]);
+    expect(noOp.status).toBe(0);
+    expect((JSON.parse(noOp.stdout) as any).changed).toBe(false);
+    expect(coreBackups(dir, "profiles.yaml").length).toBe(1);
+  });
+
+  test("set-profile and set-profile-model reject bad usage and invalid candidates without writing", () => {
+    const dir = makeCoreFixture();
+    const before = readBytes(dir, "profiles.yaml");
+    expectCliError(runConfig(["set-profile"]), /missing required profile id/i);
+    expectCliError(runConfig(["set-profile", "fast", "--core", dir]), /sequential or parallel/i);
+    expectCliError(
+      runConfig(["set-profile", "parallel", "extra", "--core", dir]),
+      /expected exactly one profile id|got 2/i,
+    );
+    expectCliError(
+      runConfig(["set-profile-model", "--core", dir, "--model", "x"]),
+      /missing required profile id/i,
+    );
+    expectCliError(
+      runConfig(["set-profile-model", "parallel", "--core", dir, "--model", "x"]),
+      /missing required role id/i,
+    );
+    expectCliError(
+      runConfig([
+        "set-profile-model",
+        "parallel",
+        "builder",
+        "extra",
+        "--core",
+        dir,
+        "--model",
+        "x",
+      ]),
+      /expected exactly 2 positional arguments|got 3/i,
+    );
+    expectCliError(
+      runConfig([
+        "set-profile-model",
+        "fast",
+        "builder",
+        "--core",
+        dir,
+        "--model",
+        "x",
+      ]),
+      /sequential or parallel/i,
+    );
+    expectCliError(
+      runConfig(["set-profile-model", "parallel", "builder", "--core", dir]),
+      /requires --model/i,
+    );
+    expectCliError(
+      runConfig([
+        "set-profile-model",
+        "parallel",
+        "builder",
+        "--core",
+        dir,
+        "--model",
+        "  ",
+      ]),
+      /non-empty value/i,
+    );
+    expectCliError(
+      runConfig([
+        "set-profile-model",
+        "parallel",
+        "builder",
+        "--core",
+        dir,
+        "--model",
+        "strata/strata-qwen4-1m",
+      ]),
+      /candidate validation failed|incompatible local inference profiles/i,
+    );
+    expectCliError(
+      runConfig([
+        "set-profile-model",
+        "parallel",
+        "builder",
+        "--core",
+        dir,
+        "--model",
+        "opencode-go/ghost-model",
+      ]),
+      /candidate validation failed|unknown model/i,
+    );
+    expectCliError(
+      runConfig([
+        "set-profile-model",
+        "parallel",
+        "ghost-role",
+        "--core",
+        dir,
+        "--model",
+        "opencode-go/deepseek-v4.1-flash",
+      ]),
+      /candidate validation failed|unknown role/i,
+    );
+    expect(readBytes(dir, "profiles.yaml").equals(before)).toBe(true);
+    expect(backupNames(dir, "profiles.yaml")).toEqual([]);
+    expect(coreBackups(dir, "profiles.yaml").length).toBe(0);
   });
 });

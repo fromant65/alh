@@ -12,6 +12,7 @@ import {
 import { canonicalTargetPath, writeFileAtomic } from "./atomic";
 import { createBackup, type CreateBackupInput } from "./backups";
 import { unifiedDiff } from "./diff";
+import { isHarnessProfileId, type HarnessProfileId } from "./profiles";
 import {
   CONFIG_FILE_KEYS,
   CONFIG_FILE_NAMES,
@@ -74,6 +75,12 @@ export interface SetModelInput extends MutationOptions {
 export interface SetProviderEnabledInput extends MutationOptions {
   providerId: string;
   enabled: boolean;
+}
+
+export interface SetProfileInput extends MutationOptions {
+  active?: HarnessProfileId;
+  profileId?: HarnessProfileId;
+  models?: Record<string, string>;
 }
 
 interface TargetContext {
@@ -856,6 +863,110 @@ export {
   type RestoreResult,
   type RestoreWarning,
 } from "./restore";
+
+export function setProfile(input: SetProfileInput): MutationResult {
+  if (input.active === undefined && input.models === undefined) {
+    throw new Error("set-profile requires an active profile or model updates");
+  }
+  if (input.active !== undefined && !isHarnessProfileId(input.active)) {
+    throw new Error("profile id must be sequential or parallel");
+  }
+  if (input.models !== undefined) {
+    if (input.profileId === undefined) {
+      throw new Error("set-profile requires a profile id when updating models");
+    }
+    if (!isHarnessProfileId(input.profileId)) {
+      throw new Error("profile id must be sequential or parallel");
+    }
+    if (!isPlainObject(input.models)) {
+      throw new Error("profile models must be a mapping of role id to model_ref");
+    }
+  }
+  if (input.profileId !== undefined && !isHarnessProfileId(input.profileId)) {
+    throw new Error("profile id must be sequential or parallel");
+  }
+
+  const normalizedModels: Array<[string, string]> | undefined =
+    input.models === undefined
+      ? undefined
+      : Object.entries(input.models).map(([roleId, modelRef]) => {
+          const normalizedRoleId = roleId.trim();
+          if (normalizedRoleId.length === 0) {
+            throw new Error("profile model role id must be a non-empty string");
+          }
+          if (typeof modelRef !== "string") {
+            throw new Error(`profile model_ref for role "${normalizedRoleId}" must be a string`);
+          }
+          const normalizedModelRef = modelRef.trim();
+          if (normalizedModelRef.length === 0) {
+            throw new Error(
+              `profile model_ref for role "${normalizedRoleId}" must be a non-empty string`,
+            );
+          }
+          return [normalizedRoleId, normalizedModelRef];
+        });
+
+  const context = loadTargetDocument(input, "profiles");
+  const rootNode = context.doc.contents;
+  if (!isMap(rootNode)) {
+    throw new Error("profiles.yaml root must be a mapping");
+  }
+  const edits: TextEdit[] = [];
+
+  if (input.active !== undefined) {
+    const currentActive = readMapValue(rootNode, "active");
+    if (currentActive !== input.active) {
+      edits.push(
+        scalarFieldEdit(
+          rootNode,
+          rootNode,
+          "active",
+          input.active,
+          context.originalText,
+          "profiles",
+        ),
+      );
+    }
+  }
+
+  if (normalizedModels !== undefined) {
+    const profilesEntry = findMapEntry(rootNode, "profiles");
+    if (!profilesEntry.found || !isMap(profilesEntry.valueNode)) {
+      throw new Error("profiles must be a mapping in profiles.yaml");
+    }
+    const profileEntry = findMapEntry(profilesEntry.valueNode, input.profileId!);
+    if (!profileEntry.found) {
+      throw new Error(`profile not found: ${input.profileId}`);
+    }
+    if (!isMap(profileEntry.valueNode)) {
+      throw new Error(`profile "${input.profileId}" must be a mapping in profiles.yaml`);
+    }
+    const modelsEntry = findMapEntry(profileEntry.valueNode, "models");
+    if (!modelsEntry.found || !isMap(modelsEntry.valueNode)) {
+      throw new Error(
+        `profile "${input.profileId}" models must be a mapping in profiles.yaml`,
+      );
+    }
+    const modelsNode = modelsEntry.valueNode;
+    for (const [roleId, modelRef] of normalizedModels) {
+      const currentModel = readMapValue(modelsNode, roleId);
+      if (currentModel !== modelRef) {
+        edits.push(
+          scalarFieldEdit(
+            modelsNode,
+            modelsNode,
+            roleId,
+            modelRef,
+            context.originalText,
+            "models",
+          ),
+        );
+      }
+    }
+  }
+
+  return finishMutation(context, edits.length > 0, edits);
+}
 
 export function setProviderEnabled(input: SetProviderEnabledInput): MutationResult {
   const context = loadTargetDocument(input, "providers");

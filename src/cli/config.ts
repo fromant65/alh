@@ -6,12 +6,15 @@ import { listBackups, resolveBackupRoot } from "../config/backups";
 import {
   readConfigDocument,
   setModel,
+  setProfile,
   setProviderEnabled,
   setRole,
   type SetModelInput,
+  type SetProfileInput,
   type SetProviderEnabledInput,
   type SetRoleInput,
 } from "../config/management";
+import { isHarnessProfileId } from "../config/profiles";
 import { installAlhOpenCodeConfig } from "../config/opencode-install";
 import { restoreBackup, type RestoreBackupInput } from "../config/restore";
 import { runConfigTui } from "../config/tui/runner";
@@ -316,6 +319,67 @@ function runSetProviderEnabledCommand(args: readonly string[]): number {
   return 0;
 }
 
+function runSetProfileCommand(args: readonly string[]): number {
+  const parsed = parseConfigArgs(args, ["--core"], ["--dry-run", "--no-backup"]);
+  const profileId = requireSinglePositional(parsed.positionals, "profile id");
+  if (!isHarnessProfileId(profileId)) {
+    throw new Error("profile id must be sequential or parallel");
+  }
+
+  const input: SetProfileInput = {
+    coreDir: resolveCoreDir(parsed.values["--core"]),
+    active: profileId,
+    dryRun: parsed.switches.has("--dry-run"),
+    backup: !parsed.switches.has("--no-backup"),
+  };
+  writeJson(setProfile(input));
+  return 0;
+}
+
+function runSetProfileModelCommand(args: readonly string[]): number {
+  const parsed = parseConfigArgs(
+    args,
+    ["--core", "--model"],
+    ["--dry-run", "--no-backup"],
+  );
+  if (parsed.positionals.length === 0) {
+    throw new Error("missing required profile id");
+  }
+  if (parsed.positionals.length === 1) {
+    throw new Error("missing required role id");
+  }
+  if (parsed.positionals.length > 2) {
+    throw new Error(
+      `expected exactly 2 positional arguments (profile id, role id), got ${parsed.positionals.length}`,
+    );
+  }
+  const profileId = parsed.positionals[0]!;
+  const roleId = parsed.positionals[1]!;
+  if (!isHarnessProfileId(profileId)) {
+    throw new Error("profile id must be sequential or parallel");
+  }
+  if (roleId.trim().length === 0) {
+    throw new Error("role id must be a non-empty string");
+  }
+  const modelRef = parsed.values["--model"];
+  if (modelRef === undefined) {
+    throw new Error("set-profile-model requires --model <model_ref>");
+  }
+  if (modelRef.trim().length === 0) {
+    throw new Error("--model requires a non-empty value");
+  }
+
+  const input: SetProfileInput = {
+    coreDir: resolveCoreDir(parsed.values["--core"]),
+    profileId,
+    models: { [roleId]: modelRef },
+    dryRun: parsed.switches.has("--dry-run"),
+    backup: !parsed.switches.has("--no-backup"),
+  };
+  writeJson(setProfile(input));
+  return 0;
+}
+
 export function runConfigCommand(args: readonly string[]): number {
   const subcommand = args[0];
   const rest = args.slice(1);
@@ -363,6 +427,12 @@ export function runConfigCommand(args: readonly string[]): number {
   }
   if (subcommand === "set-provider-enabled") {
     return runSetProviderEnabledCommand(rest);
+  }
+  if (subcommand === "set-profile") {
+    return runSetProfileCommand(rest);
+  }
+  if (subcommand === "set-profile-model") {
+    return runSetProfileModelCommand(rest);
   }
 
   process.stderr.write(USAGE);

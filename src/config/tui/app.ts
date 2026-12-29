@@ -2,14 +2,21 @@ import * as path from "node:path";
 import {
   readConfigDocument,
   setModel,
+  setProfile,
   setProviderEnabled,
   setRole,
   type MutationResult,
   type MutationWarning,
   type SetModelInput,
+  type SetProfileInput,
   type SetProviderEnabledInput,
   type SetRoleInput,
 } from "../management";
+import {
+  HARNESS_PROFILE_IDS,
+  isHarnessProfileId,
+  type HarnessProfileId,
+} from "../profiles";
 import {
   loadCompactionProfileOptions,
   validateCoreDir,
@@ -43,13 +50,16 @@ type Screen =
   | "fallbacks-checklist"
   | "models"
   | "model-edit"
+  | "profiles"
+  | "profile-edit"
+  | "profile-model-picker"
   | "providers"
   | "provider-edit"
   | "preview"
   | "validate";
 
-type ListScreen = "roles" | "models" | "providers";
-type EditScreen = "role-edit" | "model-edit" | "provider-edit";
+type ListScreen = "roles" | "models" | "profiles" | "providers";
+type EditScreen = "role-edit" | "model-edit" | "profile-edit" | "provider-edit";
 
 interface RoleEntry {
   id: string;
@@ -65,6 +75,13 @@ interface ModelEntry {
   compaction: string;
   fallbacks: string[];
   status: string;
+  profile: string;
+}
+
+interface ProfileEntry {
+  id: HarnessProfileId;
+  models: Record<string, string>;
+  addendum: string;
 }
 
 interface ProviderEntry {
@@ -79,6 +96,8 @@ interface LoadedData {
   roles: RoleEntry[];
   models: ModelEntry[];
   providers: ProviderEntry[];
+  profiles: ProfileEntry[];
+  activeProfile: string;
 }
 
 type PendingPreview =
@@ -114,6 +133,17 @@ type PendingPreview =
       editScreen: "provider-edit";
       targetId: string;
       input: SetProviderEnabledInput;
+    }
+  | {
+      kind: "profile";
+      file: string;
+      beforeSha256: string;
+      diff: string;
+      warnings: MutationWarning[];
+      listScreen: "profiles";
+      editScreen: "profile-edit";
+      targetId: HarnessProfileId;
+      input: SetProfileInput;
     };
 
 interface RoleStaged {
@@ -131,8 +161,13 @@ interface ProviderStaged {
   enabled: boolean;
 }
 
+interface ProfileStaged {
+  active: HarnessProfileId;
+  models: Record<string, string>;
+}
+
 const VALID_TIERS: readonly RoleTier[] = ["lead", "review", "exec"];
-const HOME_MENU = ["roles", "models", "providers", "validate"] as const;
+const HOME_MENU = ["roles", "models", "profiles", "providers", "validate"] as const;
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -205,10 +240,30 @@ export function compactionOptions(
   return options;
 }
 
+function derivedLocalProfileNames(
+  modelsById: readonly ModelEntry[],
+  effectiveModels: ReadonlyMap<string, string>,
+): string[] {
+  const names: string[] = [];
+  for (const modelRef of effectiveModels.values()) {
+    const model = modelsById.find((entry) => entry.id === modelRef);
+    const profile = model?.profile.trim() ?? "";
+    if (profile.length > 0 && !names.includes(profile)) names.push(profile);
+  }
+  return names;
+}
+
+function derivedLocalProfileLabel(names: readonly string[]): string {
+  if (names.length === 0) return "(none)";
+  if (names.length === 1) return names[0]!;
+  return `mixed: ${names.join(", ")}`;
+}
+
 function readLoadedData(coreDir: string): LoadedData {
   const rolesDoc = readConfigDocument(coreDir, "roles.yaml").document;
   const modelsDoc = readConfigDocument(coreDir, "models.yaml").document;
   const providersDoc = readConfigDocument(coreDir, "providers.yaml").document;
+  const profilesDoc = readConfigDocument(coreDir, "profiles.yaml").document;
 
   const rawRoles =
     isPlainObject(rolesDoc) && Array.isArray(rolesDoc["roles"])
@@ -242,6 +297,7 @@ function readLoadedData(coreDir: string): LoadedData {
       compaction: stringValue(record["compaction"]),
       fallbacks,
       status: stringValue(record["status"]),
+      profile: stringValue(record["profile"]),
     };
   });
 
@@ -262,7 +318,29 @@ function readLoadedData(coreDir: string): LoadedData {
     },
   );
 
-  return { roles, models, providers };
+  const rawProfiles =
+    isPlainObject(profilesDoc) && isPlainObject(profilesDoc["profiles"])
+      ? profilesDoc["profiles"]
+      : {};
+  const activeProfile = isPlainObject(profilesDoc)
+    ? stringValue(profilesDoc["active"])
+    : "";
+  const profiles: ProfileEntry[] = HARNESS_PROFILE_IDS.map((profileId) => {
+    const rawEntry = rawProfiles[profileId];
+    const record = isPlainObject(rawEntry) ? rawEntry : {};
+    const rawModels = isPlainObject(record["models"]) ? record["models"] : {};
+    const models: Record<string, string> = {};
+    for (const [roleId, value] of Object.entries(rawModels)) {
+      if (typeof value === "string") models[roleId] = value;
+    }
+    return {
+      id: profileId,
+      models,
+      addendum: stringValue(record["orchestrator_prompt_addendum"]),
+    };
+  });
+
+  return { roles, models, providers, profiles, activeProfile };
 }
 
 function validationSummary(result: CoreValidationResult): string {
@@ -358,7 +436,13 @@ function windowLines(
 export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
   const { coreDir } = options;
 
-  let data: LoadedData = { roles: [], models: [], providers: [] };
+  let data: LoadedData = {
+    roles: [],
+    models: [],
+    providers: [],
+    profiles: [],
+    activeProfile: "",
+  };
   let validation: CoreValidationResult = validateCoreDir(coreDir);
   let loadError: string | null = null;
   let screen: Screen = "home";
@@ -392,6 +476,14 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
   let providerStaged: ProviderStaged | null = null;
   let providerEditRow = 0;
 
+  let profilesIndex = 0;
+  let selectedProfileId: HarnessProfileId | null = null;
+  let profileStaged: ProfileStaged | null = null;
+  let profileEditRow = 0;
+  let profileModelRoleId: string | null = null;
+  let profileModelPickerIds: string[] = [];
+  let profileModelPickerIndex = 0;
+
   let pendingPreview: PendingPreview | null = null;
   let previewScroll = 0;
   let previewMaxScroll = 0;
@@ -424,6 +516,26 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
   function findProvider(id: string | null): ProviderEntry | undefined {
     if (id === null) return undefined;
     return data.providers.find((entry) => entry.id === id);
+  }
+
+  function findProfile(id: HarnessProfileId | null): ProfileEntry | undefined {
+    if (id === null) return undefined;
+    return data.profiles.find((entry) => entry.id === id);
+  }
+
+  function effectiveProfileModels(
+    profile: ProfileEntry,
+    overrides?: Record<string, string>,
+  ): Map<string, string> {
+    const effective = new Map<string, string>();
+    for (const role of data.roles) {
+      const value =
+        overrides !== undefined && Object.prototype.hasOwnProperty.call(overrides, role.id)
+          ? overrides[role.id]!
+          : profile.models[role.id] ?? role.modelRef;
+      effective.set(role.id, value);
+    }
+    return effective;
   }
 
   function resetModelSelectorState(): void {
@@ -468,6 +580,16 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
   function openModelsScreen(): void {
     screen = "models";
     modelsIndex = clamp(modelsIndex, 0, Math.max(0, data.models.length - 1));
+    clearStatus();
+  }
+
+  function openProfilesScreen(): void {
+    screen = "profiles";
+    profilesIndex = clamp(
+      profilesIndex,
+      0,
+      Math.max(0, data.profiles.length - 1),
+    );
     clearStatus();
   }
 
@@ -533,6 +655,35 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     fallbackChecklistSelected = selected;
     fallbackChecklistIndex = 0;
     screen = "fallbacks-checklist";
+    clearStatus();
+  }
+
+  function openProfileEdit(profile: ProfileEntry): void {
+    selectedProfileId = profile.id;
+    const models: Record<string, string> = {};
+    for (const role of data.roles) {
+      models[role.id] = profile.models[role.id] ?? role.modelRef;
+    }
+    const active = isHarnessProfileId(data.activeProfile)
+      ? data.activeProfile
+      : profile.id;
+    profileStaged = { active, models };
+    profileEditRow = 0;
+    profileModelRoleId = null;
+    profileModelPickerIds = [];
+    profileModelPickerIndex = 0;
+    screen = "profile-edit";
+    clearStatus();
+  }
+
+  function openProfileModelPicker(roleId: string): void {
+    if (profileStaged === null) return;
+    profileModelRoleId = roleId;
+    profileModelPickerIds = data.models.map((entry) => entry.id);
+    const current = profileStaged.models[roleId] ?? "";
+    const currentIndex = profileModelPickerIds.indexOf(current);
+    profileModelPickerIndex = currentIndex >= 0 ? currentIndex : 0;
+    screen = "profile-model-picker";
     clearStatus();
   }
 
@@ -633,8 +784,14 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
           dryRun: false,
           expectedBeforeSha256: pending.beforeSha256,
         });
-      } else {
+      } else if (pending.kind === "provider") {
         result = setProviderEnabled({
+          ...pending.input,
+          dryRun: false,
+          expectedBeforeSha256: pending.beforeSha256,
+        });
+      } else {
+        result = setProfile({
           ...pending.input,
           dryRun: false,
           expectedBeforeSha256: pending.beforeSha256,
@@ -647,6 +804,9 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       let message = result.changed
         ? `Applied ${fileBase}`
         : `No changes applied for ${fileBase}`;
+      if (pending.kind === "profile" && result.changed) {
+        message += " | provision: alh config install-open-code + new session";
+      }
       if (result.backupPath !== undefined) {
         message += ` | backup: ${result.backupPath}`;
       }
@@ -684,6 +844,20 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
         selectedModelId = null;
         modelStaged = null;
         modelEditRow = 0;
+      } else if (pending.listScreen === "profiles") {
+        const nextIndex = data.profiles.findIndex(
+          (entry) => entry.id === pending.targetId,
+        );
+        profilesIndex =
+          nextIndex >= 0
+            ? nextIndex
+            : clamp(profilesIndex, 0, Math.max(0, data.profiles.length - 1));
+        selectedProfileId = null;
+        profileStaged = null;
+        profileEditRow = 0;
+        profileModelRoleId = null;
+        profileModelPickerIds = [];
+        profileModelPickerIndex = 0;
       } else {
         const nextIndex = data.providers.findIndex(
           (entry) => entry.id === pending.targetId,
@@ -799,6 +973,53 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     }
   }
 
+  function beginProfilePreview(): void {
+    const current = findProfile(selectedProfileId);
+    if (current === undefined || profileStaged === null || selectedProfileId === null) {
+      return;
+    }
+    const changedModels: Record<string, string> = {};
+    for (const role of data.roles) {
+      const staged = profileStaged.models[role.id] ?? "";
+      const original = current.models[role.id] ?? role.modelRef;
+      if (staged !== original) changedModels[role.id] = staged;
+    }
+    const activeChanged = profileStaged.active !== data.activeProfile;
+    if (!activeChanged && Object.keys(changedModels).length === 0) {
+      setStatus("No changes");
+      return;
+    }
+    const input: SetProfileInput = {
+      coreDir,
+      dryRun: true,
+    };
+    if (activeChanged) input.active = profileStaged.active;
+    if (Object.keys(changedModels).length > 0) {
+      input.profileId = selectedProfileId;
+      input.models = changedModels;
+    }
+    try {
+      const result = setProfile(input);
+      if (!result.changed) {
+        setStatus("No changes");
+        return;
+      }
+      openPreview({
+        kind: "profile",
+        file: result.file,
+        beforeSha256: result.beforeSha256,
+        diff: result.diff,
+        warnings: result.warnings ?? [],
+        listScreen: "profiles",
+        editScreen: "profile-edit",
+        targetId: selectedProfileId,
+        input,
+      });
+    } catch (error) {
+      setStatus(messageOf(error), true);
+    }
+  }
+
   function beginProviderPreview(): void {
     const current = findProvider(selectedProviderId);
     if (current === undefined || providerStaged === null) return;
@@ -853,6 +1074,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       const target = HOME_MENU[homeIndex]!;
       if (target === "roles") openRolesScreen();
       else if (target === "models") openModelsScreen();
+      else if (target === "profiles") openProfilesScreen();
       else if (target === "providers") openProvidersScreen();
       else openValidateScreen("home");
     }
@@ -1137,6 +1359,125 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     beginModelPreview();
   }
 
+  function handleProfilesKey(key: string): void {
+    if (isUp(key)) {
+      profilesIndex = clamp(
+        profilesIndex - 1,
+        0,
+        Math.max(0, data.profiles.length - 1),
+      );
+      clearStatus();
+      return;
+    }
+    if (isDown(key)) {
+      profilesIndex = clamp(
+        profilesIndex + 1,
+        0,
+        Math.max(0, data.profiles.length - 1),
+      );
+      clearStatus();
+      return;
+    }
+    if (key === "ESCAPE") {
+      screen = "home";
+      clearStatus();
+      return;
+    }
+    if (key === "char:q") {
+      exited = true;
+      return;
+    }
+    if (key === "ENTER") {
+      const profile = data.profiles[profilesIndex];
+      if (profile !== undefined) openProfileEdit(profile);
+    }
+  }
+
+  function handleProfileEditKey(key: string): void {
+    if (key === "ESCAPE") {
+      selectedProfileId = null;
+      profileStaged = null;
+      profileEditRow = 0;
+      profileModelRoleId = null;
+      profileModelPickerIds = [];
+      profileModelPickerIndex = 0;
+      screen = "profiles";
+      clearStatus();
+      return;
+    }
+    if (key === "char:q") {
+      exited = true;
+      return;
+    }
+    const maxRow = data.roles.length + 1;
+    if (isUp(key)) {
+      profileEditRow = clamp(profileEditRow - 1, 0, maxRow);
+      clearStatus();
+      return;
+    }
+    if (isDown(key)) {
+      profileEditRow = clamp(profileEditRow + 1, 0, maxRow);
+      clearStatus();
+      return;
+    }
+    if (key !== "ENTER" || profileStaged === null || selectedProfileId === null) {
+      return;
+    }
+    if (profileEditRow === 0) {
+      profileStaged.active = selectedProfileId;
+      clearStatus();
+      return;
+    }
+    const role = data.roles[profileEditRow - 1];
+    if (role !== undefined) {
+      openProfileModelPicker(role.id);
+      return;
+    }
+    beginProfilePreview();
+  }
+
+  function handleProfileModelPickerKey(key: string): void {
+    if (isUp(key)) {
+      profileModelPickerIndex = clamp(
+        profileModelPickerIndex - 1,
+        0,
+        Math.max(0, profileModelPickerIds.length - 1),
+      );
+      clearStatus();
+      return;
+    }
+    if (isDown(key)) {
+      profileModelPickerIndex = clamp(
+        profileModelPickerIndex + 1,
+        0,
+        Math.max(0, profileModelPickerIds.length - 1),
+      );
+      clearStatus();
+      return;
+    }
+    if (key === "ESCAPE") {
+      screen = "profile-edit";
+      clearStatus();
+      return;
+    }
+    if (key === "char:q") {
+      exited = true;
+      return;
+    }
+    if (key === "ENTER") {
+      const chosen = profileModelPickerIds[profileModelPickerIndex];
+      if (
+        chosen !== undefined &&
+        profileStaged !== null &&
+        profileModelRoleId !== null
+      ) {
+        profileStaged.models[profileModelRoleId] = chosen;
+        screen = "profile-edit";
+        clearStatus();
+      }
+    }
+  }
+
   function handleProvidersKey(key: string): void {
     if (isUp(key)) {
       providersIndex = clamp(
@@ -1313,6 +1654,18 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       handleModelEditKey(key);
       return;
     }
+    if (screen === "profiles") {
+      handleProfilesKey(key);
+      return;
+    }
+    if (screen === "profile-edit") {
+      handleProfileEditKey(key);
+      return;
+    }
+    if (screen === "profile-model-picker") {
+      handleProfileModelPickerKey(key);
+      return;
+    }
     if (screen === "providers") {
       handleProvidersKey(key);
       return;
@@ -1337,6 +1690,7 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     const labels = [
       `Roles (${data.roles.length})`,
       `Models (${data.models.length})`,
+      `Profiles (${data.profiles.length})`,
       `Providers (${data.providers.length})`,
       "Validate",
     ];
@@ -1443,6 +1797,85 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
     return windowLines(lines, modelEditRow, available);
   }
 
+  function renderProfiles(columns: number, available: number): RenderLine[] {
+    if (data.profiles.length === 0) return [{ text: "  (no profiles)" }];
+    const entries = data.profiles.map((profile) => {
+      const effective = effectiveProfileModels(profile);
+      const localLabel = derivedLocalProfileLabel(
+        derivedLocalProfileNames(data.models, effective),
+      );
+      const activeMark = profile.id === data.activeProfile ? " (active)" : "";
+      return `${profile.id}${activeMark}  local_inference=${localLabel}  roles=${data.roles.length}`;
+    });
+    return visibleListLines(
+      buildListGroups(entries, profilesIndex, columns),
+      available,
+    );
+  }
+
+  function renderProfileModelPicker(
+    columns: number,
+    available: number,
+  ): RenderLine[] {
+    if (profileModelPickerIds.length === 0) return [{ text: "  (no models)" }];
+    const current =
+      profileModelRoleId !== null && profileStaged !== null
+        ? profileStaged.models[profileModelRoleId] ?? ""
+        : "";
+    const entries = profileModelPickerIds.map((id) =>
+      id === current ? `${id} (current)` : id,
+    );
+    return visibleListLines(
+      buildListGroups(entries, profileModelPickerIndex, columns),
+      available,
+    );
+  }
+
+  function renderProfileEdit(columns: number, available: number): RenderLine[] {
+    if (profileStaged === null || selectedProfileId === null) {
+      return [{ text: "  (no profile selected)" }];
+    }
+    const staged = profileStaged;
+    const effective = new Map<string, string>();
+    for (const role of data.roles) {
+      effective.set(role.id, staged.models[role.id] ?? "");
+    }
+    const localLabel = derivedLocalProfileLabel(
+      derivedLocalProfileNames(data.models, effective),
+    );
+    const infoLines: RenderLine[] = [
+      ...wrapToWidth(`Local inference (derived): ${localLabel}`, columns).map(
+        (text) => ({ text }),
+      ),
+      ...wrapToWidth(
+        "Apply edits core/profiles.yaml only; provision with alh config install-open-code, then open a new session (local model reload may be required).",
+        columns,
+      ).map((text) => ({ text })),
+    ];
+    const rows: RenderLine[] = [
+      rowLine(
+        profileEditRow === 0,
+        `Active: ${staged.active === selectedProfileId ? "yes" : "no"}`,
+      ),
+    ];
+    data.roles.forEach((role, index) => {
+      const value = staged.models[role.id] ?? "";
+      rows.push(
+        rowLine(
+          profileEditRow === index + 1,
+          `${role.id}: ${value.length > 0 ? value : "(unset)"}`,
+        ),
+      );
+    });
+    const previewRow = data.roles.length + 1;
+    rows.push(rowLine(profileEditRow === previewRow, "Preview & apply"));
+    return windowLines(
+      [...infoLines, ...rows],
+      infoLines.length + profileEditRow,
+      available,
+    );
+  }
+
   function renderProviders(columns: number, available: number): RenderLine[] {
     if (data.providers.length === 0) return [{ text: "  (no providers)" }];
     const entries = data.providers.map((provider) => {
@@ -1529,6 +1962,18 @@ export function createConfigTui(options: CreateConfigTuiOptions): ConfigTuiApp {
       footer =
         "UP/DOWN move  ENTER choose/apply  ESC cancel  q quit  Ctrl-C exit";
       body = renderModelEdit(available);
+    } else if (screen === "profiles") {
+      header = "alh config > Profiles";
+      footer = "UP/DOWN/j/k move  ENTER edit  ESC back  q quit  Ctrl-C exit";
+      body = renderProfiles(columns, available);
+    } else if (screen === "profile-edit") {
+      header = `alh config > Profiles > Edit ${selectedProfileId ?? ""}`;
+      footer = "UP/DOWN move  ENTER change  ESC cancel  q quit  Ctrl-C exit";
+      body = renderProfileEdit(columns, available);
+    } else if (screen === "profile-model-picker") {
+      header = `alh config > Profiles > Edit ${selectedProfileId ?? ""} > Select model (${profileModelRoleId ?? ""})`;
+      footer = "UP/DOWN/j/k move  ENTER select  ESC back  q quit  Ctrl-C exit";
+      body = renderProfileModelPicker(columns, available);
     } else if (screen === "providers") {
       header = "alh config > Providers";
       footer = "UP/DOWN/j/k move  ENTER edit  ESC back  q quit  Ctrl-C exit";

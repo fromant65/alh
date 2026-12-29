@@ -159,8 +159,17 @@ function openModels(app: ReturnType<typeof createConfigTui>): string {
   return renderApp(app);
 }
 
+function openProfiles(app: ReturnType<typeof createConfigTui>): string {
+  resetHomeSelection(app);
+  app.handleKey("DOWN");
+  app.handleKey("DOWN");
+  app.handleKey("ENTER");
+  return renderApp(app);
+}
+
 function openProviders(app: ReturnType<typeof createConfigTui>): string {
   resetHomeSelection(app);
+  app.handleKey("DOWN");
   app.handleKey("DOWN");
   app.handleKey("DOWN");
   app.handleKey("ENTER");
@@ -169,6 +178,7 @@ function openProviders(app: ReturnType<typeof createConfigTui>): string {
 
 function openValidate(app: ReturnType<typeof createConfigTui>): string {
   resetHomeSelection(app);
+  app.handleKey("DOWN");
   app.handleKey("DOWN");
   app.handleKey("DOWN");
   app.handleKey("DOWN");
@@ -229,6 +239,7 @@ describe("config TUI home and navigation", () => {
     expect(view).toContain(dir);
     expect(view).toContain("Roles (10)");
     expect(view).toContain("Models (6)");
+    expect(view).toContain("Profiles (2)");
     expect(view).toContain("Providers (4)");
     expect(view).toContain("Validate");
     expect(view).toContain("Validation: ok (0 findings)");
@@ -244,7 +255,7 @@ describe("config TUI home and navigation", () => {
     let view = press(app, "DOWN");
     expect(selectedLine(view)).toContain("Models (6)");
     view = press(app, "char:j");
-    expect(selectedLine(view)).toContain("Providers (4)");
+    expect(selectedLine(view)).toContain("Profiles (2)");
     view = press(app, "char:k");
     expect(selectedLine(view)).toContain("Models (6)");
     view = press(app, "UP");
@@ -1386,6 +1397,199 @@ describe("config TUI interactive runner and CLI", () => {
       "config set-provider-enabled",
     ]) {
       expect(result.stdout).toContain(command);
+    }
+  });
+});
+
+
+describe("config TUI profiles flow", () => {
+  function openProfileEdit(
+    app: ReturnType<typeof createConfigTui>,
+    profileIndex: number,
+  ): string {
+    openProfiles(app);
+    for (let index = 0; index < profileIndex; index += 1) app.handleKey("DOWN");
+    app.handleKey("ENTER");
+    return renderApp(app);
+  }
+
+  function goToRow(
+    app: ReturnType<typeof createConfigTui>,
+    from: number,
+    to: number,
+  ): string {
+    const key = to >= from ? "DOWN" : "UP";
+    for (let index = 0; index < Math.abs(to - from); index += 1) {
+      app.handleKey(key);
+    }
+    return renderApp(app);
+  }
+
+  test("lists both profiles with active marker and derived local inference and edits all 10 roles", () => {
+    const dir = makeCoreFixture();
+    const app = createConfigTui({ coreDir: dir });
+
+    let view = openProfiles(app);
+    expect(view).toContain("alh config > Profiles");
+    expect(view).toContain("sequential (active)");
+    expect(view).toContain("parallel");
+    expect(view).toContain("local_inference=1m");
+    expect(view).toContain("local_inference=p4-256k");
+    expect(view).toContain("roles=10");
+
+    view = press(app, "ESCAPE");
+    expect(view).toContain("alh config - Home");
+    expect(view).toContain("Profiles (2)");
+
+    view = openProfileEdit(createConfigTui({ coreDir: dir }), 0);
+    expect(view).toContain("alh config > Profiles > Edit sequential");
+    expect(view).toContain("Local inference (derived): 1m");
+    expect(view).toContain("install-open-code");
+    expect(view).toContain("local model reload may be required");
+    expect(view).toContain("> Active: yes");
+    expect(view).toContain("orchestrator: opencode-go/deepseek-v4.1-flash");
+    expect(view).toContain("builder: strata/strata-qwen4-1m");
+    expect(view).toContain("builder-cleanup: strata/strata-qwen4-1m");
+    expect(view).toContain("verifier-plan-review: opencode-go/deepseek-v4.1-flash");
+    expect(view).toContain("Preview & apply");
+    expect(view).not.toContain("Type ");
+
+    const parallelApp = createConfigTui({ coreDir: dir });
+    view = openProfileEdit(parallelApp, 1);
+    expect(view).toContain("alh config > Profiles > Edit parallel");
+    expect(view).toContain("Local inference (derived): p4-256k");
+    expect(view).toContain("Active: no");
+    expect(view).toContain("builder: strata/strata-qwen4-256k-p4");
+
+    view = press(parallelApp, "ESCAPE");
+    expect(view).toContain("alh config > Profiles");
+    view = press(parallelApp, "ESCAPE");
+    expect(view).toContain("alh config - Home");
+  });
+
+  test("picker cancels without change, previews diff without writing, applies with backup/reload, and reports no-op", () => {
+    const dir = makeCoreFixture();
+    const app = createConfigTui({ coreDir: dir });
+    const beforeText = readText(dir, "profiles.yaml");
+
+    let view = openProfileEdit(app, 1);
+    view = press(app, "ENTER");
+    expect(view).toContain("> Active: yes");
+
+    view = goToRow(app, 0, 2);
+    expect(selectedLine(view)).toContain("builder: strata/strata-qwen4-256k-p4");
+    view = press(app, "ENTER");
+    expect(view).toContain("Select model (builder)");
+    expect(view).toContain("strata/strata-qwen4-256k-p4 (current)");
+    expect(view).toContain("llama/muse-glimmer-1.5");
+    view = press(app, "DOWN");
+    expect(selectedLine(view)).toContain("llama/muse-glimmer-1.5");
+    view = press(app, "ESCAPE");
+    expect(view).toContain("alh config > Profiles > Edit parallel");
+    expect(view).toContain("builder: strata/strata-qwen4-256k-p4");
+
+    view = press(app, "ENTER");
+    view = press(app, "DOWN");
+    view = press(app, "ENTER");
+    expect(view).toContain("> builder: llama/muse-glimmer-1.5");
+    expect(readText(dir, "profiles.yaml")).toBe(beforeText);
+
+    const previewRow = 11;
+    view = goToRow(app, 2, previewRow);
+    expect(selectedLine(view)).toContain("Preview & apply");
+    view = press(app, "ENTER");
+    expect(view).toContain("alh config > Preview profiles.yaml");
+    expect(view).toContain("--- a/profiles.yaml");
+    expect(view).toContain("+++ b/profiles.yaml");
+    expect(view).toContain("-active: sequential");
+    expect(view).toContain("+active: parallel");
+    expect(view).toContain("-      builder: strata/strata-qwen4-256k-p4");
+    expect(view).toContain("+      builder: llama/muse-glimmer-1.5");
+    expect(readText(dir, "profiles.yaml")).toBe(beforeText);
+    expect(coreBackups(dir, "profiles.yaml")).toEqual([]);
+
+    view = press(app, "char:n");
+    expect(view).toContain("alh config > Profiles > Edit parallel");
+    expect(readText(dir, "profiles.yaml")).toBe(beforeText);
+
+    view = press(app, "ENTER");
+    expect(view).toContain("alh config > Preview profiles.yaml");
+    view = press(app, "char:y");
+    expect(view).toContain("alh config > Profiles");
+    expect(view).toContain("Applied profiles.yaml");
+    expect(view).toContain("install-open-code");
+    expect(view).toContain("backup:");
+    expect(backupNames(dir, "profiles.yaml")).toEqual([]);
+    expect(coreBackups(dir, "profiles.yaml").length).toBe(1);
+    const afterText = readText(dir, "profiles.yaml");
+    expect(afterText).toContain("# core/profiles.yaml (fixture)");
+    const updated = parse(afterText) as any;
+    expect(updated.active).toBe("parallel");
+    expect(updated.profiles.parallel.models.builder).toBe("llama/muse-glimmer-1.5");
+    expect(updated.profiles.sequential.models.builder).toBe("strata/strata-qwen4-1m");
+    expect(view).toContain("parallel (active)");
+
+    const noOpApp = createConfigTui({ coreDir: dir });
+    let noOpView = openProfileEdit(noOpApp, 1);
+    expect(noOpView).toContain("> Active: yes");
+    noOpView = goToRow(noOpApp, 0, previewRow);
+    noOpView = press(noOpApp, "ENTER");
+    expect(noOpView).toContain("No changes");
+    expect(backupNames(dir, "profiles.yaml")).toEqual([]);
+    expect(coreBackups(dir, "profiles.yaml").length).toBe(1);
+  });
+
+  test("rejects incompatible local profile changes without writing and keeps edit state", () => {
+    const dir = makeCoreFixture();
+    const app = createConfigTui({ coreDir: dir });
+    const before = readText(dir, "profiles.yaml");
+
+    let view = openProfileEdit(app, 0);
+    view = goToRow(app, 0, 2);
+    expect(selectedLine(view)).toContain("builder: strata/strata-qwen4-1m");
+    view = press(app, "ENTER");
+    view = press(app, "DOWN");
+    expect(selectedLine(view)).toContain("strata/strata-qwen4-256k-p4");
+    view = press(app, "ENTER");
+    expect(view).toContain("> builder: strata/strata-qwen4-256k-p4");
+
+    view = goToRow(app, 2, 11);
+    view = press(app, "ENTER");
+    expect(view).toContain("alh config > Profiles > Edit sequential");
+    expect(view).toMatch(/candidate validation failed/i);
+    expect(view).toContain("incompatible local inference profiles");
+    expect(readText(dir, "profiles.yaml")).toBe(before);
+    expect(coreBackups(dir, "profiles.yaml")).toEqual([]);
+  });
+
+  test("q exits from profile screens and tiny terminals keep the selected row visible", () => {
+    const dir = makeCoreFixture();
+    const listApp = createConfigTui({ coreDir: dir });
+    openProfiles(listApp);
+    listApp.handleKey("char:q");
+    expect(listApp.shouldExit()).toBe(true);
+
+    const editApp = createConfigTui({ coreDir: dir });
+    openProfileEdit(editApp, 1);
+    editApp.handleKey("char:q");
+    expect(editApp.shouldExit()).toBe(true);
+
+    const pickerApp = createConfigTui({ coreDir: dir });
+    openProfileEdit(pickerApp, 0);
+    pickerApp.handleKey("DOWN");
+    pickerApp.handleKey("DOWN");
+    pickerApp.handleKey("ENTER");
+    pickerApp.handleKey("char:q");
+    expect(pickerApp.shouldExit()).toBe(true);
+
+    const tinyApp = createConfigTui({ coreDir: dir });
+    openProfileEdit(tinyApp, 1);
+    goToRow(tinyApp, 0, 11);
+    const tiny = stripAnsi(tinyApp.render({ columns: 40, rows: 8 }));
+    expect(selectedLine(tiny)).toContain("Preview & apply");
+    expect(tiny.split("\n").length).toBeLessThanOrEqual(8);
+    for (const line of tiny.split("\n")) {
+      expect(Array.from(line).length).toBeLessThanOrEqual(40);
     }
   });
 });

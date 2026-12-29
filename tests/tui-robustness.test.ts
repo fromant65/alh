@@ -154,6 +154,7 @@ function openProviders(app: ReturnType<typeof createConfigTui>): void {
   resetHomeSelection(app);
   app.handleKey("DOWN");
   app.handleKey("DOWN");
+  app.handleKey("DOWN");
   app.handleKey("ENTER");
 }
 
@@ -577,6 +578,7 @@ describe("navigation, small screens, compaction, and invalid tier", () => {
     app.handleKey("DOWN");
     app.handleKey("DOWN");
     app.handleKey("DOWN");
+    app.handleKey("DOWN");
     app.handleKey("ENTER");
     expect(renderApp(app)).toContain("alh config > Validate");
     const back = press(app, "ESCAPE");
@@ -588,7 +590,7 @@ describe("navigation, small screens, compaction, and invalid tier", () => {
     const dir = makeCoreFixture();
     for (const rows of [6, 8]) {
       const app = createConfigTui({ coreDir: dir });
-      for (let index = 0; index < 3; index += 1) app.handleKey("DOWN");
+      for (let index = 0; index < 4; index += 1) app.handleKey("DOWN");
       const view = stripAnsi(app.render({ columns: 40, rows }));
       expect(selectedLine(view)).toContain("Validate");
       expectAsciiFrameFits(view, 40, rows);

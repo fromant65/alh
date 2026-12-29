@@ -2,9 +2,11 @@
 
 Políticas core-neutral del harness. No importan OpenCode ni ningún runtime. Consolidan decisiones ya tomadas en `docs/NEXT-SESSION.md`, `docs/fsm-spec.md`, `core/README.md`, `core/schemas/*` y `core/charters/*`.
 
+> **Legacy / post-D-30:** estos YAML se conservan como referencia y como entradas de política pre-D-30. El driver externo y el FSM fueron retirados (D-30/D-31; dev-0043); el harness nativo usa los agentes de `core/opencode/*.md` y la CLI determinística `alh`. Las fuentes autoritativas son `docs/NEXT-SESSION.md` y `docs/OPEN-DECISIONS.md`, que ganan sobre este README y sobre las políticas; estos archivos no crean estados, eventos ni transiciones del FSM y los `TODO`/`ASSUMPTION` existentes siguen pendientes.
+
 ## Archivos
 
-| Archivo | Alcance | Estados FSM |
+| Archivo | Alcance | Estados FSM históricos (pre-D-30) |
 |---|---|---|
 | `clarify.yaml` | dimensiones, targets, batch, convergencia, timeout, `constraint_epoch` | `CLARIFY`, `AWAIT_USER` |
 | `compaction.yaml` | compactación custom, perfiles 1M/P4, guards, backstop nativo | phase 1.5 |
@@ -22,14 +24,14 @@ Políticas core-neutral del harness. No importan OpenCode ni ningún runtime. Co
 - Identificadores y claves en inglés; prosa y descripciones en español.
 - `TODO`: decisión ausente en los docs. No se inventó un valor.
 - `ASSUMPTION`: interpretación explícita de algo que los docs no fijan; requiere confirmación.
-- Los archivos no crean estados, eventos ni transiciones. El FSM sigue siendo la autoridad.
+- Los archivos no crean estados, eventos ni transiciones; el driver/FSM está retirado (D-30/D-31) y estas políticas no definen el flujo nativo actual.
 
 ## Precedencia
 
-1. `docs/NEXT-SESSION.md` y `docs/fsm-spec.md` ganan sobre cualquier documento viejo.
+1. `docs/NEXT-SESSION.md` y `docs/OPEN-DECISIONS.md` ganan sobre cualquier documento viejo; `docs/fsm-spec.md` es referencia histórica pre-D-30.
 2. `core/schemas/*` define los contratos; una política no puede contradecir un schema.
 3. `core/charters/*` define al worker; el catálogo (`roles.yaml`) define tier, modelo, triggers y permisos.
-4. `core/models.yaml` es la fuente de hechos por modelo; `models.lock` es generado.
+4. `core/models.yaml` es la fuente de hechos por modelo; `models.lock` es un cache generado e ignorado (D-36), escrito solo por `alh config refresh-models` explícito.
 
 Resolución de modelo: `constraints > role > tier > default`.
 
@@ -37,7 +39,7 @@ Precedencia de terminación: `safety > risk > no_progress > same_signature > cou
 
 ## Decisiones cerradas
 
-- Providers: `opencode-go` (lead/review cloud), `strata` (exec local), `deepseek` directo opcional.
+- Providers: `opencode-go` (lead/review cloud), `strata` (exec local), `deepseek` directo opcional, `llama` local (`llama/muse-glimmer-1.5`, exec local).
 - Datos de modelos cloud (D-07): catálogo vivo + snapshot pinneado; si un campo no se conoce queda `unknown` y los guards que lo necesiten fallan cerrado; sin defaults inventados.
 - Base roles: Orchestrator, Builder, Verifier, Researcher. Architect condicional.
 - `cleanup` es modo de Builder; `structural`/`security` son modos de Verifier@lead.
@@ -56,7 +58,11 @@ Los `TODO` están marcados en cada archivo. Los principales:
 - Perfil de compactación para modelos cloud 1M: `unprofiled` hasta definir trigger/keep (`compaction.yaml`).
 - Risk floor de los triggers de hard constraint; riesgo desconocido; lowering (`risk.yaml`).
 - Retry de `COMPACT_FAILED` (`auto-compact.yaml`).
-- `models.lock` generado desde catálogo/snapshot; refresh con `scripts/refresh-catalog.py` (`models.yaml`).
+- Formato/provenance de override fechado y schemas completos (pendientes; `models.lock` ya está resuelto en D-36).
+
+Resueltos (2026-12-29, D-36):
+
+- `core/models.lock` es un cache JSON v1 generado e ignorado (no versionado) que se escribe solo con `alh config refresh-models` explícito (o la acción confirmada de la TUI); `alh config resolved-models` es la vista read-only. `scripts/refresh-catalog.py` es un flujo separado: actualiza atómicamente el snapshot pinneado `core/catalog/go.catalog.json` (escritura UTF-8 temp+fsync+replace; `--check` falla claro con snapshot ilegible/corrupto/no-objeto).
 
 Resueltos (2026-12-14, ver `docs/OPEN-DECISIONS.md`):
 

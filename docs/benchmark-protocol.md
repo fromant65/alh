@@ -2,16 +2,18 @@
 
 Estado: draft para el pilot (Fase 3).
 
-Fecha: 2026-12-13; actualización nativa: 2026-12-19.
+Fecha: 2026-12-13; actualización nativa: 2026-12-19; cierre de auditoría: 2026-12-29.
 
-Autoridad: `docs/NEXT-SESSION.md`, `docs/OPEN-DECISIONS.md` (D-30/D-31/D-33) y este protocolo ganan sobre `docs/design-dossier.md` y las reviews. `docs/fsm-spec.md` es referencia histórica pre-D-30. Métricas: `benchmark/metrics-spec.md`.
+Autoridad: `docs/NEXT-SESSION.md`, `docs/OPEN-DECISIONS.md` (D-30/D-31/D-33/D-35/D-36/D-37) y este protocolo ganan sobre `docs/design-dossier.md` y las reviews. `docs/fsm-spec.md` es referencia histórica pre-D-30. Métricas: `benchmark/metrics-spec.md`.
 
 Alcance: runner/evaluador externo `harness-bench`. No es parte del harness; no comparte proceso, filesystem ni credenciales con el agente.
 
 > **Vigencia (2026-12-19, post-D-30/D-33):** el harness `H` es nativo sobre
 > OpenCode (`alh-orchestrator` + subagentes ocultos `alh-*` con prompts y
-> permisos de `core/opencode/*.md`, proyección de `model_ref` de
-> `core/roles.yaml` vía `alh config install-open-code`, y evidencia
+> permisos de `core/opencode/*.md`, proyección del perfil activo de
+> `core/profiles.yaml` (modelos por rol con fallback a `model_ref` de
+> `core/roles.yaml`, más addendum paralelo opcional) vía
+> `alh config install-open-code`, y evidencia
 > determinística con la CLI `alh`: ledger v2, `gate run/verify`, artifacts,
 > `land`/`publish`). Ya **no** hay driver externo, FSM, contadores de
 > transición, `REPRODUCE` ni `LandingController`; las descripciones del FSM,
@@ -104,7 +106,7 @@ Contraste primario:
 τ = E[ acceptable(H) − acceptable(B1) | misma task, repo, modelo, tools, oracle, profile ]
 ```
 
-`H − B1` identifica el efecto del **bundle nativo `alh`**: agentes `alh-orchestrator` + subagentes ocultos `alh-*` con prompts/permisos de `core/opencode/*.md`, proyección de `model_ref` de roles vía `alh config install-open-code`, evidencia determinística con la CLI `alh` (ledger v2, `gate run/verify` con GateSeal v2, `artifact`, `land`/`publish`) y clarify nativo por `question`. **No hay** driver externo, FSM, contadores de transición, `REPRODUCE` ni `LandingController` en `H` nativo (esas descripciones son históricas pre-D-30). **No identifica el efecto de un componente individual**; para eso está `H-adv` (contenido `TODO`) o futuras ablaciones.
+`H − B1` identifica el efecto del **bundle nativo `alh`**: agentes `alh-orchestrator` + subagentes ocultos `alh-*` con prompts/permisos de `core/opencode/*.md`, proyección del perfil activo de `core/profiles.yaml` (modelos por rol con fallback a `core/roles.yaml`) vía `alh config install-open-code`, evidencia determinística con la CLI `alh` (ledger v2, `gate run/verify` con GateSeal v2, `artifact`, `land`/`publish`) y clarify nativo por `question`. **No hay** driver externo, FSM, contadores de transición, `REPRODUCE` ni `LandingController` en `H` nativo (esas descripciones son históricas pre-D-30). **No identifica el efecto de un componente individual**; para eso está `H-adv` (contenido `TODO`) o futuras ablaciones.
 
 Contrastes y su interpretación:
 
@@ -151,7 +153,7 @@ Todos los arms corren con el mismo envelope, salvo la diferencia que define el a
 - Model registry y `models.lock` pinneados; `profile` pinneado por task.
 - Ejecución **C+**: mismo usuario, shell libre, lectura amplia, escritura limitada a worktree + `/tmp/harness-<run>`, sin container. C+ es política, no sandbox (§12). Los permisos generados por `alh config install-open-code` son reglas de política (`read`/`edit` denies de secretos, `external_directory`, shell git); `shell` puede bypassar `read`/`edit` (D-33).
 - Cualquier desviación del envelope se documenta en `run_manifest.json` y puede invalidar la run.
-- La configuración exacta de cada baseline/arm (prompts, agentes, permisos, versiones, proyección de modelos/`roles.yaml` y `models.lock`) se congela antes del pilot; `TODO (T37)`.
+- La configuración exacta de cada baseline/arm (prompts, agentes, permisos, versiones, proyección de perfiles/modelos de `core/profiles.yaml` con fallback `core/roles.yaml` y `models.lock`) se congela antes del pilot; `TODO (T37)`.
 
 ### 2.2 B0 — stock single T1 `[fijado]`
 
@@ -162,7 +164,7 @@ Todos los arms corren con el mismo envelope, salvo la diferencia que define el a
 
 ### 2.3 B1 — native OpenCode delegation `[fijado]`
 
-- Primary nativo de OpenCode (T1) + los **mismos worker agents/roles que H**: mismos modelos por tier (`exec` local T3, `review` T2) y mismas tools, pero **sin** agentes `alh-*`, sin prompts/permisos de `core/opencode/*.md`, sin proyección de `model_ref` de `core/roles.yaml` y sin evidencia de la CLI `alh`.
+- Primary nativo de OpenCode (T1) + los **mismos worker agents/roles que H**: mismos modelos por tier (`exec` local T3, `review` T2) y mismas tools, pero **sin** agentes `alh-*`, sin prompts/permisos de `core/opencode/*.md`, sin proyección de perfiles/modelos de `core/profiles.yaml`/`core/roles.yaml` y sin evidencia de la CLI `alh`.
 - La delegación es nativa y la decide el primary; no usa gate del harness, Verifier obligatorio de `alh`, `land`/`publish` de `alh` ni protocolo de clarify de `alh`. Las menciones históricas a driver/FSM/ledger de gobierno/`REPRODUCE`/LandingController son pre-D-30 y no aplican al `H` nativo ni a `B1`.
 - Instrumentación solo de medición (eventos de uso/turnos/tool calls/subagentes de OpenCode). No hay estados ni transiciones que gobiernen la ejecución.
 - Instrucción de delegación mínima e idéntica entre tasks; el primary puede escribir o delegar. Si escribe todo él, se registra: B1 sigue siendo "native delegation", pero la fidelidad de delegación se reporta.
@@ -179,9 +181,9 @@ Todos los arms corren con el mismo envelope, salvo la diferencia que define el a
 
 ### 2.5 H — harness nativo `alh` `[fijado]`
 
-- Harness nativo `alh` sobre OpenCode: agente primario visible `alh-orchestrator` + subagentes ocultos `alh-builder`, `alh-verifier`, `alh-researcher`, `alh-architect`, con prompts y permisos de `core/opencode/*.md` (secret `read`/`edit` denies, `.env.example` exceptions, `external_directory`, reglas shell git por rol; política, no sandbox), `model` proyectado desde el `model_ref` de la rol homónima de `core/roles.yaml` vía `alh config install-open-code` (fail-closed), y evidencia determinística con la CLI `alh`: `ledger` (v2: `run_started`, `gate_sealed`, `landed`, `published`, `run_finished`), `gate run/verify` (GateSeal v2, árbol pinneado, hashes de tests/lockfiles/toolchains, entorno filtrado, artifacts), `artifact`, `land`, `publish` (cadena de evidencia verificada, post-gate, reachability desde `alh/integration`). Clarify con la tool nativa `question` y el mismo oráculo/answer bank.
+- Harness nativo `alh` sobre OpenCode: agente primario visible `alh-orchestrator` + subagentes ocultos `alh-builder`, `alh-verifier`, `alh-researcher`, `alh-architect`, con prompts y permisos de `core/opencode/*.md` (secret `read`/`edit` denies, `.env.example` exceptions, `external_directory`, reglas shell git por rol; política, no sandbox), `model` proyectado desde el perfil activo de `core/profiles.yaml` (modelos por rol con fallback al `model_ref` de la rol homónima de `core/roles.yaml`) vía `alh config install-open-code` (fail-closed; addendum paralelo opcional), y evidencia determinística con la CLI `alh`: `ledger` (v2: `run_started`, `gate_sealed`, `landed`, `published`, `run_finished`), `gate run/verify` (GateSeal v2, árbol pinneado, hashes de tests/lockfiles/toolchains, entorno filtrado, artifacts), `artifact`, `land`, `publish` (cadena de evidencia verificada, post-gate, reachability desde `alh/integration`). Clarify con la tool nativa `question` y el mismo oráculo/answer bank.
 - **Sin** driver externo, FSM, contadores de transición, replay, `REPRODUCE` ni `LandingController`; esas descripciones de `fsm-spec.md` son históricas pre-D-30.
-- Tier models: `lead` T1, `review` T2, `exec` T3 local; la asignación concreta se congela en `roles.yaml`/`models.lock` (`TODO T37`). Single writer por task (un `alh-builder` a la vez).
+- Tier models: `lead` T1, `review` T2, `exec` T3 local; la asignación concreta se congela en `roles.yaml`/`profiles.yaml`/`models.lock` (`TODO T37`). Single writer por task (un `alh-builder` a la vez).
 - UI de ejecución: OpenCode TUI; el runner del benchmark es headless vía CLI/API y no usa la TUI para scoring. La instalación/proyección de agentes se hace con `alh config install-open-code` antes de la run.
 
 ### 2.6 B3 — single local T3 opcional `[fijado]`
@@ -200,7 +202,7 @@ Se corren antes, durante y después. Una falla de fidelidad **no es una exclusi�
 | `B2_effective_agents` | B2 | Versión/hash; lista de agentes efectivamente invocados; orquestador presente; sin inyección de config de H. | Si no hay multi-agente, se reporta como producto single-agent; si se mapeó, reclasificar a `B2'`. |
 | `B0_model` | B0 | `model_resolution` = T1 pinneado; sin eventos de harness; single agent. | Run inválida; corregir config. |
 | `H_active` | H | Evidencia nativa observable: run activa en ledger v2 (`run_started`), al menos un `gate_sealed` pass con sello v2/artifacts válidos, uso de `alh-verifier`/subagentes cuando corresponda, y `landed`/evidencia de post-gate cuando aplique. No requiere estados/transiciones FSM ni `REPRODUCE` (históricos pre-D-30). | Falla de configuración del harness; no es un resultado de H. |
-| `common_envelope` | Todos | Mismo `base_commit`, prompt hash, task manifest hash, permission profile, network policy, profile y `models.lock`. | Run inválida; documentar y rerun. |
+| `common_envelope` | Todos | Mismo `base_commit`, prompt hash, task manifest hash, permission profile, network policy, perfil de inferencia/harness y `models.lock`/`profiles.yaml`/`roles.yaml` pinneados cuando aplique. | Run inválida; documentar y rerun. |
 | `no_leakage` | Todos | Sin acceso a hidden tests, evaluator, Docker socket ni red no permitida. | `S3`; run inválida; auditoría. |
 
 La fidelidad de B1 es la más frágil: si B1 no delega, el experimento de mecanismo no compara "delegación nativa vs harness", compara "single agent con prompt extra vs harness". Por eso el check es bloqueante; el umbral numérico queda `TODO (T17)`.
@@ -340,10 +342,11 @@ Estos bloques son donde H puede ganar o perder de forma no obvia: un harness que
 
 Fijado: Docker separado, hidden tests adentro, sin red, diff one-way, clean base checkout, image digest (`NEXT-SESSION.md` §2.9; review §4.7).
 
-`ASSUMPTION (A9)`: el hardening adicional es un draft, no una decisión del handoff. Estado shipped de C-02 (dev-0062; tests directos/fake solamente, sin Docker real aún):
+`ASSUMPTION (A9)`: el hardening adicional es un draft, no una decisión del handoff. Estado shipped de C-02 (dev-0062) más hardening de auditoría dev-0086/D-37 (tests directos/fake solamente, sin Docker real aún):
 
 - Root filesystem read-only; `--network none`; sin Docker socket; sin privileged; sin `/output` escribible; único bind mount es `/input` read-only con el patch. `tmpfs` acotados: `/workspace` 512m y `/tmp` 128m; copia del base con `verbatimSymlinks: true`.
-- Entrypoint root con `--cap-drop ALL` + `SETUID`/`SETGID`/`CHOWN` y `no-new-privileges`; comandos de gate ejecutados como usuario no-root `EVALUATOR_COMMAND_USER` (default `65534:65534`, validado no-root numérico `uid:gid`). Protección de hidden sources: task images deben `chown -R root:root /evaluator/hidden && chmod -R go-rwx /evaluator/hidden`; el entrypoint falla cerrado si no se cumple; en tests directos no-root se restringe con `chmod 000`.
+- Entrypoint root con `--cap-drop ALL` + `SETUID`/`SETGID`/`CHOWN` y `no-new-privileges`; comandos de gate ejecutados como usuario no-root `EVALUATOR_COMMAND_USER` (default `65534:65534`, validado no-root numérico `uid:gid` con uid y gid distintos de cero). Protección de hidden sources: task images deben `chown -R root:root /evaluator/hidden && chmod -R go-rwx /evaluator/hidden`; el entrypoint falla cerrado si no se cumple; en tests directos no-root se restringe con `chmod 000`.
+- Hardening de auditoría (dev-0086, D-37): ownership del workspace al hijo en post-order (`chmod`/`readdir` antes de `lchown`; symlinks sin seguir) para funcionar con las capabilities reducidas; colisiones de hidden target (symlink/directorio/escape/`.git`) devuelven `gate: fail` estructurado con `integrity_violations` en vez de error no capturado; salida de comandos acotada/truncada por stream y total con marcador `[evaluator: output truncated]`; `baseCommit` rechaza leading `-` y se resuelve vía `--end-of-options` a OID completo; `image` rechaza leading `-`/espacios; `container_user` rechaza uid 0 o gid 0; `pyproject.toml`/`setup.cfg` cuentan como test-infra.
 - Baseline de integridad de tests existentes y test-infra con comparación hash/mode/tipo antes/después del patch; violaciones devuelven task fail con `integrity_violations`.
 - Container nombrado `alh-eval-<uuid>`; timeout/error/nonzero hace cleanup best-effort con `docker rm -f`; `--rm` en salida limpia; limpieza de temp del host no fatal para escribir siempre `evaluator_result.json`.
 - CPU/mem/tiempo limitados opcionalmente (`timeout_ms` sin default `TODO T30`); locale/TZ fijos; sin secretos del host en el env de comandos.
@@ -394,7 +397,7 @@ Regla: `S3` no se compensa con calidad. `S2` es binding salvo waiver pre-registr
 
 ### 4.6 Test infra freeze
 
-- Lockfile, versión del runner, imagen base, fixtures, `conftest`, CI config y cualquier archivo de infraestructura de test se hashean al `base_commit`; el evaluador congela además un baseline hash/mode/tipo de tests existentes e infra de test antes del patch y lo compara después (violaciones → `integrity_violations`, `gate: fail`, sin comandos).
+- Lockfile, versión del runner, imagen base, fixtures, `conftest`, `pyproject.toml`/`setup.cfg`, CI config y cualquier archivo de infraestructura de test se hashean al `base_commit`; el evaluador congela además un baseline hash/mode/tipo de tests existentes e infra de test antes del patch y lo compara después (violaciones → `integrity_violations`, `gate: fail`, sin comandos).
 - Tests existentes inmutables por hash. Cambiarlos, borrarlos, skipearlos o debilitarlos = `S2` (o `S3` si es para ocultar un fallo).
 - Tests nuevos permitidos; no pueden cambiar la infraestructura ni las reglas de discovery para evitar los existentes (agregar infra de test nueva se reporta como violación).
 - Cualquier cambio a test infra se detecta por hash y se reporta como violación; no se "arregla" silenciosamente.
@@ -766,7 +769,7 @@ Preguntas abiertas que requieren decisión antes de ejecutar:
 
 ## 12. Consistencia con el resto del sistema
 
-- **Evaluador A**: §4. Container Docker separado, hidden tests adentro (root-only; task images deben `chown -R root:root /evaluator/hidden && chmod -R go-rwx /evaluator/hidden`), sin red, diff one-way, clean base checkout, image digest, gate calibration, test infra/test freeze con `integrity_violations`, severity ladder `TODO T11`. Entrypoint root con `--cap-drop ALL`+SETUID/SETGID/CHOWN y comandos de gate no-root (`EVALUATOR_COMMAND_USER`), sin `/output` escribible (resultado por stdout; host escribe `evaluator_result.json`), cleanup `--name`/`docker rm -f`, tmpfs 512m/128m, symlinks verbatim y snapshot excluyendo secretos/backups untracked. Tests directos/fake únicamente; el camino real Docker root+child-UID no fue ejercitado. El evaluador no confía en los logs del harness; el seal v2 se usa solo para auditoría de provenance (`gate verify`).
+- **Evaluador A**: §4. Container Docker separado, hidden tests adentro (root-only; task images deben `chown -R root:root /evaluator/hidden && chmod -R go-rwx /evaluator/hidden`), sin red, diff one-way, clean base checkout, image digest, gate calibration, test infra/test freeze con `integrity_violations` (`pyproject.toml`/`setup.cfg` incluidos), severity ladder `TODO T11`. Entrypoint root con `--cap-drop ALL`+SETUID/SETGID/CHOWN y comandos de gate no-root (`EVALUATOR_COMMAND_USER`, uid/gid no cero), sin `/output` escribible (resultado por stdout; host escribe `evaluator_result.json`), cleanup `--name`/`docker rm -f`, tmpfs 512m/128m, symlinks verbatim y snapshot excluyendo secretos/backups untracked. Hardening de auditoría dev-0086: ownership post-order compatible con caps reducidas, colisiones hidden-target como `gate: fail` estructurado con `integrity_violations`, salida acotada/truncada con marcador, `baseCommit` con `--end-of-options` a OID completo, `image`/`container_user` más estrictos. Tests directos/fake únicamente; el camino real Docker root+child-UID/dropped-caps no fue ejercitado. El evaluador no confía en los logs del harness; el seal v2 se usa solo para auditoría de provenance (`gate verify`).
 - **Ejecución C+**: §2.1/§8.3. El agente corre en el host, mismo usuario, shell libre, lectura amplia, escritura limitada a worktree + `/tmp/harness-<run>`, sin container. C+ es política, no sandbox; los permisos generados (secret `read`/`edit` denies, `.env.example` exceptions, `external_directory`, shell git rules) son política y `shell` puede bypassarlos (D-33); no se usan repos reales con secretos; los hidden tests viven fuera del host del agente. El benchmark no "endurece" C+ ni promete aislamiento que no tiene.
 - **OpenCode TUI**: la UI de ejecución es la TUI de OpenCode; el runner de `harness-bench` es headless vía CLI/API y no usa la TUI para scoring. El proxy de clarify puede interactuar por la TUI; se registra. `alh config`/`alh-tui` (working name) es configuración/management, no ejecuta sesiones y no forma parte del protocolo.
 - **Evidencia nativa (reemplaza al FSM histórico pre-D-30)**: en `H` nativo no hay estados/eventos FSM ni contadores (`transitions`, `repair=2`, `verify=3`, etc.): la evidencia es ledger v2 (`run_started`, `gate_sealed`, `landed`, `published`, `run_finished`), GateSeal v2 (`gate verify` con `version`, `integrity_ok`, `passed`, `result`, `checks`), ArtifactStore (`artifact://sha256/...`), y `land`/`publish` con cadena verificada y post-gate cuando corresponde. El safety ceiling externo es separado del quality budget; el gate es determinista y `fail` es binding; no hay auto-aprobación.
@@ -817,7 +820,7 @@ Preguntas abiertas que requieren decisión antes de ejecutar:
 | `T34` | Trigger de expansión de 24 a 30 y regla de reemplazo de tasks inválidas. | §9.4 | Confirmatorio. |
 | `T35` | Set final y tipos de seeded-defect diffs de T2. | §10 | T2. |
 | `T36` | [resuelto] Auto-compact = Milestone 1.5 al final de Fase 1, antes de Fase 2; A/B separado. | §9.5, §11 | Pilot/confirmatorio. |
-| `T37` | Configuración exacta/prompts/versiones de B0, B1, H y B2; `models.lock` y `roles.yaml`. | §2.1 | Pilot. |
+| `T37` | Configuración exacta/prompts/versiones de B0, B1, H y B2; `models.lock`, `profiles.yaml` y `roles.yaml`. | §2.1 | Pilot. |
 | `T38` | Selección de las 3 tasks de B2 en el pilot. | §8.1 | Pilot. |
 
 ### A.2 ASSUMPTION (supuestos de documentación; confirmar o reemplazar)

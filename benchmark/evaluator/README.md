@@ -7,9 +7,14 @@ and is never imported by the runtime.
 > **Status: draft scaffolding, not a pilot decision.** The C-02 hardening
 > (integrity baseline, hidden-source protection, non-root gate commands,
 > stdout result without an `/output` mount, timeout cleanup, bounded tmpfs,
-> symlink-preserving copy, snapshot exclusions) is implemented and covered by
-> direct/fake tests. No real Docker build/run has been exercised yet. Items
-> marked `TODO`/`ASSUMPTION` below are open; do not treat them as finalized.
+> symlink-preserving copy, snapshot exclusions) and the audit-remediation
+> hardening (dev-0086: post-order workspace ownership under dropped
+> capabilities, structured hidden-target violations, bounded command output,
+> stricter `baseCommit`/image/`container_user` validation, and
+> `pyproject.toml`/`setup.cfg` test-infra coverage) are implemented and
+> covered by direct/fake tests. No real Docker build/run has been exercised
+> yet. Items marked `TODO`/`ASSUMPTION` below are open; do not treat them as
+> finalized.
 
 ## Files
 
@@ -39,13 +44,18 @@ and is never imported by the runtime.
   as root so it can read root-only hidden sources and drop privileges for gate
   commands; gate commands run as non-root `EVALUATOR_COMMAND_USER` (default
   `65534:65534`). The host input `container_user` is validated as non-root
-  numeric `uid:gid` and passed as `EVALUATOR_COMMAND_USER`.
+  numeric `uid:gid` with **both** `uid` and `gid` non-zero and passed as
+  `EVALUATOR_COMMAND_USER`.
 - Hidden source protection: task images must
   `chown -R root:root /evaluator/hidden && chmod -R go-rwx /evaluator/hidden`.
   Running as root, the entrypoint fails closed unless `/evaluator/hidden` and
   every hidden source file are root-owned and not group/other accessible;
   after copying hidden files into the workspace it chowns the workspace to
-  the command identity so untrusted commands cannot read hidden sources. In
+  the command identity so untrusted commands cannot read hidden sources. The
+  ownership preparation is post-order: it adds owner access bits and reads
+  directory children **before** `lchown` (bottom-up), and `lchown`s symlinks
+  without following or chmodding their targets, so it works with dropped caps
+  (no `CAP_FOWNER`/`CAP_DAC_OVERRIDE`). In
   direct non-root entrypoint tests, hidden sources are restricted with
   `chmod 000` before commands run.
 - Tmpfs scratch is bounded: `/workspace` at 512m and `/tmp` at 128m; the base
@@ -82,11 +92,14 @@ and is never imported by the runtime.
 ```
 
 - Required: `version: 1`, non-empty `run_id` and `task_id`, digest-pinned
-  `image`, readable file `patch_path`, non-empty `output_dir` (host-side
-  result location; it is not mounted into the container).
+  `image` (`Repository@sha256:<64 lowercase hex>`, rejecting option-like
+  leading `-` and whitespace), readable file `patch_path`, non-empty
+  `output_dir` (host-side result location; it is not mounted into the
+  container).
 - Optional: `timeout_ms` (positive safe integer; no default is set — see
-  `TODO T30`), `container_user` (non-root numeric `uid:gid`, default
-  `65534:65534`; exported as `EVALUATOR_COMMAND_USER`), `memory_mb` (positive
+  `TODO T30`), `container_user` (non-root numeric `uid:gid` with neither uid
+  nor gid `0`, default `65534:65534`; exported as
+  `EVALUATOR_COMMAND_USER`), `memory_mb` (positive
   integer), `cpus` (positive finite number), `pids_limit` (positive integer).
 - Unknown fields and invalid values are rejected fail-closed.
 
@@ -122,9 +135,9 @@ Classification:
   must not include `integrity_violations` (host validation rejects it as
   `invalid_result`).
 - Container exit `0` and a valid `ContainerResult` with `gate: "fail"`
-  (command failure, apply failure, or test-integrity violation) →
-  `outcome: "fail"`, `gate_result: "fail"`. This is a task result, **not** a
-  `gate_error`.
+  (command failure, apply failure, test-integrity violation, or hidden-target
+  collision violation) → `outcome: "fail"`, `gate_result: "fail"`. This is a
+  task result, **not** a `gate_error`.
 - Timeout, Docker/spawn error, non-zero container exit, empty/malformed/
   semantically invalid container stdout result, or host I/O setup error →
   `outcome: "gate_error"`, `gate_result: "error"` with `error.kind`.
@@ -150,11 +163,12 @@ conservative secret/backup patterns are force-removed from the temp index:
 credential dotfiles (`.git-credentials`, `.netrc`, `.npmrc`, `.pypirc`), and
 `*.bak-pre-alh-*` files or directory segments. Tracked base files are never
 removed, even when their names match (for example a committed `.env`). It
-validates `baseCommit` with `git rev-parse --verify <base>^{commit}` and
-produces the patch via `git diff --binary --full-index --no-color <base>
-<tree>`. The worktree and its real index are not modified; the temp index
-directory is removed in `finally`. An empty diff produces a 0-byte patch and
-matching hashes.
+validates `baseCommit` by rejecting leading `-` values and resolving via
+`git rev-parse --verify --end-of-options <base>^{commit}` to a full 40- or
+64-hex commit OID, and produces the patch via `git diff --binary --full-index
+--no-color <resolved-base> <tree>`. The worktree and its real index are not
+modified; the temp index directory is removed in `finally`. An empty diff
+produces a 0-byte patch and matching hashes.
 
 ## Container layout, integrity baseline, and draft `gate.json`
 
@@ -203,21 +217,31 @@ Draft `gate.json` shape (provisional; see `T08`/`T11`):
   sequentially, with a minimal environment (`PATH`, `HOME=/tmp`,
   `LANG`/`LC_ALL=C.UTF-8`, `TZ=UTC`; host secrets are not forwarded). When the
   entrypoint runs as root, each command runs with the non-root
-  `EVALUATOR_COMMAND_USER` uid/gid. All commands are recorded even after one
-  fails.
+  `EVALUATOR_COMMAND_USER` uid/gid, and workspace ownership preparation runs
+  post-order before commands. All commands are recorded even after one fails.
+- Command output is bounded and truncated per stream and across the whole
+  result: at most 1 MiB of stdout and 1 MiB of stderr per command, with a
+  shared 4 MiB serialized budget across all captured output, and a 16 MiB
+  per-stream capture ceiling. Truncated streams end with an explicit
+  `[evaluator: output truncated]` marker; exceeding the hard capture ceiling
+  marks the command with an error and fails the gate.
 - `cwd` defaults to `.` and must stay inside the workspace (no absolute path
   or `..` escape).
 - Hidden `source` paths are relative to `/evaluator` and must resolve to an
   existing file inside it. Hidden `target` paths are relative to the workspace,
-  must stay inside it, must not be under `.git`, and must not be a symlink or
-  directory. Hidden files are copied **after** the patch applies and integrity
-  passes, overwriting any file the agent created at the target path. If the
+  must stay inside it, and must not be under `.git`. Hidden files are copied
+  **after** the patch applies and integrity passes, overwriting an existing
+  regular file at the target path. Agent-induced collisions at a hidden target
+  (symlink, directory, other non-regular file, parent/path escape, or `.git`
+  segment) return a structured `gate: "fail"` result with
+  `integrity_violations` and no commands instead of an uncaught error. If the
   patch does not apply, the container returns `gate: "fail"`,
   `apply: "failed"`, no commands, and never copies hidden tests.
 - **Test-integrity freeze:** before applying the patch, the entrypoint scans
   and freezes hashes/modes/targets of existing test files (broad multi-language
   test dirs/patterns) and test-infrastructure files (for example
-  `package.json`, `bunfig.toml`, `.bunfig.toml`, `tsconfig.json`, known
+  `package.json`, `bunfig.toml`, `.bunfig.toml`, `tsconfig.json`,
+  `pyproject.toml`, `setup.cfg`, known
   lockfiles, pytest/tox/conftest, jest/vitest configs/setup, karma/mocha
   configs, and CI workflow files). After the patch applies, it re-scans; if any
   frozen test or test-infra file was modified/deleted/replaced or test infra
@@ -231,8 +255,9 @@ Draft `gate.json` shape (provisional; see `T08`/`T11`):
 Container `ContainerResult` records `version: 1`, `gate`, `apply`,
 `base_commit`, per-command `argv`/`exit_code`/timestamps/duration/stdout/
 stderr/optional `error`, overall timings, optional top-level `error`, and
-optional `integrity_violations`. The host validates its shape and semantics
-before trusting it.
+optional `integrity_violations`. Captured stdout/stderr stay within the
+bounded/truncated limits above. The host validates the result's shape and
+semantics before trusting it.
 
 ## Building a task image
 
@@ -293,6 +318,10 @@ These are **not** decided by this code:
 `tests/evaluator.test.ts` uses real temporary git repositories for snapshot and
 apply behavior, and an injected fake Docker runner plus direct entrypoint calls
 for the host/container logic. It covers the integrity baseline/violations
-contract, hidden-source protection paths, stdout result parsing, timeout cleanup
-via `docker rm -f`, snapshot exclusions, and tmpfs/flag arguments. It performs
-no real Docker builds/runs and makes no network calls.
+contract, hidden-source protection paths, post-order ownership preparation with
+injectable filesystem operations, structured hidden-target collision failures,
+bounded/truncated command output, stricter `baseCommit`/image/`container_user`
+validation, `pyproject.toml`/`setup.cfg` test-infra detection, stdout result
+parsing, timeout cleanup via `docker rm -f`, snapshot exclusions, and
+tmpfs/flag arguments. It performs no real Docker builds/runs and makes no
+network calls.

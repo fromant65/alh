@@ -3,13 +3,13 @@
 Fecha: 2026-12-29
 
 Leer primero este documento. Después: `docs/OPEN-DECISIONS.md` (en especial
-D-30/D-31/D-32/D-33/D-34/D-35/D-36), `README.md`, `core/README.md` y `dev/README.md`. Para la
+D-30/D-31/D-32/D-33/D-34/D-35/D-36/D-37), `README.md`, `core/README.md` y `dev/README.md`. Para la
 rama de configuración/management: `docs/tui-spec.md`. `docs/driver-design.md`,
 `docs/fsm-spec.md` y `docs/runtime-spec.md` son referencias históricas
 pre-D-30 (el driver/FSM/Go/adapter/brief están retirados) y no describen el
 camino actual. Evidencia del smoke nativo:
 `dev/probes/0046-native-alh-smoke.md` (previo a la remediación de auditoría
-dev-0054..dev-0063).
+dev-0054..dev-0063 y a la remediación final dev-0086..dev-0093).
 
 ---
 
@@ -37,16 +37,19 @@ Dos ramas separadas y el benchmark aparte:
    (dev-0047, con validación estructural/fallbacks vacíos/backups
    `list`/`restore` desde dev-0058/dev-0059) y la TUI interactiva `alh config
    tui [--core <dir>]` (dev-0049; selectores sin texto libre desde dev-0052;
-   robustez CAS/señales/parser/windowing/render desde dev-0061), que convive
+   robustez CAS/señales/parser/windowing/render desde dev-0061; hardening de
+   OSC/escapes acotados/Roles desde dev-0089), que convive
    con la CLI. Perfiles de harness `sequential`/`parallel` configurables y
    seleccionables al cargar/provisionar (dev-0075..dev-0079, D-35):
    `core/profiles.yaml` guarda `active` y modelos por rol (10 roles) de cada
    perfil; la TUI tiene pantalla Profiles y la CLI `config profiles` /
    `set-profile` / `set-profile-model`; elegir perfil no carga modelos.
-   **Roles TUI read-only (dev-0080, D-36):** la pantalla Roles es
+   **Roles TUI read-only (dev-0080, D-36; audit dev-0089):** la pantalla Roles es
    estrictamente informativa (perfil activo de `core/profiles.yaml`, modelo
    efectivo por los 10 roles `profile models[role] ?? roles.yaml model_ref`,
-   tier/active y `purpose`); no hay edición de roles, model picker, ciclo de
+   tier/active y `purpose`; tier faltante/vacío muestra `(none)`, nunca un
+   `lead` fabricado, e inválido queda crudo; cabecera de perfil acotada para
+   mantener visible el rol seleccionado); no hay edición de roles, model picker, ciclo de
    tier, toggle active, edición staged ni previews de roles en la TUI; la
    gestión de roles sigue por CLI (`config roles`, `set-role`) y
    `core/roles.yaml` sigue siendo catálogo/metadatos y fallback. **Model
@@ -58,8 +61,10 @@ Dos ramas separadas y el benchmark aparte:
    finding ni error de TUI); modelos discovered-only de providers enabled en
    un lock válido son seleccionables en Profiles y refs válidas sin
    autoescribir overrides; precedencia por campo override > lock
-   provider_catalog/snapshot > legacy configured > unknown; providers
-   deshabilitados excluidos del merge; `config resolved-models` read-only;
+   provider_catalog/snapshot > legacy configured > unknown; el merge conserva
+   las entradas configuradas (incluidas las de providers disabled/unknown) y
+   excluye solo discovered-only de providers deshabilitados/desconocidos;
+   `config resolved-models` read-only;
    `config refresh-models [--core <dir>] [--dry-run]` explícito con escritura
    atómica, sin load/unload/inferencia, providers disabled skip sin
    requests/env, errores sanitizados, lock previo preservado ante error y
@@ -101,12 +106,31 @@ Dos ramas separadas y el benchmark aparte:
    fake). `default_agent` sigue siendo `gentle-orchestrator` por decisión del
    usuario. Editar `core/roles.yaml` no reescribe agentes ya instalados: el
    modelo proyectado se actualiza al re-ejecutar `install-open-code`.
+   **Auditoría final (dev-0086..dev-0093, D-37):** se corrigieron B-1,
+   M-1..M-8, m-1..m-15 y n-1..n-9 (n-3 residual aceptado): ownership
+   post-order del evaluador bajo caps reducidas, colisiones hidden-target
+   estructuradas, salida de comandos acotada/truncada, validación estricta de
+   `baseCommit`/imagen/`container_user`; gate en process group detached con
+   SIGKILL, `baseCommit` de landing a OID completo, validaciones de sellos/
+   ledger/artifacts; restore JSONC, validación URL/snapshot de catálogo, modo
+   inicial restrictivo de temporales, backups sin subcomando exit 2;
+   OSC/escapes acotados y Roles `(none)`/cap; tests de instalador/backups
+   desacoplados de `core/`; `scripts/refresh-catalog.py` atómico y validator
+   con preflight de todos los schemas y `$`→`\Z`; limpieza de código muerto.
+   Sin nuevos probes reales, instalación real ni Docker real; `default_agent`
+   sigue `gentle-orchestrator`; los archivos locales del usuario no se
+   tocaron. Detalle en D-37 y §4.
 3. **Benchmark/evaluador** — separado de ambas ramas:
    `benchmark/evaluator/` (Evaluator A draft con endurecimiento C-02:
    baseline de integridad de tests/infra, protección de hidden sources,
    comandos de gate como usuario no-root, resultado por stdout sin montar
    `/output`, limpieza de contenedor por timeout, tmpfs acotadas, copia con
-   symlinks verbatim y exclusiones de secretos/backups en el snapshot; tests
+   symlinks verbatim y exclusiones de secretos/backups en el snapshot; más
+   hardening de auditoría dev-0086: ownership post-order compatible con caps
+   reducidas, colisiones hidden-target como `gate: fail` estructurado con
+   `integrity_violations`, salida acotada/truncada por stream y total,
+   `baseCommit`/imagen/`container_user` más estrictos, `pyproject.toml`/
+   `setup.cfg` como test-infra; tests
    directos/fake solamente, todavía sin build/run real con Docker;
    T08/T09/T10/T11/T30 siguen draft), `docs/benchmark-protocol.md` (brazos
    nativos H/B1/B0/B2/B3 post-D-30), `benchmark/metrics-spec.md`.
@@ -203,7 +227,11 @@ adapter, brief/handoff JSON externos.
   (prompts dev-0065..dev-0068; backup externo y dry-run posterior
   `changed:false`). El 2026-12-29, tras dev-0075..dev-0078, el dry-run
   read-only con el seed `sequential` da `changed:false` (la config real no se
-  tocó); `default_agent` sigue `gentle-orchestrator` (ver §2.3).
+  tocó). **No se ejecutó una instalación real después de D-35/D-36** (ese
+  dry-run fue previo a los cambios de auditoría); cambiar perfil activo,
+  modelos, roles o prompts sigue requiriendo `install-open-code` en sesión
+  nueva con confirmación explícita. `default_agent` sigue `gentle-orchestrator`
+  (ver §2.3).
 - CLI de configuración (`src/config/{management,validation,diff,backups,
   restore,atomic,args,opencode-install,models-lock,model-discovery}.ts`,
   `src/cli/config.ts`; todos los comandos con `--core` aceptan `--core
@@ -227,7 +255,12 @@ adapter, brief/handoff JSON externos.
     errores sanitizados/acotados sin secretos, headers, bodies crudos ni paths
     absolutos; en error de provider se preservan `models`/`fetched_at`/
     observaciones previas y se actualiza `last_attempt_at`/errores; sin lock
-    previo los models quedan vacíos. Adaptadores: `opencode-go` CLI
+    previo los models quedan vacíos. Validación de catálogo (dev-0088):
+    `discovery.catalog.url` debe ser HTTP/HTTPS sin credenciales embebidas y
+    `discovery.catalog.snapshot` debe quedar confinado dentro de `coreDir`
+    (sin paths absolutos, NUL, traversal ni escape por symlink); valores
+    inválidos se omiten de metadata y producen errores sanitizados, con
+    fallback de snapshot aún funcional. Adaptadores: `opencode-go` CLI
     `opencode models` (argv sin shell, timeout ~10s mata hijos, filtro
     `opencode-go/`, dedupe/orden) + catálogo público `discovery.catalog.url`
     (GET sin auth ~10s) con hechos observados `source: provider_catalog` y
@@ -247,7 +280,11 @@ adapter, brief/handoff JSON externos.
     `auth.key_env` (default configurado `DEEPSEEK_API_KEY`), missing/empty →
     `auth_missing` sanitizado sin request, presente → header `Authorization:
     Bearer` solo en memoria, 401/403 → `auth_failed` sanitizado, resto
-    sanitizado; IDs OpenAI listan como `deepseek/<id>` con facts unknown.
+    sanitizado; IDs OpenAI listan como `deepseek/<id>` con facts unknown. El
+    snapshot pineado `core/catalog/go.catalog.json` se actualiza por separado
+    con `scripts/refresh-catalog.py` (escritura atómica UTF-8 temp+fsync+
+    replace; `--check` rechaza snapshot ilegible/corrupto/no-objeto con exit
+    1); `refresh-models` no reescribe el snapshot.
   - Validación: `alh config validate [--core <dir>]` → JSON
     `{ok, coreDir, files:{roles,models,providers,profiles}, findings}`; findings
     `{severity:"error"|"warning", code, file, message, path?}`; exit 0 cuando
@@ -267,8 +304,8 @@ adapter, brief/handoff JSON externos.
     `profiles.yaml`: `profiles` con `sequential` y `parallel` obligatorios,
     `active` válido, `models` por rol con refs a roles/modelos existentes (los
     10 roles del catálogo; refs discovered-only válidas si el lock válido es de
-    provider enabled), path relativo seguro y archivo no vacío de
-    `orchestrator_prompt_addendum` bajo `opencode/`. Se removieron los
+    provider enabled), path relativo seguro (rechaza trailing slash) y archivo
+    no vacío de `orchestrator_prompt_addendum` bajo `opencode/`. Se removieron los
     warnings/errores de combinación `roles.disabled_provider`,
     `model.cloud_fallback_egress`, `profiles.incompatible_local_profiles` y
     `profiles.unknown_inference_profile`; no se agregaron warnings de
@@ -315,7 +352,9 @@ adapter, brief/handoff JSON externos.
     valida y falla si la config está rota; candidato inválido → error a
     stderr exit 1 sin write/backup; escritura atómica temp+fsync+rename+dir
     fsync preservando modo original y resolviendo symlink target sin
-    reemplazarlo, verificada por sha256; backups por default al store externo
+    reemplazarlo, verificada por sha256; los temporales se abren con modo
+    inicial restrictivo (`mode & 0o600`) antes de aplicar el modo final exacto
+    (dev-0088); backups por default al store externo
     `$XDG_STATE_HOME/alh/backups` (default `~/.local/state/alh/backups`),
     agrupados por target canónico, ids collision-safe
     `<timestamp>-<random>`, `.bak` + sidecar `.json` con target/bytes/sha256/
@@ -325,7 +364,8 @@ adapter, brief/handoff JSON externos.
     validado). Flags duplicados se rechazan; se aceptan `--flag=value` y
     valores que empiezan con `--` mediante lookahead salvo que sean otra
     opción conocida o el terminador; subcomando desconocido de `config` o
-    `config backups` → usage a stderr exit 2. Los comandos config no ejecutan
+    `config backups`, o `config backups` sin subcomando → usage a stderr exit
+    2. Los comandos config no ejecutan
     sesiones ni tocan ledger/gate/artifacts/landing; editar `core/roles.yaml`
     no reescribe los agentes ya instalados (se reproyecta al reinstalar
     `install-open-code`).
@@ -333,8 +373,9 @@ adapter, brief/handoff JSON externos.
     `{backupRoot, backups}` (solo targets core por default; `--all` incluye
     installer/OpenCode); `alh config backups restore <id> [--core <dir>] |
     [--config <path>] [--dry-run] [--no-backup]` restaura desde el store
-    externo; valida el candidato (cross-validation semántica para core; JSON
-    objeto válido para config OpenCode), muestra diff unificado en core y en
+    externo; valida el candidato (cross-validation semántica para core;
+    objeto JSON/JSONC válido vía `Bun.JSONC.parse` para config OpenCode,
+    restaurando bytes exactos —dev-0088/M-3—), muestra diff unificado en core y en
     JSON suprime contenido/diff; crea safety backup de los bytes actuales
     salvo `--no-backup`; preserva/restaura modo o recrea el target faltante
     con el modo del registro; rechaza ids inválidos/traversal, metadata
@@ -342,7 +383,8 @@ adapter, brief/handoff JSON externos.
     mutar.
   - TUI de configuración (dev-0049, `dd22b93`; selectores dev-0052,
     `0e414e0`; robustez dev-0061, `73caedc`; Roles read-only dev-0080,
-    `bccca58`; cache/provenance/refresh dev-0084, `7c2022d`): `alh config tui
+    `bccca58`; cache/provenance/refresh dev-0084, `7c2022d`; audit hardening
+    dev-0089): `alh config tui
     [--core <dir>]` convive con la CLI (no la reemplaza). Requiere TTY
     (`stdin.isTTY && stdout.isTTY`); sin TTY falla con `config tui requires an
     interactive terminal (TTY)` exit 1 sin salida de escape. UI full-screen
@@ -355,12 +397,16 @@ adapter, brief/handoff JSON externos.
     resumen de validación, menú Roles/Models/Profiles/Providers/Validate),
     Roles (read-only informativo: `Active profile: <raw>`/`unknown`, por cada
     uno de los 10 roles `id tier=... active=... effective_model=...` con
-    `profile models[role] ?? role.model_ref` y línea `purpose:`; perfil activo
-    inválido/missing se muestra crudo/unknown sin crash y los findings quedan
-    en Validate; Enter/otras teclas no editan ni escriben; footer `Read-only
+    `profile models[role] ?? role.model_ref` y línea `purpose:`; tier
+    faltante/vacío muestra `(none)`, nunca `lead` fabricado, e inválido queda
+    crudo; cabecera de perfil acotada para dejar fila al rol seleccionado con
+    >=2 filas de cuerpo; perfil activo inválido/missing se muestra
+    crudo/unknown sin crash y los findings quedan en Validate; Enter/otras
+    teclas no editan ni escriben; footer `Read-only
     UP/DOWN/j/k move ESC back q quit Ctrl-C exit`), Models list + Model edit
     (sin inputs de texto libre: línea `models.lock: <status> — <info>`,
-    modelos configured+discovered-only de providers enabled en lock válido con
+    modelos configurados en orden de archivo (incluidos los de providers
+    disabled/unknown) + discovered-only de providers enabled en lock válido con
     marcadores `[override]`/`[discovered]`/`[override+discovered]`, filas
     `Compaction: <value>`, `Fallbacks: <joined o (none)>` y `Preview & apply`,
     más acción seleccionable `Refresh models from providers`; discovered-only
@@ -368,8 +414,10 @@ adapter, brief/handoff JSON externos.
     compaction/fallbacks `(unset)`, facts/provenance/unknown/runtime y hint de
     refresh; solo configured edita), Profiles list + Profile edit (secuencial/
     paralelo con `(active)` y `local_inference` derivado; Set active y un
-    model picker por cada uno de los 10 roles sobre la lista fusionada con
-    discovered-only marcados `[discovered]`, que se stagea/aplica vía
+    model picker por cada uno de los 10 roles sobre la lista fusionada
+    (configurados, incluidos providers disabled/unknown, + discovered-only de
+    providers enabled en lock válido) con discovered-only marcados
+    `[discovered]`, que se stagea/aplica vía
     `setProfile` sin escribir overrides; Preview/CAS/backup/atómico solo sobre
     `core/profiles.yaml`; aviso de `alh config install-open-code` + sesión
     nueva y recarga local manual; nunca escribe config OpenCode ni carga
@@ -388,7 +436,8 @@ adapter, brief/handoff JSON externos.
     enabled y se actualizará `core/models.lock` sin cargar/descargar/ejecutar
     modelos; usan `refreshModels` inyectable (default importado) vía
     `CreateConfigTuiOptions.refreshModels`/runner; mientras está pendiente el
-    status muestra `Refreshing models...` y las teclas salvo `q` se ignoran;
+    status muestra `Refreshing models...` y las teclas salvo `q`/Ctrl-C se
+    ignoran (ambas salen);
     al completar recarga datos y muestra resumen (`Models refreshed: ok=...
     partial=... error=... skipped=... models=... errors=... changed=...`,
     con eco de `CLOUD PROVIDER ERROR` si aplica), y rechazo/resultado inválido
@@ -402,8 +451,10 @@ adapter, brief/handoff JSON externos.
     valor staged actual si falta, deduplicadas, con `(current)` en el valor
     actual; si falta `policies/profiles.yaml` cae a `unprofiled` + valores de
     modelos. Fallbacks abre una checklist ordenada multi-select con todos los
-    modelos fusionados en orden configurado + discovered-only excepto el actual
-    (self nunca aparece; discovered-only marcados `[discovered]`): marcadores
+    modelos fusionados (configurados en orden de archivo, incluidos providers
+    disabled/unknown, + discovered-only de providers enabled en lock válido)
+    excepto el actual (self nunca aparece; discovered-only marcados
+    `[discovered]`): marcadores
     `[ ] <id>` y `[<n>] <id>` 1-based en el orden staged, lista inicial =
     fallbacks staged actuales; UP/DOWN o j/k mueven, Space (`char: ` / `SPACE`)
     alterna (quita y renumera preservando orden, o agrega al final), Enter
@@ -417,10 +468,14 @@ adapter, brief/handoff JSON externos.
     preview, el apply se rechaza con error claro sin write/backup y se limpia
     el preview. SIGINT/SIGTERM/SIGHUP restauran terminal/cursor/raw mode y
     limpian listeners; el parser ESC con estado bufferea secuencias
-    incompletas entre chunks con timeout de 25ms para ESC solo; Home/Edit
-    hacen windowing en terminales chicas manteniendo visible la fila
-    seleccionada; un `tier` inválido almacenado se muestra crudo en la lista
-    Roles read-only (sin control de ciclo). Estado de terminal/cursor/raw mode
+    incompletas entre chunks con timeout de 25ms para ESC solo, acota el
+    pendiente (secuencias incompletas gigantes se descartan) y reporta
+    ESC/CSI/SSO/OSC pendientes vía `hasPendingEscape()`; un OSC sin terminar
+    aborta ante C0 distinto de BEL/ESC sin consumir el byte (Ctrl-C se
+    entrega) y permite seguir parseando; Home/Roles/Edit hacen windowing en
+    terminales chicas manteniendo visible la fila seleccionada; un `tier`
+    faltante/vacío muestra `(none)` (nunca `lead` fabricado) y uno inválido se
+    muestra crudo en la lista Roles read-only (sin control de ciclo). Estado de terminal/cursor/raw mode
     se restaura en `finally` en todos los caminos. El smoke PTY manual de
     dev-0049/dev-0052 cubrió navegación y pickers; la robustez nueva y la TUI
     de roles/cache/refresh están cubiertas por tests de app/fake-stream
@@ -473,17 +528,29 @@ adapter, brief/handoff JSON externos.
   comando con entorno hijo filtrado a base (`PATH`, `HOME`, `TMPDIR`, `LANG`,
   `LC_ALL`, `TZ`, `CI`, `NODE_ENV`, `BUN_ENV`) + variables curadas de
   toolchains + `--allow-env`/`ALH_GATE_ENV_ALLOW`; todos los valores pasados
-  entran al hash y no se heredan secretos. Sella v2 (o `invalid` si el árbol
+  entran al hash y no se heredan secretos. Ejecuta el comando en un process
+  group detached y mata todo el grupo con `SIGKILL` en timeout y en cleanup
+  best-effort tras completar (M-1/dev-0087), antes de cerrar log/re-hashear.
+  Sella v2 (o `invalid` si el árbol
   cambia, hay timeout/señal/error de spawn, sin sello si no pudo pinnear),
   guarda log (kind `log`) y seal (kind `evidence`) en ArtifactStore con
   productor `alh-gate`, y agrega `gate_sealed` con `seal_ref`/`log_ref`.
+  GateSeal v2 permite argumentos finales vacíos en `command` (solo exige
+  programa no vacío y strings para el resto, m-1).
 - `gate verify` re-deriva `tree`, `test_files`, `env`, `cache_key`, `log` y
   `pinned` desde seal+log+worktree; devuelve `{valid, version, integrity_ok,
   passed, result, checks}`; `valid` es true solo si `integrity_ok` (todos los
-  checks, incluido `pinned`) y `result === "pass"`. Los sellos v1 legacy se
+  checks, incluido `pinned`) y `result === "pass"`. Los cálculos de
+  repositorio/hashes van envueltos en `safeCompute`: árbol faltante devuelve
+  JSON estructurado (`valid:false`, `integrity_ok:false`, `actual` vacío) con
+  exit 0 (m-2/dev-0087). Los sellos v1 legacy se
   pueden inspeccionar pero devuelven `valid:false`, `legacy:true`, y son
   rechazados por `land`/`publish`.
-- `land` valida el sello v2 pass contra árbol pinneado, hashes, ArtifactStore
+- `land` valida `baseCommit` antes de lock/worktree (rechaza vacío/no-string/
+  leading `-`) y lo resuelve a OID completo 40/64-hex vía `git rev-parse
+  --verify --end-of-options <raw>^{commit}` para worktree, parent de
+  `commit-tree`, fast-forward y evento `landed` (M-2/dev-0087). Valida el
+  sello v2 pass contra árbol pinneado, hashes, ArtifactStore
   (seal/log) y el evento `gate_sealed` pass de la run; exige `taskId` seguro
   (sin path traversal); integra en `alh/integration` (fast-forward o merge con
   post-gate obligatorio si el árbol cambia), actualiza
@@ -501,12 +568,18 @@ adapter, brief/handoff JSON externos.
   append toma lock por run, re-lee el ledger, impone ciclo de vida
   (`run_started` primero, sin eventos tras `run_finished`), valida
   `run_id`/timestamp, y escribe con O_APPEND + fsync. `RunLog.withExclusive`
-  mantiene el lock para operaciones largas. Sin FSM, replay ni driver.
+  mantiene el lock para operaciones largas. `alh log --run <id>` lee el
+  ledger una sola vez y valida/imprime el mismo texto vía `parseEventsText`
+  (n-1); un ledger corrupto no filtra bytes crudos. Sin FSM, replay ni driver.
+  **Residual n-3:** una carrera angosta de lock de proyecto sin `owner.json`
+  falla cerrado con `ENOENT` sin romper exclusión mutua; aceptada sin cambio
+  de código (ver `dev/tasks/0087-execution-audit-fixes.md`).
 - ArtifactStore: content-addressed `artifact://sha256/<hex>` + sidecar;
   `stat()` verifica tamaño y hash del blob contra ref/sidecar; `putBytes()`
   verifica un blob existente en lugar de aceptar corrupción; escritura
-  temp+fsync+rename+fsync de dir. CLI `artifact stat`/`get`/`put` reportan
-  JSON y fallan en refs corruptas.
+  temp+fsync+rename+fsync de dir. Rechaza `run_id`/`task_id` opcionales vacíos
+  en metadata/sidecars y valida `created_at` con `Date.parse` (n-2). CLI
+  `artifact stat`/`get`/`put` reportan JSON y fallan en refs corruptas.
 - Store: `<git-common-dir>/alh`. Gate refs `refs/alh/gates/<tree>`; branch de
   integración `alh/integration`; landing refs `refs/alh/landing/<task>`;
   worktrees en `ALH_WORKTREE_ROOT` o `$XDG_STATE_HOME/alh/worktrees` (default
@@ -538,17 +611,25 @@ adapter, brief/handoff JSON externos.
   `alh config install-open-code`.
   El backup previo quedó en el store externo; el backup viejo
   `~/.config/opencode/opencode.json.bak-pre-alh-20261219T175401Z` se conservó.
+- No se ejecutó una instalación real después de D-35/D-36 ni en la remediación
+  dev-0086..dev-0093; el dry-run read-only de 2026-12-29 con
+  `core/profiles.yaml` activo `sequential` dio `changed:false` antes de los
+  cambios de auditoría. Cualquier cambio posterior de perfil/modelos/roles o
+  prompts requiere correr `install-open-code` en sesión nueva con confirmación
+  explícita; el perfil activo local puede diferir (ver §5).
 
 ### 2.4 Providers y models configurados (2026-12-19)
 
-- Registro actual en el core del repo (worktree limpio): `alh config providers`
+- Registro actual en el core versionado (worktree limpio): `alh config providers`
   lista 4 providers (orden `opencode-go`, `strata`, `deepseek`, `llama`) y
   `alh config models` lista 6 models; `alh config validate` sobre el core da
   `ok:true`, findings `[]`. `alh config resolved-models` reporta
-  `lock.status: "missing"` con info `models.lock not present (using models.yaml
-  only)` (el `core/models.lock` del repo está gitignored y no se generó; para
-  poblarlo hay que correr explícitamente `alh config refresh-models`, que no se
-  ejecutó contra providers reales en este cierre). Discovery config en
+  `lock.status: "missing"` si el lock no existe (en el commit versionado
+  `core/models.lock` está gitignored y no se generó; la auditoría observó un
+  `core/models.lock` local ignorado en el checkout del usuario, ver §5; los
+  tests ya no dependen de él). Para poblarlo hay que correr explícitamente
+  `alh config refresh-models`, que no se ejecutó contra providers reales en
+  este cierre. Discovery config en
   `core/providers.yaml`: `opencode-go.discovery.catalog` (`url` pública
   `/inference/go/v1/models`, `snapshot: catalog/go.catalog.json`),
   `strata.discovery.direct_only: true` (solo `direct_urls` :8080 en refresh;
@@ -605,7 +686,10 @@ adapter, brief/handoff JSON externos.
   validación estructural sin warnings de combinación, `refresh-models`
   explícito, adaptadores opencode-go/strata/llama/deepseek, TUI cache-only con
   refresh confirmado y avisos `CLOUD PROVIDER ERROR`; reemplaza los warnings
-  de combinación de D-33, que se conservan como historia). D-09 (pilot del
+  de combinación de D-33, que se conservan como historia); D-37 (cierre de la
+  remediación de auditoría completa dev-0086..dev-0093: B-1, M-1..M-8,
+  m-1..m-15 y n-1..n-9 corregidos, n-3 residual aceptado; sin nueva decisión
+  de producto y con TODOs abiertos sin cambios). D-09 (pilot del
   benchmark) y D-10 (auto-compact, milestone 1.5) siguen abiertas en P1.
 - **Históricas / retiradas por D-30/D-31:** D-03, D-06, D-12..D-14,
   D-18..D-29 (driver/FSM/Go/adapter/brief y protocolos asociados). El detalle
@@ -613,7 +697,7 @@ adapter, brief/handoff JSON externos.
 
 ---
 
-## 4. Estado completado (hasta dev-0085)
+## 4. Estado completado (hasta dev-0093)
 
 - Migración nativa D-30/D-31 completada en tres commits:
   - `843d707` `refactor: retire legacy driver and adopt native ledger v2` (dev-0043)
@@ -648,13 +732,23 @@ adapter, brief/handoff JSON externos.
   - **dev-0079** cierre documental (README/NEXT-SESSION/OPEN-DECISIONS D-35/tui-spec).
 - Roles info y descubrimiento de modelos (rama `feat/roles-info-model-discovery`; commits `bccca58`..`7c2022d`; cierre documental D-36 en dev-0085):
   - **dev-0080 (`bccca58`)** `feat(tui): make roles tab read-only informational` — pantalla Roles TUI estrictamente read-only informativa (perfil activo de `core/profiles.yaml`, modelo efectivo por los 10 roles `profile models[role] ?? role.model_ref`, tier/active y `purpose`; perfil activo faltante/inválido crudo/unknown sin crash); eliminados editor de rol, model picker, ciclo de tier, toggle active, ediciones staged y previews de rol; CLI `config roles`/`set-role` permanecen.
-  - **dev-0081 (`e1b7619`)** `feat(config): add models lock registry and validation merge` — `src/config/models-lock.ts` (lectura de estados `missing`/`ok`/`stale` 7d/`corrupt`/`unreadable` solo informativos, lock JSON v1 en `<coreDir>/models.lock`, resolución/merge configured+discovered-only con precedencia override > lock provider_catalog/snapshot > legacy configured > unknown, providers disabled excluidos), `alh config resolved-models` read-only, refs discovered-only válidas en validate/mutaciones/restore, removidos warnings/errores de combinación (`roles.disabled_provider`, `model.cloud_fallback_egress`, `profiles.incompatible_local_profiles`, `profiles.unknown_inference_profile`), `core/models.lock` agregado a `.gitignore`.
+  - **dev-0081 (`e1b7619`)** `feat(config): add models lock registry and validation merge` — `src/config/models-lock.ts` (lectura de estados `missing`/`ok`/`stale` 7d/`corrupt`/`unreadable` solo informativos, lock JSON v1 en `<coreDir>/models.lock`, resolución/merge configured+discovered-only con precedencia override > lock provider_catalog/snapshot > legacy configured > unknown, discovered-only de providers disabled/unknown excluidos y configurados conservados), `alh config resolved-models` read-only, refs discovered-only válidas en validate/mutaciones/restore, removidos warnings/errores de combinación (`roles.disabled_provider`, `model.cloud_fallback_egress`, `profiles.incompatible_local_profiles`, `profiles.unknown_inference_profile`), `core/models.lock` agregado a `.gitignore`.
   - **dev-0082 (`9972bcf`)** `feat(config): add explicit model discovery and refresh-models` — `src/config/model-discovery.ts` + CLI `alh config refresh-models [--core <dir>] [--dry-run]` (explícito; escritura atómica sin backup; sin load/unload/inferencia; disabled skip sin requests/env; errores sanitizados/acotados; preserva lock previo en error; exit 0 con `ok:false`); adaptador `opencode-go` (CLI `opencode models` sin shell + catálogo público con fallback snapshot `catalog/go.catalog.json`, `discovery.catalog` en `core/providers.yaml`).
   - **dev-0083 (`869ec1c`)** `feat(config): add HTTP provider discovery adapters` — adaptadores HTTP `strata` direct-only (`discovery.direct_only: true`, solo `direct_urls` :8080, nunca proxy :8090/`/props`/`/metrics`/load; observaciones físicas separadas sin alias), `llama` `/v1/models` sleeping (solo IDs/status/`n_ctx`>0/vision observados, nunca `/props`), `deepseek` (disabled skip sin env; enabled `auth.key_env` en memoria, `auth_missing`/`auth_failed` sanitizados, 401/403), dispatch genérico provider-method; tests HTTP con fetch/env/clock/timeouts inyectados.
   - **dev-0084 (`7c2022d`)** `feat(tui): show merged model cache and provider checks` — TUI cache-only en open/navegación (sin red/CLI/modelos), Models con línea `models.lock: <status> — <info>`, modelos merged con `[override]`/`[discovered]`/`[override+discovered]`, detalle read-only de discovered-only con facts/provenance/unknown/runtime, Fallbacks y picker de Profiles con discovered-only marcados, acciones confirmadas `Refresh models from providers`/`Check providers` con `refreshModels` inyectable/pending/reload/status, Providers con discovery status/timestamps/errores/observaciones y banner error-styled `CLOUD PROVIDER ERROR <id>: ...` para cloud enabled con error/partial/auth failure (skipped/disabled cloud no es error; errores locales distintos), sin texto libre y con restore de terminal/runner preservado.
   - **dev-0085** cierre documental D-36 (README/NEXT-SESSION/OPEN-DECISIONS/tui-spec; sin hash al redactar, se commitea aparte).
-- Gate de perfiles (`dev-0078`): **466 tests pasan, 0 fallan** (`bun test`, 19 archivos, 6934 expect calls), `bun run typecheck` limpio, `python3 core/schemas/validate.py` pasa con fallback builtin-subset; `alh config install-open-code --dry-run --core core` real `changed:false` (read-only, sin write/backup).
-- Gate de cierre de roles/discovery (`dev-0085`): **541 tests pasan, 0 fallan** (`bun test`, 23 archivos, 8338 expect calls), `bun run typecheck` limpio, `python3 core/schemas/validate.py` pasa con fallback builtin-subset (`jsonschema` ausente; 7 valid, 5 invalid, 12 total); `alh config validate --core core` da `ok:true` findings `[]`; `alh config resolved-models --core core` reporta lock `missing` (informativo, archivo ignorado/no generado).
+- Remediación de auditoría final (rama `fix/audit-remediation`; cada slice verificó `bun test`, `bun run typecheck` y `python3 core/schemas/validate.py`):
+  - **dev-0086 (`d9b2a8f`)** `fix(evaluator): harden ownership, limits, and data validation` — B-1 ownership post-order bajo caps reducidas, colisiones hidden-target estructuradas con `integrity_violations`, salida acotada/truncada por stream y total con marcador, `baseCommit` con leading `-` rechazado/`--end-of-options` a OID completo, `image` leading `-` rechazado, `container_user` uid 0 o gid 0 rechazado, `pyproject.toml`/`setup.cfg` test-infra (m-9..m-11, m-14 evaluador, n-8).
+  - **dev-0087 (`b77c936`)** `fix(execution): harden gate timeout, landing base, and artifact validation` — M-1 process group detached + SIGKILL, M-2 baseCommit validado/resuelto a OID antes de side effects, m-1 args finales vacíos en GateSeal v2, m-2 `gate verify` con `safeCompute`, n-1 `log` lee una vez, n-2 sidecars/metadata vacíos y fecha inválidos rechazados, n-4 `messageOf` compartido; n-3 evaluado y aceptado residual.
+  - **dev-0088 (`e3c6c4f`)** `fix(config): harden restore, discovery validation, and CLI wiring` — M-3 restore JSONC `Bun.JSONC.parse`, M-4 URL de catálogo HTTP(S) sin credenciales y snapshot confinado a core, m-3 modo inicial restrictivo de temporales atómicos, m-4 `config backups` sin subcomando exit 2, m-5 addendum trailing slash rechazado, m-6 `runConfigTui` retornado/awaiteado, n-5 normalización simplificada, n-6 `models.lock` symlink canónico.
+  - **dev-0089 (`cf28c9b`)** `fix(tui): abort unterminated OSC and keep role info visible` — M-5 OSC aborta en C0 sin consumir Ctrl-C y escapes incompletos acotados/reportados, m-7 cabecera de Roles acotada para mantener rol visible, m-8 tier ausente/vacío `(none)` (no `lead`).
+  - **dev-0090 (`568fa59`)** `test: decouple installer tests from mutable core config` — M-6 fixtures temporales de instalador/backups con copia de `core/opencode/`, sin leer `core/` mutable.
+  - **dev-0091 (`defe5a1`)** `fix(scripts): make catalog refresh atomic and tighten schema validation` — M-7 `refresh-catalog.py` atómico UTF-8 con `--check` seguro, m-13 `$`→`\Z` en fallback, n-9 preflight de todos los schemas (incluido `decisions.v1.json`) en ambos caminos y limpieza de bullets read-only en charters.
+  - **dev-0092 (`ee8242c`)** `refactor: remove unused exports and redundant helpers` — m-15 limpieza de exports/helpers sin uso.
+  - **dev-0093** cierre documental M-8/m-14 (este slice; sin cambios de código; commit pendiente al redactar).
+- Gate de perfiles (`dev-0078`, histórico): **466 tests pasan, 0 fallan** (`bun test`, 19 archivos, 6934 expect calls), `bun run typecheck` limpio, `python3 core/schemas/validate.py` pasa con fallback builtin-subset; `alh config install-open-code --dry-run --core core` real `changed:false` (read-only, sin write/backup).
+- Gate de cierre de roles/discovery (`dev-0085`, histórico): **541 tests pasan, 0 fallan** (`bun test`, 23 archivos, 8338 expect calls), `bun run typecheck` limpio, `python3 core/schemas/validate.py` pasa con fallback builtin-subset (`jsonschema` ausente; 7 valid, 5 invalid, 12 total); `alh config validate --core core` da `ok:true` findings `[]`; `alh config resolved-models --core core` reporta lock `missing` (informativo, archivo ignorado/no generado).
+- **Gate final de remediación (`dev-0086..dev-0093`, árbol final):** **577 tests pasan, 0 fallan** (`bun test`, 23 archivos, 8801 expect calls), `bun run typecheck` limpio, `python3 core/schemas/validate.py` 7 valid / 5 invalid / 0 unexpected / 12 total (fallback builtin-subset, `jsonschema` ausente), `git diff --check` limpio. No se corrieron Docker real, probes reales de providers/modelos/red ni `install-open-code` real; no se cargó ningún modelo local/pesado.
 - Gate de la remediación (`6729355`): **441 tests pasan, 0 fallan** (`bun test`, 19 archivos, 6255 expect calls), `bun run typecheck` limpio, `python3 core/schemas/validate.py` pasa con fallback builtin-subset.
 - Gate de los ajustes de workflow (`dev-0068` / `5be2acb`; mismo resultado en 0065..0068): **445 tests pasan, 0 fallan** (`bun test`, 19 archivos, 6360 expect calls), `bun run typecheck` limpio (incluye `src`, `tests`, `benchmark`), `python3 core/schemas/validate.py` pasa con fallback builtin-subset (módulo Python `jsonschema` ausente).
 - Config global reaplicada el 2026-12-20 con proyección de modelos/permisos y el 2026-12-28 con los prompts dev-0065..dev-0068 (ver §2.3); dry-run posterior `changed:false`.
@@ -669,8 +763,13 @@ adapter, brief/handoff JSON externos.
   directa de la CLI `alh` por el orquestador (usó read/shell; CLI cubierta por
   tests). Tampoco fue corrido de nuevo tras dev-0060/0061/0063/0068.
 - Evaluator A: tests directos/fake cubren snapshot, apply, integridad,
-  protección hidden, stdout y limpieza de timeout; no hubo build/run real con
-  Docker.
+  protección hidden, stdout y limpieza de timeout; el hardening de auditoría
+  dev-0086 (ownership post-order bajo caps reducidas, colisiones
+  hidden-target estructuradas, salida acotada/truncada, validaciones
+  estrictas de `baseCommit`/imagen/`container_user`, `pyproject.toml`/
+  `setup.cfg` como test-infra) también está cubierto por tests directos/fake;
+  no hubo build/run real con Docker ni se ejercitó el camino root +
+  dropped-caps/hidden-perms real.
 
 ---
 
@@ -680,6 +779,7 @@ adapter, brief/handoff JSON externos.
   (el rename opcional del directorio local sigue siendo decisión del usuario;
   el path de trabajo actual es este). Bun y TypeScript locales (devDeps);
   store en `.git/alh/`.
+- **Estado local observado por la auditoría (no modificado por dev-0086..dev-0093):** en el checkout principal del usuario `core/profiles.yaml` puede estar con `active: parallel` (los commits versionados mantienen `active: sequential`), `core/models.yaml` está dirty con cambios de Muse y existe `core/models.lock` local (ignorado por `.gitignore`). No se tocaron esos archivos; los tests de instalador/backups fueron desacoplados de `core/` mutable (dev-0090) y usan fixtures temporales, y esta rama no depende de esos valores locales.
 - OpenCode CLI 2.3.0; `@opencode/plugin` 2.0.4; `opencode debug agents
   --standalone` disponible.
 - Modelo usado en los smokes recientes: `llama/muse-glimmer-1.5` (provider
@@ -699,29 +799,37 @@ adapter, brief/handoff JSON externos.
   disponibles; no Podman. Python `jsonschema` ausente (el validator de
   schemas usa fallback builtin-subset).
 - Benchmark: Docker real del evaluador A aún no construido/ejecutado; solo
-  tests directos con runner fake y llamadas directas al entrypoint.
+  tests directos con runner fake y llamadas directas al entrypoint. El
+  hardening de auditoría dev-0086 (ownership post-order bajo caps reducidas,
+  hidden-target collisions estructuradas, output acotado, validaciones de
+  entrada) no reemplaza la validación real root/dropped-caps pendiente.
 
 ---
 
 ## 6. Pendientes (próxima sesión)
 
-1. **Instalador real (aplicado 2026-12-20 y 2026-12-28):** `~/.config/opencode/opencode.json`
-   ya tiene los `model_ref` de `core/roles.yaml`, las reglas de permisos y los
-   prompts dev-0065..dev-0068; ver §2.3. Dry-run posterior a dev-0075..dev-0078
-   (2026-12-29) con `core/profiles.yaml` activo `sequential`: `changed:false`
-   (no se escribió la config real). Si se cambia `roles.yaml`, `profiles.yaml`
-   (perfil activo/modelos) o los prompts, hay que volver a correr `alh config
-   install-open-code` en sesión nueva y con confirmación para tocar la config
-   real. `default_agent` sigue siendo `gentle-orchestrator` (decisión del
-   usuario, no cambiar sin pedido).
+1. **Instalador real (última aplicación 2026-12-20 y 2026-12-28):** `~/.config/opencode/opencode.json`
+   ya tiene los modelos proyectados de roles, las reglas de permisos y los
+   prompts dev-0065..dev-0068; ver §2.3. El dry-run posterior a
+   dev-0075..dev-0078 (2026-12-29) con `core/profiles.yaml` activo `sequential`
+   dio `changed:false` (no se escribió la config real), pero fue **antes** de
+   los cambios de auditoría y **no se ejecutó una instalación real después de
+   D-35/D-36**. Si se cambia `core/profiles.yaml` (perfil activo/modelos),
+   `core/roles.yaml` o los prompts, hay que volver a correr `alh config
+   install-open-code` en sesión nueva y con confirmación explícita para tocar
+   la config real; la recarga del modelo local es manual. `default_agent`
+   sigue siendo `gentle-orchestrator` (decisión del usuario, no cambiar sin
+   pedido).
 2. **CLI/TUI de configuración/management** según `docs/tui-spec.md`: **Roles
    TUI read-only informativo (dev-0080) y descubrimiento de modelos opción A
-   (dev-0081..dev-0084, D-36) ya implementados**: `models.lock` es cache JSON
-   v1 generado en `<coreDir>/models.lock` e ignorado (`core/models.lock` en
-   `.gitignore`; no versionado), `alh config resolved-models` es la vista
-   read-only y `alh config refresh-models [--core <dir>] [--dry-run]` es el
-   refresh explícito; refs discovered-only de providers enabled en un lock
-   válido son seleccionables/validas sin autoescribir overrides. Siguen
+   (dev-0081..dev-0084, D-36) ya implementados**, más hardening de auditoría
+   dev-0086..dev-0092 (D-37) sin resolver TODOs de producto: `models.lock` es
+   cache JSON v1 generado/ignorado (`core/models.lock` en `.gitignore`; no
+   versionado; puede existir localmente en el checkout del usuario, ver §5),
+   `alh config resolved-models` es la vista read-only y `alh config
+   refresh-models [--core <dir>] [--dry-run]` es el refresh explícito; refs
+   discovered-only de providers enabled en un lock válido son
+   seleccionables/validas sin autoescribir overrides. Siguen
    pendientes doctor/health/preflight (`TODO-TUI-02`, PV-1/PV-3; el flow
    explícito de refresh de catálogo `TODO-TUI-07` ya shipped), formato/
    provenance de override fechado, schemas completos (`TODO-15`), diff/apply
@@ -733,14 +841,22 @@ adapter, brief/handoff JSON externos.
    (`TODO-57`..`TODO-63`; los perfiles de harness ya viven en
    `core/profiles.yaml`), target/ownership (`TODO-TUI-03`), app separada
    `alh-tui` y TUI polish/dashboards. Override de tests por proyecto para el
-   gate: trabajo futuro sin formato decidido. Registro de TODO abierto; no
-   inventar decisiones ni resolverlo en docs.
+   gate: trabajo futuro sin formato decidido. No se corrieron probes reales de
+   providers/modelos/red ni `install-open-code` real; el snapshot
+   `core/catalog/go.catalog.json` se actualiza por separado con
+   `scripts/refresh-catalog.py` atómico, no por `refresh-models`. Registro de
+   TODO abierto; no inventar decisiones ni resolverlo en docs.
 3. **Evaluator A real:** validar en Docker/CI real el entrypoint root +
    `--cap-drop`/SETUID/SETGID/CHOWN, comando de gate como
-   `EVALUATOR_COMMAND_USER` no-root, protección `chown -R root:root
-   /evaluator/hidden && chmod -R go-rwx /evaluator/hidden` en task images,
-   stdout result y cleanup de timeout (TODO T08/T09/T10/T11/T30 siguen draft;
-   hoy tests directos/fake solamente).
+   `EVALUATOR_COMMAND_USER` no-root (uid/gid no cero), protección `chown -R
+   root:root /evaluator/hidden && chmod -R go-rwx /evaluator/hidden` en task
+   images, stdout result y cleanup de timeout (TODO T08/T09/T10/T11/T30 siguen
+   draft; hoy tests directos/fake solamente). El hardening dev-0086 (ownership
+   post-order compatible con caps reducidas, colisiones hidden-target como
+   `gate: fail` estructurado con `integrity_violations`, output acotado con
+   marcador, `baseCommit`/imagen/`container_user` estrictos, `pyproject.toml`/
+   `setup.cfg` como test-infra) está cubierto por tests directos/fake pero el
+   camino real root + dropped-caps sigue pendiente.
 4. **Decisiones de producto del benchmark:** D-09 (pilot) sigue abierta;
    `H-adv` sigue TODO; brazos nativos H/B1/B0/B2/B3 definidos en
    `docs/benchmark-protocol.md`; D-10 auto-compact / milestone 1.5 abierto
@@ -756,20 +872,21 @@ adapter, brief/handoff JSON externos.
    - tool selection orientado a calidad en los cinco prompts (proceso de juicio, no receta fija; permiso para tools/MCPs extra);
    - context discipline del orquestador para acotar salidas de `shell` (protocolo de medición en `dev/probes/0067-orchestrator-shell-context.md`; medición real antes/después pendiente de sesiones nuevas con los prompts ya instalados);
    - paralelismo seguro con allowed paths disjuntos (un writer por archivo/path; serializar ante solapamiento/estado compartido/duda).
-8. **Perfiles de harness secuencial/paralelo (implementados 2026-12-29, D-35; dev-0075..dev-0079):** `core/profiles.yaml` define `active` (`sequential` default) y perfiles fijos `sequential`/`parallel` con `models` rol→`model_ref` para los 10 roles (fallback a `roles.yaml`); `orchestrator_prompt_addendum` opcional apunta bajo `opencode/` (solo `parallel` usa `core/opencode/profiles/parallel-orchestrator.md` para empujar tareas más atómicas). La relación con `core/policies/profiles.yaml` sigue derivándose en la TUI del campo `profile` de los modelos locales para mostrar `local_inference`, sin duplicar hechos de memoria; D-36 (dev-0081) removió los errores/warnings de validación por combinación (`profiles.incompatible_local_profiles`, `profiles.unknown_inference_profile`), por lo que un perfil puede mezclar perfiles locales en config y la carga/recarga queda a cargo del operador. `alh config install-open-code` exige `profiles.yaml` válido, proyecta el perfil activo a los cinco `alh-*` y appendea el addendum solo si está definido; dry-run real 2026-12-29 `changed:false` (sin write real). `alh config tui` agrega Home → Profiles (lista con `(active)` y `local_inference` derivado; Profile edit con Set active y model picker por cada rol usando la lista fusionada configured+discovered-only con `[discovered]`; Preview/CAS/backup/atómico solo sobre `core/profiles.yaml`; aviso de `install-open-code` + sesión nueva + recarga local manual) y la CLI suma `config profiles`, `set-profile`, `set-profile-model`. Histórico de la decisión/investigación: el cambio 1M↔p4-256k usa archivos locales sin descarga de red pero hace stop/restart y recarga de memoria (~73-80 s medido para 1M; p4 no medido); `~/.local/state/strata/launch/ud-iq4_xs-256k.json` contenía config custom SC117 (2026-12-26), verificar antes de usar p4 oficial. No hay switch dinámico por tarea; el perfil sigue siendo al cargar y el proveedor local debe estar cargado con el perfil correspondiente por el operador.
-9. **Residuales de roles info + model discovery (implementados 2026-12-29, D-36; dev-0080..dev-0085):** Roles TUI read-only informativo y descubrimiento opción A (`models.lock` JSON v1 generado/ignorado, `resolved-models`, `refresh-models` explícito, adaptadores opencode-go/strata/llama/deepseek, TUI cache-only con Models/Providers/refresh confirmado y avisos `CLOUD PROVIDER ERROR`). Pendientes asociados: no se corrieron probes reales de modelos/providers (la verificación usa CLI/fetch/env/clock/timeouts inyectados o fake; `core/models.lock` no existe en el repo); un clone limpio necesita correr `alh config refresh-models` o cargar overrides en `core/models.yaml` para usar modelos discovered-only; el snapshot pineado `core/catalog/go.catalog.json` no se reescribe automáticamente (solo fallback de lectura); la política de refresh automático/TTL y el formato fechado de override/provenance siguen abiertos (`TODO-15`/`TODO-TUI-07` parcial), igual que doctor/health (`TODO-TUI-02`, PV-1/PV-3) y launcher/restart de inferencia local (`TODO-57`..`TODO-63`).
+8. **Perfiles de harness secuencial/paralelo (implementados 2026-12-29, D-35; dev-0075..dev-0079):** `core/profiles.yaml` define `active` (`sequential` default) y perfiles fijos `sequential`/`parallel` con `models` rol→`model_ref` para los 10 roles (fallback a `roles.yaml`); `orchestrator_prompt_addendum` opcional apunta bajo `opencode/` (solo `parallel` usa `core/opencode/profiles/parallel-orchestrator.md` para empujar tareas más atómicas). La relación con `core/policies/profiles.yaml` sigue derivándose en la TUI del campo `profile` de los modelos locales para mostrar `local_inference`, sin duplicar hechos de memoria; D-36 (dev-0081) removió los errores/warnings de validación por combinación (`profiles.incompatible_local_profiles`, `profiles.unknown_inference_profile`), por lo que un perfil puede mezclar perfiles locales en config y la carga/recarga queda a cargo del operador. `alh config install-open-code` exige `profiles.yaml` válido, proyecta el perfil activo a los cinco `alh-*` y appendea el addendum solo si está definido; dry-run real 2026-12-29 `changed:false` (sin write real; previo a la auditoría; no hubo instalación real posterior). `alh config tui` agrega Home → Profiles (lista con `(active)` y `local_inference` derivado; Profile edit con Set active y model picker por cada rol usando la lista fusionada (configurados, incluidos providers disabled/unknown, + discovered-only de providers enabled en lock válido) con `[discovered]`; Preview/CAS/backup/atómico solo sobre `core/profiles.yaml`; aviso de `install-open-code` + sesión nueva + recarga local manual) y la CLI suma `config profiles`, `set-profile`, `set-profile-model`. Histórico de la decisión/investigación: el cambio 1M↔p4-256k usa archivos locales sin descarga de red pero hace stop/restart y recarga de memoria (~73-80 s medido para 1M; p4 no medido); `~/.local/state/strata/launch/ud-iq4_xs-256k.json` contenía config custom SC117 (2026-12-26), verificar antes de usar p4 oficial. No hay switch dinámico por tarea; el perfil sigue siendo al cargar y el proveedor local debe estar cargado con el perfil correspondiente por el operador.
+9. **Residuales de roles info + model discovery (implementados 2026-12-29, D-36; dev-0080..dev-0085; hardening dev-0088..dev-0091):** Roles TUI read-only informativo y descubrimiento opción A (`models.lock` JSON v1 generado/ignorado, `resolved-models`, `refresh-models` explícito, adaptadores opencode-go/strata/llama/deepseek, TUI cache-only con Models/Providers/refresh confirmado y avisos `CLOUD PROVIDER ERROR`). Pendientes asociados: no se corrieron probes reales de modelos/providers (la verificación usa CLI/fetch/env/clock/timeouts inyectados o fake; en el commit versionado `core/models.lock` no está, aunque la auditoría observó uno local ignorado en el checkout del usuario, ver §5); un clone limpio necesita correr `alh config refresh-models` o cargar overrides en `core/models.yaml` para usar modelos discovered-only; el snapshot pineado `core/catalog/go.catalog.json` no se reescribe automáticamente en refresh (solo fallback de lectura; `scripts/refresh-catalog.py` es un refresh atómico separado); la política de refresh automático/TTL y el formato fechado de override/provenance siguen abiertos (`TODO-15`/`TODO-TUI-07` parcial), igual que doctor/health (`TODO-TUI-02`, PV-1/PV-3) y launcher/restart de inferencia local (`TODO-57`..`TODO-63`).
+10. **Residual aceptado de auditoría (n-3):** la carrera angosta de lock de proyecto sin `owner.json` falla cerrado con `ENOENT` y no rompe exclusión mutua; se aceptó sin cambio de código y está documentada en `dev/tasks/0087-execution-audit-fixes.md`. No requiere decisión de producto.
 
 ---
 
 ## 7. Archivos
 
 - `README.md` — overview actual, comandos y mapa de ramas.
-- `docs/OPEN-DECISIONS.md` — decisiones (D-30/D-31/D-32/D-33/D-34/D-35/D-36
+- `docs/OPEN-DECISIONS.md` — decisiones (D-30/D-31/D-32/D-33/D-34/D-35/D-36/D-37
   actuales; historia previa).
 - `docs/NEXT-SESSION.md` — este handoff.
 - `docs/tui-spec.md` — spec draft de la rama de configuración/management
   (`alh-tui` / `alh config`, TUI MVP + roles read-only + model discovery
-  shipped, registro TODO/ASSUMPTION actualizado).
+  shipped + hardening dev-0086..dev-0092/D-37, registro TODO/ASSUMPTION actualizado).
 - `docs/driver-design.md`, `docs/fsm-spec.md`, `docs/runtime-spec.md` —
   históricos pre-D-30 con banner de estado.
 - `core/opencode/*.md` — prompts nativos de agentes (input no confiable,
@@ -790,40 +907,59 @@ adapter, brief/handoff JSON externos.
 - `src/config/models-lock.ts` — lector del cache `<coreDir>/models.lock`
   (JSON v1; estados `missing`/`ok`/`stale` 7d/`corrupt`/`unreadable`
   informativos), serializador y resolver puro configured+discovered con
-  precedencia por campo y provenance.
+  precedencia por campo y provenance; actualización atómica resuelve symlink
+  por `canonicalTargetPath` (audit dev-0088/n-6) y exports muertos limpiados
+  (dev-0092).
 - `src/config/model-discovery.ts` — refresh explícito `refresh-models` con
-  escritura atómica, sanitización de errores y adaptadores `opencode-go`
-  (CLI + catálogo/snapshot), `strata` direct-only (observaciones físicas),
-  `llama` (`/v1/models` sleeping) y `deepseek` (env auth en memoria).
+  escritura atómica, sanitización de errores, validación de
+  `discovery.catalog.url`/snapshot path (audit dev-0088/M-4) y adaptadores
+  `opencode-go` (CLI + catálogo/snapshot), `strata` direct-only (observaciones
+  físicas), `llama` (`/v1/models` sleeping) y `deepseek` (env auth en memoria);
+  exports muertos limpiados (dev-0092).
 - `src/config/{backups,restore,atomic}.ts` — store externo de backups
-  (`$XDG_STATE_HOME/alh/backups`), listado/restore validado y escrituras
-  atómicas durables preservando modo/symlink.
+  (`$XDG_STATE_HOME/alh/backups`), listado/restore validado (restore `--config`
+  JSON/JSONC vía `Bun.JSONC.parse`, bytes exactos; dev-0088/M-3) y escrituras
+  atómicas durables preservando modo/symlink con modo inicial restrictivo de
+  temporales (`mode & 0o600`; dev-0088/m-3).
 - `src/config/tui/{input,renderer,app,runner,index}.ts` — TUI de config
   interactiva (`alh config tui`): raw mode/alternate screen, parser ESC con
-  estado, renderer ANSI seguro, CAS de preview, señales, windowing; Roles
-  read-only, Models/Providers con cache merged + refresh confirmado inyectable.
+  estado y límites/abort de OSC (dev-0089; ver `input.ts`), renderer ANSI
+  seguro, CAS de preview, señales, windowing en Home/Roles/Edit; Roles
+  read-only con tier faltante `(none)` y cabecera acotada (dev-0089), Models/
+  Providers con cache merged + refresh confirmado inyectable (pending ignora
+  teclas salvo `q`/Ctrl-C, ambas salen).
 - `core/models.lock` — cache generado JSON v1 de discovery (ignorado vía
-  `core/models.lock` en `.gitignore`; no versionado; ausente en este worktree).
+  `core/models.lock` en `.gitignore`; no versionado; ausente en este worktree,
+  pero puede existir localmente ignorado en el checkout del usuario, ver §5).
 - `src/cli.ts`, `src/cli/*.ts` — CLI de ejecución + comando `config`
   (`src/cli/config.ts`, `src/cli/usage.ts`), incluido dispatch/check TTY de
   `config tui` y backups.
 - `src/ledger/`, `src/gate/`, `src/artifacts/`, `src/landing/`, `src/store/` —
-  ledger v2 con lock/fsync/ciclo de vida, gate/seal v2 + env/hashing, artifacts
-  verificados, landing/publish encadenados, store.
+  ledger v2 con lock/fsync/ciclo de vida, gate/seal v2 + env/hashing
+  (process group detached/SIGKILL y args finales vacíos; dev-0087), artifacts
+  verificados (metadata/sidecar/`created_at` validados), landing/publish
+  encadenados (`baseCommit` a OID completo antes de side effects), store.
 - `core/schemas/*`, `core/charters/*` (referencia legacy), `core/*.yaml`
   (incluye provider `llama` en `core/providers.yaml` y modelo
   `llama/muse-glimmer-1.5` en `core/models.yaml` con notas `PV-3`/`MD-5`;
   `core/providers.yaml` suma `opencode-go.discovery.catalog` con url/snapshot
   y `strata.discovery.direct_only: true`), `core/policies/*`,
-  `core/catalog/go.catalog.json`.
+  `core/catalog/go.catalog.json`, `core/schemas/validate.py` (preflight de
+  todos los schemas y `$`→`\Z` en fallback; dev-0091). `scripts/refresh-catalog.py`
+  — refresh atómico UTF-8 del snapshot con `--check` seguro (dev-0091/M-7).
 - `benchmark/evaluator/README.md`, `benchmark/evaluator/{snapshot,run}.ts`,
   `benchmark/evaluator/container/{evaluate.ts,Dockerfile}` — Evaluator A
-  draft con endurecimiento C-02; `benchmark/metrics-spec.md`;
+  draft con endurecimiento C-02 y hardening de auditoría dev-0086 (ownership
+  post-order bajo caps reducidas, hidden-target collisions estructuradas,
+  output acotado/truncado con marcador, validaciones estrictas de
+  `baseCommit`/imagen/`container_user`, `pyproject.toml`/`setup.cfg`
+  test-infra); `benchmark/metrics-spec.md`;
   `docs/benchmark-protocol.md` (brazos nativos post-D-30).
-- `dev/README.md` — flujo de dogfooding nativo; `dev/tasks/`;
-  `dev/probes/0046-native-alh-smoke.md`;
+- `dev/README.md` — flujo de dogfooding nativo; `dev/tasks/` incluye
+  `0086-evaluator-audit-fixes.md`..`0092-dead-code-cleanup.md` y
+  `0093-docs-audit-closure.md`; `dev/probes/0046-native-alh-smoke.md`;
   `dev/probes/0067-orchestrator-shell-context.md`.
-- `tests/` — 541 tests en 23 archivos (8338 expect calls; incluye
+- `tests/` — 577 tests en 23 archivos (8801 expect calls; incluye
   `tests/config-cli.test.ts`, `tests/config-tui.test.ts`,
   `tests/config-backups.test.ts`, `tests/config-validation.test.ts`,
   `tests/config-yaml-edge.test.ts`, `tests/models-lock.test.ts`,
@@ -848,9 +984,21 @@ adapter, brief/handoff JSON externos.
   tiene los modelos proyectados (`alh-orchestrator`/`alh-architect` →
   deepseek; builder/verifier/researcher → Strata local), permisos y prompts
   dev-0065..dev-0068; backup externo por cada aplicación y dry-run posterior
-  `changed:false`. Si se editan roles o prompts, hay que reinstalar en sesión
-  nueva; ojo con los defaults que apuntan a modelos locales (Strata) y con la
-  RAM si se usan.
+  `changed:false`. **No se ejecutó una instalación real después de D-35/D-36
+  ni en la auditoría**; el dry-run de 2026-12-29 (seed sequential) fue previo
+  a los cambios de auditoría. Si se editan perfiles, roles o prompts, hay que
+  reinstalar en sesión nueva con confirmación explícita y recargar el modelo
+  local manualmente; ojo con los defaults que apuntan a modelos locales
+  (Strata 1m/p4-256k) y con la RAM si se usan.
+- **Residual de auditoría (dev-0086..dev-0093):** el evaluador real en Docker
+  sigue sin verificarse, sobre todo el camino root + `--cap-drop ALL` +
+  SETUID/SETGID/CHOWN con ownership post-order y hidden-source permissions
+  (tests directos/fake solamente); la TUI/parser OSC/escapes acotados está
+  cubierta por tests de app/parser, no por PTY automatizado exhaustivo ni
+  todas las variantes de teclado/SO; n-3 (lock sin `owner.json`) falla cerrado
+  con `ENOENT` sin romper exclusión mutua y queda aceptado. No se modificaron
+  los archivos locales del usuario ni se cargó ningún modelo local/pesado; no
+  hubo probes reales de red/providers/modelos ni `install-open-code` real.
 - **Medición de context discipline pendiente:** el protocolo quedó en
   `dev/probes/0067-orchestrator-shell-context.md`; los prompts nuevos ya están
   instalados, pero la comparación real antes/después (share de salidas `shell`
@@ -860,8 +1008,8 @@ adapter, brief/handoff JSON externos.
   serializar.
 - El smoke nativo (previo a la remediación) no cubrió clarify/`question`,
   land/publish ni invocación directa de la CLI `alh` por el orquestador; la
-  CLI está cubierta por tests. Hace falta re-smoke tras dev-0060/0061/0063 y
-  dev-0065..dev-0068.
+  CLI está cubierta por tests. Hace falta re-smoke tras dev-0060/0061/0063,
+  dev-0065..dev-0068 y la remediación final dev-0086..dev-0093.
 - Modelo GPU-only: correr un worker a la vez; cuidado con memoria local.
 - Benchmark: muestra chica, no rankear con 6 tareas/1 seed; juez
   independiente; oráculo de clarify; brazo H nativo sin driver/FSM/contadores
@@ -875,24 +1023,32 @@ adapter, brief/handoff JSON externos.
   es cache generado e ignorado (`core/models.lock` en `.gitignore`), no
   versionado: un clone limpio no lo tiene y las refs discovered-only fallan
   como unknown hasta correr `alh config refresh-models` o cargar overrides en
-  `core/models.yaml`. En este cierre no se corrieron probes reales de
-  providers/modelos (los tests usan CLI/fetch/env/clock/timeouts inyectados o
-  fake); el refresh no carga/descarga modelos ni reescribe
-  `core/catalog/go.catalog.json`. El override de tests por proyecto para el
-  gate es futuro. Editar `roles.yaml` no reescribe agentes instalados hasta
-  reinstalar `install-open-code`.
+  `core/models.yaml` (el checkout local del usuario puede tener un
+  `core/models.lock` ignorado; ver §5). En este cierre no se corrieron probes
+  reales de providers/modelos (los tests usan CLI/fetch/env/clock/timeouts
+  inyectados o fake); el refresh no carga/descarga modelos ni reescribe
+  `core/catalog/go.catalog.json` (se actualiza por separado con
+  `scripts/refresh-catalog.py` atómico). El override de tests por proyecto
+  para el gate es futuro. Editar `roles.yaml`/`profiles.yaml` no reescribe
+  agentes instalados hasta reinstalar `install-open-code`.
 - TUI requiere TTY; sin TTY falla exit 1 sin escape. La edición de Models usa
   solo selectores; preview aplica con CAS sobre `beforeSha256` y rechaza
   archivos cambiados sin write/backup; señales/parser/windowing/render se
   cubren por tests de app/fake-stream y smokes PTY manuales limitados, no por
   PTY automatizado exhaustivo. Roles es read-only (no hay ciclo de tier ni
-  edición de roles en la TUI); un tier inválido almacenado se muestra crudo en
-  la lista. Abrir/navegar la TUI es cache-only; solo `Refresh models from
-  providers`/`Check providers` confirmados ejecutan discovery (inyectable).
-- Limitaciones aceptadas del gate: timeout con `spawnSync` puede matar solo al
-  hijo directo y sella `invalid`; `sealGate` aún escribe el JSON con write
+  edición de roles en la TUI); tier faltante/vacío muestra `(none)` (nunca
+  `lead`) y un tier inválido almacenado se muestra crudo en la lista. Pending
+  refresh ignora teclas salvo `q`/Ctrl-C; OSC/escapes incompletos se
+  abortan/acotan (dev-0089) y están cubiertos por tests de app/parser, no por
+  todas las variantes de teclado/SO. Abrir/navegar la TUI es cache-only; solo
+  `Refresh models from providers`/`Check providers` confirmados ejecutan
+  discovery (inyectable).
+- Limitaciones aceptadas del gate: el timeout corre en process group detached
+  y mata el grupo con `SIGKILL` antes de cerrar log/re-hashear (M-1, corregido
+  en dev-0087), sellando `invalid`; `sealGate` aún escribe el JSON con write
   plano (no temp+rename+fsync); los gate refs se acumulan por árbol sin
-  eviction (futuro `alh gc`).
+  eviction (futuro `alh gc`); el GC/retención de backups sigue abierto
+  (`TODO-TUI-04`).
 - Provider `llama` tiene health/preflight `PV-3` TODO (`/props` devolvió
   `n_ctx: 0` sleeping; hechos por modelo desde `/v1/models`); en
   `llama/muse-glimmer-1.5`, `limits.output`, `json` y `reasoning` quedan
@@ -900,4 +1056,6 @@ adapter, brief/handoff JSON externos.
   se cargó/llamó ningún modelo local; GPU-only, un worker a la vez.
 - `python3 core/schemas/validate.py` valida con fallback builtin-subset porque
   el módulo Python `jsonschema` no está instalado (no aplica `format` ni
-  keywords no soportados); instalar `jsonschema` para validación completa.
+  keywords no soportados); ambos caminos preflight-parsean todos los schemas
+  (incluido `decisions.v1.json`) y el fallback traduce `$`→`\Z` (dev-0091);
+  instalar `jsonschema` para validación completa.

@@ -2,10 +2,14 @@
 
 This directory is the harness-neutral core. It has no imports from OpenCode or any other runtime.
 
-> **Native execution note (D-30/D-31/D-33/D-34):** native OpenCode execution prompts
-> live in `core/opencode/*.md`. `alh config install-open-code` reads them plus
-> `core/roles.yaml` and installs the five `alh-*` agents with projected role
-> `model` values, hardened V2 permission rules, and JSONC parsing. Run evidence
+> **Native execution note (D-30/D-31/D-33/D-34/D-35/D-36/D-37):** native OpenCode execution prompts
+> live in `core/opencode/*.md` (plus the optional parallel-profile addendum
+> `core/opencode/profiles/parallel-orchestrator.md`). `alh config install-open-code`
+> reads them plus `core/roles.yaml` and `core/profiles.yaml` (both required,
+> fail-closed) and installs the five `alh-*` agents with `model` projected from
+> the active profile `models.<role>` (fallback to the homonymous role
+> `model_ref`), the optional active-profile addendum, hardened V2 permission
+> rules, and JSONC parsing. Run evidence
 > is produced and verified by the native `alh` CLI (ledger v2, GateSeal v2,
 > ArtifactStore, land/publish); there is no external driver or FSM.
 > `core/charters/*.md` and the older brief/handoff/decisions schemas are legacy
@@ -21,8 +25,12 @@ core/
     verifier.md
     researcher.md
     architect.md
-  roles.yaml        # role catalog + tier/model_ref (installer projection source)
+    profiles/
+      parallel-orchestrator.md # optional parallel-profile orchestrator addendum
+  roles.yaml        # role catalog + tier/model_ref (projection fallback)
+  profiles.yaml     # harness profiles (sequential/parallel): active, per-role models, addendum
   models.yaml       # model facts/overrides/fallbacks
+  models.lock       # generated discovery cache (gitignored; not checked in)
   providers.yaml    # provider registry/selection policy
   catalog/
     go.catalog.json # pinned model catalog snapshot

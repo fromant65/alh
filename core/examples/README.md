@@ -50,11 +50,13 @@ python3 core/schemas/validate.py
 python3 core/schemas/validate.py --json
 ```
 
-The validator loads `task-brief.v1.1.json` and `handoff.v1.1.json`, resolves
-relative `$ref` values against `core/schemas`, validates every example, prints
-PASS/FAIL, and exits nonzero if an expected pass fails, an expected failure
-passes, or a failure does not contain the intended reason. `--json` emits the
-same results as a machine-readable object.
+Both validator paths first parse every `*.json` schema file in the schema
+directory (including `decisions.v1.json`) and fail clearly if any is malformed.
+The validator then loads `task-brief.v1.1.json` and `handoff.v1.1.json`,
+resolves relative `$ref` values against `core/schemas`, validates every
+example, prints PASS/FAIL, and exits nonzero if an expected pass fails, an
+expected failure passes, or a failure does not contain the intended reason.
+`--json` emits the same results as a machine-readable object.
 
 ### Dependency status
 
@@ -63,12 +65,15 @@ was not installed for this work. The validator therefore uses its built-in
 subset validator, covering the keywords present in these schemas (`type`,
 `required`, `properties`, `additionalProperties`, `enum`, `const`, `pattern`,
 lengths, `minimum`, `minItems`, `items`, `allOf`, `if`/`then`, and relative
-`$ref`). It does not enforce `format` (matching `jsonschema`'s default annotation
+`$ref`). The fallback translates unescaped `$` anchors outside character
+classes to `\Z`, matching ECMA-262 end-of-string semantics (so a trailing
+newline is rejected), while preserving escaped dollars and character classes.
+It does not enforce `format` (matching `jsonschema`'s default annotation
 behavior) and is not a general Draft 2020-12 implementation. Full schema
 validation requires `jsonschema`; when it is importable, the validator uses it
 and a local `referencing` registry instead of the fallback.
 
-Current result (2026-12-14):
+Current result (2026-12-29):
 
 ```text
 Summary: 7 valid, 5 invalid, 0 unexpected, 12 total
@@ -86,7 +91,7 @@ invalid/bad-tree-hash.json: $.changes.tree_hash: '9c4d3a7e5b1f0c2d8e6a4b3f7c9d1e
 
 ## Schema observations
 
-These are observations only; no schema or charter was modified.
+These are observations only; no schema was modified.
 
 - `constraint_epoch` cannot express staleness by itself. The driver must compare
   the handoff epoch with the accepted brief epoch.
@@ -96,10 +101,10 @@ These are observations only; no schema or charter was modified.
 - `handoff.v1.1.json` does not restrict role-specific payloads to the matching
   role and does not require `status` and `verdict` to agree (for example,
   `status: done` with `verdict: blocked` validates). Those are semantic checks.
-- `tdd.status: skipped` does not require `reason`, although the Builder charter
-  says an exception must be documented and approved.
-- The Verifier brief has no dedicated sealed-gate reference field; this example
-  carries the gate log in `artifacts`. The charter requires the verifier to
-  check sealed gate evidence, so the convention should be explicit.
+- `handoff.v1.1.json` conditionally requires `tdd.reason` when `tdd.status` is
+  `skipped`, matching the Builder charter's requirement that an exception be
+  documented and approved.
+- `task-brief.v1.1.json` defines `gate_ref` and `gate_command_id` and requires
+  them in the Verifier branch; `verifier-brief.valid.json` includes both.
 - `decisions.v1.json` exposes only `$defs` and has no root schema. The validator
   does not exercise decision payloads; none were assigned.

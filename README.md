@@ -2,7 +2,7 @@
 
 `alh` is a native OpenCode coding harness (D-30/D-31; audit remediation D-33;
 native workflow adjustments D-34; harness profiles D-35; read-only roles info
-and model discovery D-36): agents coordinate and implement work inside
+and model discovery D-36; final audit remediation D-37): agents coordinate and implement work inside
 OpenCode, while a deterministic CLI records run evidence (ledger, sealed
 gates, artifacts, landing).
 
@@ -68,7 +68,13 @@ Two separate branches plus the benchmark:
     `--allow-env`/`ALH_GATE_ENV_ALLOW`; every passed value is hashed and no
     secrets are inherited by default. `testFilesHash` covers common
     multi-language test dirs/patterns; `lockfilesHash` covers all root/nested
-    known lockfiles; `env_hash` includes detected toolchain versions. `land`
+    known lockfiles; `env_hash` includes detected toolchain versions. `gate
+    run` executes the command in a detached process group and kills the whole
+    group with `SIGKILL` on timeout/best-effort cleanup; timeout, signal, or
+    spawn failure seals `invalid`. `gate verify` wraps repository/hash
+    computations so missing trees return structured `valid: false` JSON.
+    `land` rejects option-like `baseCommit` values, resolves them to a full
+    commit OID via `--end-of-options` before lock/worktree side effects, and
     verifies the v2 seal chain against the pinned tree, hashes, ArtifactStore
     and run `gate_sealed` event, enforces strict `taskId`, updates
     `refs/alh/landing/<task>` only after success, stores unique post-gate
@@ -110,7 +116,10 @@ Two separate branches plus the benchmark:
     2026-12-20 and again on 2026-12-28 to project the dev-0065..dev-0068
     prompt/workflow adjustments (backup in the external store); the read-only
     dry-run after dev-0075..dev-0078 (2026-12-29) reports `changed:false`, so no
-    real config write was needed. Agents carry projected models
+    real config write was needed. No real install/re-apply has been performed
+    after D-35/D-36; changing the active profile, models, roles, or prompts
+    still requires `install-open-code` in a new session with explicit
+    confirmation. Agents carry projected models
     (`alh-orchestrator`/`alh-architect` → `opencode-go/deepseek-v4.1-flash`;
     builder/verifier/researcher → `strata/strata-qwen4-1m` in sequential) and
     hardened permissions; `default_agent` remains `gentle-orchestrator`.
@@ -123,13 +132,16 @@ Two separate branches plus the benchmark:
     free-text input fields anywhere in the TUI. Screens: Home (core dir,
     validation summary, menu Roles/Models/Profiles/Providers/Validate), Roles
     (strictly read-only informational, D-36: active profile from
-    `core/profiles.yaml`, all 10 catalog roles with tier/active markers,
-    effective model `profile models[role] ?? roles.yaml model_ref`, and
-    purpose description; missing/invalid active profiles show raw/`unknown`
-    without crashing and validation findings stay in Validate; no role edit
-    screen/model picker/tier cycle/active toggle/staged edits), Models
-    (lock status line `models.lock: <status> — <info>`; merged configured and
-    enabled-provider discovered models with `[override]`/`[discovered]`/
+    `core/profiles.yaml`, all 10 catalog roles with tier/active markers
+    (missing/empty tier renders `(none)`, never a fabricated `lead`; invalid
+    stored tiers stay raw), effective model `profile models[role] ?? roles.yaml
+    model_ref`, and purpose description; missing/invalid active profiles show
+    raw/`unknown` without crashing and validation findings stay in Validate;
+    no role edit screen/model picker/tier cycle/active toggle/staged edits),
+    Models (lock status line `models.lock: <status> — <info>`; merged model
+    list: configured entries in file order (including configured entries from
+    disabled providers) then discovered-only entries from enabled providers in
+    a valid lock sorted by canonical id, with `[override]`/`[discovered]`/
     `[override+discovered]` markers; configured models keep Model edit with
     Compaction single-choice picker and Fallbacks ordered checklist,
     discovered-only models open a read-only detail with origin, provider,
@@ -146,7 +158,8 @@ Two separate branches plus the benchmark:
     enabled cloud providers `opencode-go`/`deepseek` in error/partial/auth
     failure show an error-styled `CLOUD PROVIDER ERROR <id>: ...` notice and
     refresh status echo, while skipped/disabled cloud is not an error and
-    local errors stay distinct), shared Preview (unified diff, scrolling,
+    local errors stay distinct; pending refresh ignores keys other than
+    `q`/Ctrl-C, both quit), shared Preview (unified diff, scrolling,
     warnings), Validate (findings), and an Error screen (Error → Validate →
     Esc returns to Error). Roles remain manageable through the CLI (`config
     roles`, `set-role`); `core/roles.yaml` remains the role catalog/metadata
@@ -156,9 +169,11 @@ Two separate branches plus the benchmark:
     selectable profile keys follow in file order (current core:
     `unprofiled`, `1m`, `p4-256k`; `seq-256k` excluded), merged with distinct
     non-empty model `compaction` values and the current staged value and marked
-    `(current)`. The Fallbacks checklist lists all merged enabled models
-    (configured order, then discovered-only from a valid lock) except the model
-    itself, marking discovered-only entries `[discovered]`, with `[ ] <id>` for
+    `(current)`. The Fallbacks checklist lists all merged models (configured
+    entries in file order, including configured entries from disabled
+    providers, then discovered-only entries from enabled providers in a valid
+    lock) except the model itself, marking discovered-only entries
+    `[discovered]`, with `[ ] <id>` for
     unselected and `[<n>] <id>` (1-based staged position) for selected; Space
     toggles/renumbers, Enter accepts the staged list, Esc cancels without
     changing. Empty fallbacks are valid and settable (an empty checklist
@@ -168,9 +183,12 @@ Two separate branches plus the benchmark:
     (`expectedBeforeSha256`): if the target changed since preview, the apply is
     rejected without write/backup and the preview is pruned.
     SIGINT/SIGTERM/SIGHUP restore the terminal and clean listeners; the stateful
-    ESC parser buffers split escape sequences with a 25ms lone-ESC timeout;
-    Home/Edit screens window small terminals; an invalid stored role tier is
-    shown raw in the read-only Roles list; the renderer sanitizes control/ESC
+    ESC parser buffers split escape sequences with a 25ms lone-ESC timeout,
+    bounds pending input, and aborts unterminated OSC on C0 controls other
+    than BEL/ESC (so Ctrl-C is delivered); Home/Roles/Edit screens window
+    small terminals; missing/empty role tier renders `(none)` (not a
+    fabricated `lead`) and invalid stored tiers are shown raw in the read-only
+    Roles list; the renderer sanitizes control/ESC
     bytes and accounts for wide/combining character widths. Terminal
     state/cursor/raw mode is restored on all paths; non-TTY errors with exit 1
     and no escape output;
@@ -180,11 +198,12 @@ Two separate branches plus the benchmark:
     overrides/facts/curation). Lock states `missing`/`ok`/`stale` (7-day
     threshold based on provider `fetched_at`, fallback `generated_at`,
     informational)/`corrupt`/`unreadable` are informational only and never
-    validation findings or TUI errors. A valid lock for enabled providers is
-    merged with configured models (configured entries first in file order,
-    discovered-only sorted by canonical id; disabled/unknown providers
-    excluded); discovered-only models are selectable in Profiles and are valid
-    refs without auto-writing `models.yaml` overrides. Per-field fact
+    validation findings or TUI errors. A valid lock's enabled-provider
+    discovered entries are merged after configured entries in file order
+    (configured entries are kept even when their provider is disabled/unknown;
+    discovered-only entries from disabled/unknown providers are excluded),
+    sorted by canonical id; discovered-only models are selectable in Profiles
+    and are valid refs without auto-writing `models.yaml` overrides. Per-field fact
     precedence: configured `override` > lock `provider_catalog`/`snapshot` >
     legacy configured group > `unknown`; discovered-only models inherit
     locality/data_class from provider policy, take display name from lock else
@@ -201,10 +220,12 @@ Two separate branches plus the benchmark:
     `ok:false` on provider errors (usage/IO/parse errors exit 1). Adapters:
     `opencode-go` runs configured CLI `opencode models` (argv without shell,
     ~10 s timeout, kills timed-out children, `opencode-go/` prefix filter,
-    dedupe/sort) plus public catalog `discovery.catalog.url` with pinned
-    snapshot fallback (`catalog/go.catalog.json`, `source: snapshot`; partial
-    catalog info on live failure, still-listed CLI models without facts if both
-    fail); `strata` uses `discovery.direct_only: true` to query only
+    dedupe/sort) plus public catalog `discovery.catalog.url` (validated as
+    HTTP(S) without embedded credentials) with pinned snapshot fallback
+    (`discovery.catalog.snapshot`, confined inside core — no absolute/NUL/
+    traversal/symlink escape; `catalog/go.catalog.json`, `source: snapshot`;
+    partial catalog info on live failure, still-listed CLI models without
+    facts if both fail); `strata` uses `discovery.direct_only: true` to query only
     `direct_urls` (`:8080`), never `base_url`/origin proxy `:8090`, `/props`,
     `/metrics`, or model load, storing `/v1/models` IDs as physical engine
     `observations` in the lock (never selectable `models` or synthesized
@@ -215,7 +236,10 @@ Two separate branches plus the benchmark:
     `capabilities.vision` (never `/props`); `deepseek` is skipped when disabled
     (no env reads/requests), and when enabled reads `auth.key_env` in memory
     only, reports sanitized `auth_missing`/`auth_failed` for missing env or
-    401/403, and lists IDs with unknown facts.
+    401/403, and lists IDs with unknown facts. The pinned snapshot
+    `core/catalog/go.catalog.json` is refreshed separately by atomic UTF-8
+    `scripts/refresh-catalog.py` (`--check` rejects corrupt/non-object
+    snapshots with exit 1); `refresh-models` does not rewrite it.
   - read-only JSON: `alh config roles|models|providers|profiles|resolved-models
     [--core <dir>]` (`models` stays raw YAML; `resolved-models` prints the
     merged configured + valid-lock view with lock state and provenance);
@@ -258,7 +282,8 @@ Two separate branches plus the benchmark:
     support `--dry-run` (no write/backup), reject duplicate flags, accept
     `--flag=value` and `--`-leading values via lookahead unless the token is a
     known option/terminator, and write atomically (temp + fsync + rename + dir
-    fsync) preserving file mode and symlink targets. Backups live outside the
+    fsync) preserving file mode and symlink targets; temp files open at a
+    restrictive `mode & 0o600` before the exact final mode is applied. Backups live outside the
     repo in `$XDG_STATE_HOME/alh/backups` (default
     `~/.local/state/alh/backups`), keyed by canonical target path, with
     collision-safe ids, JSON sidecar metadata, and original bytes/mode;
@@ -274,7 +299,8 @@ Two separate branches plus the benchmark:
     targets by default or all backups with `--all`; `alh config backups restore
     <id> [--core <dir> | --config <path>] [--dry-run] [--no-backup]` validates
     the restored candidate (semantic cross-validation for core files; valid
-    JSON object for the OpenCode config), shows a unified diff for core files
+    JSON/JSONC object via `Bun.JSONC.parse` for the OpenCode config, restored
+    byte-for-byte), shows a unified diff for core files
     (JSON config contents/diff are suppressed), creates a safety backup unless
     `--no-backup`, preserves/restores mode, and rejects corrupt, traversing, or
     scope-mismatched backups;
@@ -300,8 +326,13 @@ Two separate branches plus the benchmark:
 - **Benchmark/evaluator (separate):** `benchmark/evaluator/README.md`
   (Evaluator A draft with integrity baseline, hidden-source protection,
   non-root gate commands, stdout results without `/output`, timeout cleanup,
-  bounded tmpfs, symlink-preserving copy and snapshot exclusions; tests are
-  direct/fake only, no real Docker build/run yet) and
+  bounded tmpfs, symlink-preserving copy and snapshot exclusions; audit
+  hardening dev-0086: post-order workspace ownership under dropped caps,
+  structured `gate: fail` + `integrity_violations` for hidden-target
+  collisions, bounded/truncated command output with marker, stricter
+  `baseCommit`/image/`container_user` validation, and
+  `pyproject.toml`/`setup.cfg` test-infra coverage; tests are direct/fake
+  only, no real Docker build/run yet) and
   `docs/benchmark-protocol.md` (native H/B1/B0/B2/B3 arms post-D-30).
 
 The legacy external driver, FSM, Go Orchestrator, adapter, and brief are
@@ -335,9 +366,10 @@ leading `~` expanded). Read-only commands print the parsed YAML document or
 validation result without normalization. Mutations return JSON
 `{changed, file, dryRun, diff, beforeSha256, afterSha256, backupPath?, warnings?}`
 with a unified diff; usage/runtime errors go to stderr with exit 1 and do not
-write or back up; unknown `config`/`backups` subcommands exit 2 with usage;
-duplicate flags are rejected. The suite has 541 tests across 23 files
-(8338 expect calls), including `tests/config-cli.test.ts`,
+write or back up; unknown `config`/`backups` subcommands (and `config backups`
+with no subcommand) exit 2 with usage; duplicate flags are rejected. The suite
+has 577 tests across 23 files (8801 expect calls), including
+`tests/config-cli.test.ts`,
 `tests/config-tui.test.ts`, `tests/config-backups.test.ts`,
 `tests/config-validation.test.ts`, `tests/models-lock.test.ts`,
 `tests/model-discovery.test.ts`, `tests/model-discovery-http.test.ts`,
@@ -345,7 +377,10 @@ duplicate flags are rejected. The suite has 541 tests across 23 files
 `tests/opencode-install.test.ts`.
 
 `python3 core/schemas/validate.py` passes with its builtin-subset fallback
-when the Python `jsonschema` module is not installed.
+when the Python `jsonschema` module is not installed (7 valid, 5 invalid,
+0 unexpected, 12 total); both paths preflight every schema JSON file
+(including `decisions.v1.json`), and the fallback translates ECMA-262 `$`
+anchors to `\Z` so trailing newlines are rejected.
 
 Execution CLI examples:
 
@@ -387,7 +422,8 @@ driver, or counters.
 - `docs/NEXT-SESSION.md` — current handoff.
 - `docs/OPEN-DECISIONS.md` — decision log (D-30/D-31/D-32/D-33 architecture,
   audit remediation, D-34 native workflow adjustments, D-35 harness profiles,
-  and D-36 read-only Roles info + model discovery option A).
+  D-36 read-only Roles info + model discovery option A, and D-37 final audit
+  remediation closure).
 - `docs/tui-spec.md` — management/configuration TUI spec (draft; config TUI MVP
   and model discovery shipped, registry/TODO updated).
 - `benchmark/evaluator/README.md` — Evaluator A draft.

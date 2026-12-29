@@ -593,6 +593,24 @@ describe("profiles validation", () => {
     expect(valid.findings).toEqual([]);
   });
 
+  test("accepts multi-session orchestrator prompt_addenda path", () => {
+    const dir = makeCoreFixture();
+    mkdirSync(path.join(dir, "opencode", "profiles"), { recursive: true });
+    writeText(
+      dir,
+      "opencode/profiles/multi-session-orchestrator.md",
+      "# Multi-session orchestrator\n\n- Work sequentially.\n",
+    );
+    rewriteYaml(dir, "profiles.yaml", (doc) => {
+      doc.profiles["multi-session"].prompt_addenda = {
+        orchestrator: "opencode/profiles/multi-session-orchestrator.md",
+      };
+    });
+    const result = validateCoreDir(dir);
+    expect(result.ok).toBe(true);
+    expect(result.findings).toEqual([]);
+  });
+
   test("accepts prompt_addenda for all five installed agent roles", () => {
     const dir = makeCoreFixture();
     mkdirSync(path.join(dir, "opencode", "profiles"), { recursive: true });

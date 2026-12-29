@@ -40,6 +40,8 @@ profiles:
       builder-test-author: strata/strata-qwen4-256k-p4
       verifier-plan-review: opencode-go/deepseek-v4.1-flash
   multi-session:
+    prompt_addenda:
+      orchestrator: opencode/profiles/multi-session-orchestrator.md
     models:
       orchestrator: opencode-go/deepseek-v4.1-flash
       builder: strata/strata-qwen4-256k-p4

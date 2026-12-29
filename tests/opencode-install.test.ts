@@ -693,7 +693,7 @@ describe("buildAlhAgents", () => {
     }
   });
 
-  test("multi-session profile projects worker models to p4 and cloud roles to deepseek without addenda", () => {
+  test("multi-session custom profile without prompt_addenda projects worker models to p4 and cloud roles to deepseek", () => {
     const core = makeCustomCore(customRolesYaml(DEFAULT_ROLE_MODELS));
     const multiSessionModels = {
       orchestrator: "opencode-go/deepseek-v4.1-flash",
@@ -1940,6 +1940,68 @@ describe("batch prompt addenda", () => {
   });
 });
 
+describe("multi-session prompt addendum", () => {
+  const addendumPath = "opencode/profiles/multi-session-orchestrator.md";
+
+  function realAddendum(): string {
+    return readFileSync(path.join(root, "core", addendumPath), "utf8");
+  }
+
+  function buildRealMultiSessionAgents(): ReturnType<typeof buildAlhAgents>["agents"] {
+    const core = makeCoreFixture();
+    writeCustomProfiles(core, {
+      active: "multi-session",
+      promptAddenda: { multiSession: { orchestrator: addendumPath } },
+    });
+    return buildAlhAgents(core).agents;
+  }
+
+  test("real multi-session profile appends the addendum only to the orchestrator", () => {
+    const agents = buildRealMultiSessionAgents();
+    const orchestratorBase = readFileSync(
+      path.join(coreDir, "opencode", "orchestrator.md"),
+      "utf8",
+    );
+    const addendum = realAddendum();
+    expect(agents["alh-orchestrator"]!.system).toBe(
+      `${orchestratorBase.trimEnd()}\n\n${addendum.trimEnd()}\n`,
+    );
+    for (const [id, promptFile] of Object.entries(PROMPT_FILES)) {
+      if (id === "alh-orchestrator") continue;
+      const base = readFileSync(path.join(coreDir, "opencode", promptFile), "utf8");
+      expect(agents[id]!.system).toBe(base);
+    }
+  });
+
+  test("multi-session orchestrator addendum covers sequential work, shared slots, worktrees, and base cadence", () => {
+    const lower = realAddendum().toLowerCase();
+    expect(lower).toContain("precedence");
+    expect(lower).toMatch(/override.*delegation.*parallel/);
+    expect(lower).toContain("strictly sequential");
+    expect(lower).toContain("at most one active subagent or local agent at a time");
+    expect(lower).toMatch(/never run builders or any local agents in parallel/);
+    expect(lower).toContain("intra-session batches");
+    expect(lower).toContain("4 `p4-256k` slots");
+    expect(lower).toContain("other sessions and projects");
+    expect(lower).toContain("exclusive engine capacity");
+    expect(lower).toContain("tasks bounded");
+    expect(lower).toContain("finish verification/gate before moving to the next task");
+    expect(lower).toContain("distinct projects or worktrees");
+    expect(lower).toContain("never run two sessions on the same working tree");
+    expect(lower).toContain("base check cadence");
+    expect(lower).toContain("no batch single-gate-per-batch rules");
+  });
+
+  test("multi-session addendum stays compact", () => {
+    const wordCount = realAddendum()
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean).length;
+    expect(wordCount).toBeGreaterThanOrEqual(60);
+    expect(wordCount).toBeLessThanOrEqual(120);
+  });
+});
+
 describe("alh config install-open-code CLI", () => {
   test("dry-run prints JSON and leaves the config untouched", () => {
     const dir = tempDir("alh-opencode-cli-dry-");
@@ -2123,8 +2185,15 @@ describe("profile installer projection", () => {
     expect(backupsFor(configPath).length).toBe(1);
   });
 
-  test("installs multi-session profile models, keeps default_agent, and is idempotent", () => {
+  test("installs multi-session profile models and orchestrator addendum, keeps default_agent, and is idempotent", () => {
     const core = makeCustomCore(customRolesYaml(DEFAULT_ROLE_MODELS));
+    const addendumRelativePath = "opencode/profiles/multi-session-orchestrator.md";
+    const addendumContent = readFileSync(
+      path.join(root, "core", addendumRelativePath),
+      "utf8",
+    );
+    mkdirSync(path.join(core, "opencode", "profiles"), { recursive: true });
+    writeFileSync(path.join(core, ...addendumRelativePath.split("/")), addendumContent);
     writeCustomProfiles(core, {
       active: "multi-session",
       multiSession: {
@@ -2138,6 +2207,9 @@ describe("profile installer projection", () => {
         "verifier-security": "opencode-go/deepseek-v4.1-flash",
         "builder-test-author": "strata/strata-qwen4-256k-p4",
         "verifier-plan-review": "opencode-go/deepseek-v4.1-flash",
+      },
+      promptAddenda: {
+        multiSession: { orchestrator: addendumRelativePath },
       },
     });
     const dir = tempDir("alh-opencode-multi-session-install-");
@@ -2162,8 +2234,11 @@ describe("profile installer projection", () => {
       "opencode-go/deepseek-v4.1-flash",
     );
     for (const [id, promptFile] of Object.entries(PROMPT_FILES)) {
+      const base = `prompt from custom core: ${promptFile}\n`;
       expect(parsed.agents[id].system).toBe(
-        `prompt from custom core: ${promptFile}\n`,
+        id === "alh-orchestrator"
+          ? `${base.trimEnd()}\n\n${addendumContent.trimEnd()}\n`
+          : base,
       );
     }
 

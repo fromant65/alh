@@ -696,6 +696,66 @@ describe("backups restore core", () => {
     ).toBe(1);
   });
 
+  test("restore candidate validation accepts lock discovered models only with valid lock", () => {
+    const coreDir = makeCoreFixture();
+    const rolesPath = path.join(coreDir, "roles.yaml");
+    const beforeRoles = readFileSync(rolesPath);
+    const candidateBytes = Buffer.from(
+      beforeRoles
+        .toString("utf8")
+        .replace(
+          "model_ref: opencode-go/deepseek-v4.1-flash",
+          "model_ref: opencode-go/future-model",
+        ),
+    );
+    const candidate = createBackup({
+      targetPath: rolesPath,
+      bytes: candidateBytes,
+      mode: 0o644,
+    });
+
+    const missing = runConfig([
+      "backups",
+      "restore",
+      candidate.id,
+      "--core",
+      coreDir,
+      "--dry-run",
+    ]);
+    expectCliError(missing, /validation|unknown model/i);
+    expect(readFileSync(rolesPath).equals(beforeRoles)).toBe(true);
+
+    writeFileSync(
+      path.join(coreDir, "models.lock"),
+      JSON.stringify({
+        version: 1,
+        providers: {
+          "opencode-go": {
+            status: "ok",
+            source: "provider_catalog",
+            fetched_at: new Date().toISOString(),
+            models: [{ id: "future-model", display_name: "Future" }],
+          },
+        },
+      }),
+    );
+    const valid = runConfig([
+      "backups",
+      "restore",
+      candidate.id,
+      "--core",
+      coreDir,
+      "--dry-run",
+    ]);
+    expect(valid.status).toBe(0);
+    expect(valid.stderr).toBe("");
+    const output = JSON.parse(valid.stdout) as any;
+    expect(output.changed).toBe(true);
+    expect(output.dryRun).toBe(true);
+    expect(output.diff).toContain("+    model_ref: opencode-go/future-model");
+    expect(readFileSync(rolesPath).equals(beforeRoles)).toBe(true);
+  });
+
   test("restore rejects corrupt or truncated backups before mutation", () => {
     const coreDir = makeCoreFixture();
     const modelsPath = path.join(coreDir, "models.yaml");

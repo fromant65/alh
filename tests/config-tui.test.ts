@@ -1050,7 +1050,7 @@ describe("config TUI models flow", () => {
     expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(false);
   });
 
-  test("local model with cloud fallback previews warning, applies, and surfaces validation warning", () => {
+  test("local model with cloud fallback previews and applies without warnings", () => {
     const dir = makeCoreFixture();
     const beforeBytes = readBytes(dir, "models.yaml");
     const app = createConfigTui({ coreDir: dir });
@@ -1066,9 +1066,7 @@ describe("config TUI models flow", () => {
     view = press(app, "DOWN");
     expect(selectedLine(view)).toContain("Preview & apply");
     view = press(app, "ENTER");
-    expect(view).toContain("WARNING [model.cloud_fallback_egress]:");
-    expect(view).toContain("strata/strata-qwen4-1m");
-    expect(view).toContain("opencode-go/deepseek-v4.1-flash");
+    expect(view).not.toContain("WARNING [model.cloud_fallback_egress]:");
     expect(view).toContain("--- a/models.yaml");
     expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
     expect(backupNames(dir, "models.yaml")).toEqual([]);
@@ -1076,7 +1074,7 @@ describe("config TUI models flow", () => {
     view = press(app, "char:y");
     expect(view).toContain("Applied models.yaml");
     expect(view).toContain("backup:");
-    expect(view).toContain("WARNING [model.cloud_fallback_egress]:");
+    expect(view).not.toContain("WARNING [model.cloud_fallback_egress]:");
     expect(backupNames(dir, "models.yaml")).toEqual([]);
     expect(coreBackups(dir, "models.yaml").length).toBe(1);
     const updated = parse(readText(dir, "models.yaml")) as any;
@@ -1088,11 +1086,9 @@ describe("config TUI models flow", () => {
     view = press(app, "ESCAPE");
     expect(view).toContain("Roles (10)");
     view = openValidate(app);
-    expect(view).toContain("warning [model.cloud_fallback_egress]");
-    expect(view).toContain("models.yaml");
-    expect(view).toContain("strata/strata-qwen4-1m");
-    expect(view).toContain("opencode-go/deepseek-v4.1-flash");
-    expect(view).toContain("ok");
+    expect(view).not.toContain("cloud_fallback_egress");
+    expect(view).toContain("Result: ok (0 findings)");
+    expect(view).toContain("No findings");
   });
 
   test("q/Ctrl-C quit from checklist and small terminals render and scroll safely", () => {
@@ -1545,7 +1541,7 @@ describe("config TUI profiles flow", () => {
     expect(coreBackups(dir, "profiles.yaml").length).toBe(1);
   });
 
-  test("rejects incompatible local profile changes without writing and keeps edit state", () => {
+  test("allows mixed local profile changes with preview and apply", () => {
     const dir = makeCoreFixture();
     const app = createConfigTui({ coreDir: dir });
     const before = readText(dir, "profiles.yaml");
@@ -1561,11 +1557,20 @@ describe("config TUI profiles flow", () => {
 
     view = goToRow(app, 2, 11);
     view = press(app, "ENTER");
-    expect(view).toContain("alh config > Profiles > Edit sequential");
-    expect(view).toMatch(/candidate validation failed/i);
-    expect(view).toContain("incompatible local inference profiles");
+    expect(view).toContain("alh config > Preview profiles.yaml");
+    expect(view).toContain("-      builder: strata/strata-qwen4-1m");
+    expect(view).toContain("+      builder: strata/strata-qwen4-256k-p4");
     expect(readText(dir, "profiles.yaml")).toBe(before);
     expect(coreBackups(dir, "profiles.yaml")).toEqual([]);
+
+    view = press(app, "char:y");
+    expect(view).toContain("Applied profiles.yaml");
+    expect(view).toContain("sequential (active)");
+    const updated = parse(readText(dir, "profiles.yaml")) as any;
+    expect(updated.profiles.sequential.models.builder).toBe(
+      "strata/strata-qwen4-256k-p4",
+    );
+    expect(coreBackups(dir, "profiles.yaml").length).toBe(1);
   });
 
   test("q exits from profile screens and tiny terminals keep the selected row visible", () => {

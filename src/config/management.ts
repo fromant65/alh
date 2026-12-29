@@ -12,12 +12,12 @@ import {
 import { canonicalTargetPath, writeFileAtomic } from "./atomic";
 import { createBackup, type CreateBackupInput } from "./backups";
 import { unifiedDiff } from "./diff";
+import { readModelsLock } from "./models-lock";
 import { isHarnessProfileId, type HarnessProfileId } from "./profiles";
 import {
   CONFIG_FILE_KEYS,
   CONFIG_FILE_NAMES,
   loadCompactionProfileOptions,
-  loadSelectableInferenceProfileSet,
   validateConfigDocuments,
   type ConfigDocuments,
   type ConfigFileKey,
@@ -547,9 +547,9 @@ function validateCandidate(
   if (compactionOptions !== undefined) {
     options.allowedCompactionValues = new Set(compactionOptions);
   }
-  const inferenceProfiles = loadSelectableInferenceProfileSet(coreDir);
-  if (inferenceProfiles !== undefined) {
-    options.allowedInferenceProfiles = inferenceProfiles;
+  const lockState = readModelsLock(coreDir);
+  if (lockState.lock !== undefined) {
+    options.modelsLock = lockState.lock;
   }
   const documentFindings = validateConfigDocuments(docs, options);
   return [...loadFindings, ...documentFindings];

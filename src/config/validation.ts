@@ -6,6 +6,11 @@ import {
   isHarnessProfileId,
   normalizeProfileAddendumPath,
 } from "./profiles";
+import {
+  readModelsLock,
+  resolveModelsCatalog,
+  type ModelsLockDocument,
+} from "./models-lock";
 
 export const CONFIG_FILE_KEYS = ["roles", "models", "providers", "profiles"] as const;
 export type ConfigFileKey = (typeof CONFIG_FILE_KEYS)[number];
@@ -39,8 +44,9 @@ export interface ConfigDocuments {
 
 export interface ValidateConfigOptions {
   allowedCompactionValues?: ReadonlySet<string>;
-  allowedInferenceProfiles?: ReadonlySet<string>;
   coreDir?: string;
+  modelsLock?: ModelsLockDocument;
+  extraKnownModelIds?: ReadonlySet<string> | Iterable<string>;
 }
 
 export interface CoreValidationResult {
@@ -129,43 +135,6 @@ export function loadSelectableInferenceProfileSet(
   return selectable === undefined ? undefined : new Set(selectable);
 }
 
-interface ModelOrigin {
-  locality: string | undefined;
-  dataClass: string | undefined;
-}
-
-function resolveModelOrigin(
-  model: Record<string, unknown>,
-  providerEntries: Record<string, unknown> | undefined,
-): ModelOrigin {
-  const providerId = model["provider"];
-  const providerEntry =
-    isNonEmptyString(providerId) &&
-    providerEntries !== undefined &&
-    Object.prototype.hasOwnProperty.call(providerEntries, providerId)
-      ? providerEntries[providerId]
-      : undefined;
-  const providerRecord = isPlainObject(providerEntry) ? providerEntry : undefined;
-  const pick = (field: "locality" | "data_class"): string | undefined => {
-    const own = model[field];
-    if (isNonEmptyString(own)) return own;
-    const inherited = providerRecord?.[field];
-    return isNonEmptyString(inherited) ? inherited : undefined;
-  };
-  return {
-    locality: pick("locality"),
-    dataClass: pick("data_class"),
-  };
-}
-
-function isLocalOrigin(origin: ModelOrigin): boolean {
-  return origin.locality === "local" || origin.dataClass === "internal";
-}
-
-function isCloudOrigin(origin: ModelOrigin): boolean {
-  return origin.locality === "cloud" || origin.dataClass === "external";
-}
-
 function indexLabel(entry: Record<string, unknown>, index: number): string {
   const id = entry["id"];
   return isNonEmptyString(id) ? `role "${id}"` : `roles[${index}]`;
@@ -176,16 +145,10 @@ function modelLabel(entry: Record<string, unknown>, index: number): string {
   return isNonEmptyString(id) ? `model "${id}"` : `models[${index}]`;
 }
 
-interface RoleCrossValidation {
-  modelProviderById?: ReadonlyMap<string, string>;
-  disabledProviderKeys?: ReadonlySet<string>;
-}
-
 function validateRoles(
   root: Record<string, unknown>,
   findings: ValidationFinding[],
   knownModelIds: ReadonlySet<string> | undefined,
-  cross: RoleCrossValidation = {},
 ): void {
   const file: ConfigFileName = "roles.yaml";
   const rawRoles = root["roles"];
@@ -278,23 +241,6 @@ function validateRoles(
       );
     }
 
-    if (active === true && isNonEmptyString(modelRef)) {
-      const provider = cross.modelProviderById?.get(modelRef);
-      if (
-        provider !== undefined &&
-        cross.disabledProviderKeys?.has(provider) === true
-      ) {
-        findings.push(
-          makeFinding(
-            "roles.disabled_provider",
-            file,
-            `${label} is active but uses model "${modelRef}" from disabled provider "${provider}"`,
-            `${entryPath}.model_ref`,
-            "warning",
-          ),
-        );
-      }
-    }
   }
 
   const catalog = root["catalog"];
@@ -348,8 +294,8 @@ function validateModels(
   root: Record<string, unknown>,
   findings: ValidationFinding[],
   knownProviderKeys: ReadonlySet<string> | undefined,
-  providerEntries?: Record<string, unknown>,
   allowedCompactionValues?: ReadonlySet<string>,
+  extraKnownModelIds?: ReadonlySet<string>,
 ): void {
   const file: ConfigFileName = "models.yaml";
   const rawModels = root["models"];
@@ -361,14 +307,13 @@ function validateModels(
   }
 
   const knownModelIds = new Set<string>();
-  const modelById = new Map<string, Record<string, unknown>>();
   for (const entry of rawModels) {
     if (!isPlainObject(entry)) continue;
     const id = entry["id"];
-    if (isNonEmptyString(id)) {
-      knownModelIds.add(id);
-      if (!modelById.has(id)) modelById.set(id, entry);
-    }
+    if (isNonEmptyString(id)) knownModelIds.add(id);
+  }
+  if (extraKnownModelIds !== undefined) {
+    for (const id of extraKnownModelIds) knownModelIds.add(id);
   }
 
   const seenIds = new Set<string>();
@@ -438,7 +383,6 @@ function validateModels(
         );
       } else {
         const seenFallbacks = new Set<string>();
-        const sourceOrigin = resolveModelOrigin(entry, providerEntries);
         for (let fbIndex = 0; fbIndex < fallbacks.length; fbIndex += 1) {
           const fallback: unknown = fallbacks[fbIndex];
           const fallbackPath = `${entryPath}.fallbacks[${fbIndex}]`;
@@ -484,22 +428,6 @@ function validateModels(
             );
           } else {
             seenFallbacks.add(fallback);
-          }
-          const fallbackModel = modelById.get(fallback);
-          if (
-            fallbackModel !== undefined &&
-            isLocalOrigin(sourceOrigin) &&
-            isCloudOrigin(resolveModelOrigin(fallbackModel, providerEntries))
-          ) {
-            findings.push(
-              makeFinding(
-                "model.cloud_fallback_egress",
-                file,
-                `${label} is local/internal but lists cloud/external fallback "${fallback}"`,
-                fallbackPath,
-                "warning",
-              ),
-            );
           }
         }
       }
@@ -607,7 +535,6 @@ interface ProfilesCrossValidation {
   knownRoleIds?: ReadonlySet<string> | undefined;
   roleModelById?: ReadonlyMap<string, string> | undefined;
   knownModelIds?: ReadonlySet<string> | undefined;
-  modelProfileById?: ReadonlyMap<string, string> | undefined;
 }
 
 function validateProfiles(
@@ -759,7 +686,6 @@ function validateProfiles(
       continue;
     }
 
-    const explicitModels = new Map<string, string>();
     for (const [roleId, rawModelRef] of Object.entries(rawModels)) {
       const modelPath = `${entryPath}.models.${roleId}`;
       if (!isNonEmptyString(roleId)) {
@@ -795,7 +721,6 @@ function validateProfiles(
         continue;
       }
       const modelRef = rawModelRef.trim();
-      explicitModels.set(roleId, modelRef);
       if (cross.knownModelIds !== undefined && !cross.knownModelIds.has(modelRef)) {
         findings.push(
           makeFinding(
@@ -808,52 +733,6 @@ function validateProfiles(
       }
     }
 
-    const effectiveModels = new Map<string, string>(explicitModels);
-    if (cross.roleModelById !== undefined) {
-      for (const [roleId, modelRef] of cross.roleModelById) {
-        if (!effectiveModels.has(roleId) && isNonEmptyString(modelRef)) {
-          effectiveModels.set(roleId, modelRef);
-        }
-      }
-    }
-
-    const localProfiles = new Map<string, Set<string>>();
-    for (const [roleId, modelRef] of effectiveModels) {
-      const localProfile = cross.modelProfileById?.get(modelRef);
-      if (!isNonEmptyString(localProfile)) continue;
-      let refs = localProfiles.get(localProfile);
-      if (refs === undefined) {
-        refs = new Set<string>();
-        localProfiles.set(localProfile, refs);
-      }
-      refs.add(modelRef);
-    }
-
-    if (localProfiles.size > 1) {
-      const detail = [...localProfiles.entries()]
-        .map(([localProfile, refs]) => `${localProfile} (${[...refs].join(", ")})`)
-        .join("; ");
-      findings.push(
-        makeFinding(
-          "profiles.incompatible_local_profiles",
-          file,
-          `profile "${profileId}" mixes incompatible local inference profiles: ${detail}`,
-          `${entryPath}.models`,
-        ),
-      );
-    } else if (localProfiles.size === 1 && options.allowedInferenceProfiles !== undefined) {
-      const localProfile = [...localProfiles.keys()][0]!;
-      if (!options.allowedInferenceProfiles.has(localProfile)) {
-        findings.push(
-          makeFinding(
-            "profiles.unknown_inference_profile",
-            file,
-            `profile "${profileId}" requires local inference profile "${localProfile}" which is not selectable in policies/profiles.yaml`,
-            `${entryPath}.models`,
-          ),
-        );
-      }
-    }
   }
 }
 
@@ -884,17 +763,6 @@ export function validateConfigDocuments(
   }
 
   const modelsRoot = roots.models;
-  const rawModels = modelsRoot?.["models"];
-  let knownModelIds: Set<string> | undefined;
-  if (Array.isArray(rawModels)) {
-    knownModelIds = new Set<string>();
-    for (const entry of rawModels) {
-      if (!isPlainObject(entry)) continue;
-      const id = entry["id"];
-      if (isNonEmptyString(id)) knownModelIds.add(id);
-    }
-  }
-
   const providersRoot = roots.providers;
   const rawProviders = providersRoot?.["providers"];
   const providerEntries = isPlainObject(rawProviders) ? rawProviders : undefined;
@@ -902,28 +770,24 @@ export function validateConfigDocuments(
     ? new Set<string>(Object.keys(providerEntries))
     : undefined;
 
-  const modelProviderById = new Map<string, string>();
-  if (Array.isArray(rawModels)) {
-    for (const entry of rawModels) {
-      if (!isPlainObject(entry)) continue;
-      const id = entry["id"];
-      const provider = entry["provider"];
-      if (
-        isNonEmptyString(id) &&
-        isNonEmptyString(provider) &&
-        !modelProviderById.has(id)
-      ) {
-        modelProviderById.set(id, provider);
-      }
+  let knownModelIds: Set<string> | undefined;
+  if (
+    modelsRoot !== undefined ||
+    options.modelsLock !== undefined ||
+    options.extraKnownModelIds !== undefined
+  ) {
+    knownModelIds = new Set<string>();
+    const resolvedModels = resolveModelsCatalog({
+      modelsDocument: modelsRoot,
+      providersDocument: providersRoot,
+      ...(options.modelsLock !== undefined ? { lock: options.modelsLock } : {}),
+    });
+    for (const model of resolvedModels.models) {
+      if (model.inConfig) knownModelIds.add(model.id);
     }
-  }
-
-  const disabledProviderKeys = new Set<string>();
-  if (providerEntries !== undefined) {
-    for (const [key, entry] of Object.entries(providerEntries)) {
-      if (isPlainObject(entry) && entry["enabled"] === false) {
-        disabledProviderKeys.add(key);
-      }
+    for (const id of resolvedModels.lockModelIds) knownModelIds.add(id);
+    if (options.extraKnownModelIds !== undefined) {
+      for (const id of options.extraKnownModelIds) knownModelIds.add(id);
     }
   }
 
@@ -943,31 +807,16 @@ export function validateConfigDocuments(
     }
   }
 
-  const modelProfileById = new Map<string, string>();
-  if (Array.isArray(rawModels)) {
-    for (const entry of rawModels) {
-      if (!isPlainObject(entry)) continue;
-      const id = entry["id"];
-      const profile = entry["profile"];
-      if (isNonEmptyString(id) && isNonEmptyString(profile) && !modelProfileById.has(id)) {
-        modelProfileById.set(id, profile.trim());
-      }
-    }
-  }
-
   if (roots.roles !== undefined) {
-    validateRoles(roots.roles, findings, knownModelIds, {
-      modelProviderById,
-      disabledProviderKeys,
-    });
+    validateRoles(roots.roles, findings, knownModelIds);
   }
   if (modelsRoot !== undefined) {
     validateModels(
       modelsRoot,
       findings,
       knownProviderKeys,
-      providerEntries,
       options.allowedCompactionValues,
+      knownModelIds,
     );
   }
   if (providersRoot !== undefined) {
@@ -981,7 +830,6 @@ export function validateConfigDocuments(
         knownRoleIds: roots.roles === undefined ? undefined : knownRoleIds,
         roleModelById: roots.roles === undefined ? undefined : roleModelById,
         knownModelIds,
-        modelProfileById,
       },
       options,
     );
@@ -1044,9 +892,9 @@ export function validateCoreDir(coreDir: string): CoreValidationResult {
   if (compactionOptions !== undefined) {
     options.allowedCompactionValues = new Set(compactionOptions);
   }
-  const inferenceProfiles = loadSelectableInferenceProfileSet(coreDir);
-  if (inferenceProfiles !== undefined) {
-    options.allowedInferenceProfiles = inferenceProfiles;
+  const lockState = readModelsLock(coreDir);
+  if (lockState.lock !== undefined) {
+    options.modelsLock = lockState.lock;
   }
   const documentFindings = validateConfigDocuments(docs, options);
   const findings = [...loadFindings, ...documentFindings];

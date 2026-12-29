@@ -15,6 +15,10 @@ import {
   type SetRoleInput,
 } from "../config/management";
 import { isHarnessProfileId } from "../config/profiles";
+import {
+  readModelsLock,
+  resolveModelsCatalog,
+} from "../config/models-lock";
 import { installAlhOpenCodeConfig } from "../config/opencode-install";
 import { restoreBackup, type RestoreBackupInput } from "../config/restore";
 import { runConfigTui } from "../config/tui/runner";
@@ -177,6 +181,41 @@ function runReadConfigCommand(
   const coreDir = parseCoreOnlyArgs(args);
   const result = readConfigDocument(coreDir, CONFIG_FILE_NAMES[command]);
   writeJson(result);
+  return 0;
+}
+
+function runResolvedModelsCommand(args: readonly string[]): number {
+  const coreDir = parseCoreOnlyArgs(args);
+  const modelsDocument = readConfigDocument(coreDir, "models.yaml").document;
+  const providersDocument = readConfigDocument(coreDir, "providers.yaml").document;
+  const lockState = readModelsLock(coreDir);
+  const resolution = resolveModelsCatalog({
+    modelsDocument,
+    providersDocument,
+    lock: lockState.lock ?? null,
+  });
+  const lock: Record<string, unknown> = {
+    path: lockState.path,
+    status: lockState.status,
+    info: lockState.info,
+    exists: lockState.exists,
+    valid: lockState.valid,
+    stale: lockState.stale,
+  };
+  if (lockState.error !== undefined) lock["error"] = lockState.error;
+  if (lockState.generatedAt !== undefined) lock["generatedAt"] = lockState.generatedAt;
+  if (lockState.fetchedAt !== undefined) lock["fetchedAt"] = lockState.fetchedAt;
+  if (lockState.ageMs !== undefined) lock["ageMs"] = lockState.ageMs;
+  if (lockState.staleAfterMs !== undefined) lock["staleAfterMs"] = lockState.staleAfterMs;
+  const output: Record<string, unknown> = {
+    coreDir,
+    lock,
+    models: resolution.models,
+  };
+  if (resolution.providers !== undefined) {
+    output["providers"] = resolution.providers;
+  }
+  writeJson(output);
   return 0;
 }
 
@@ -397,6 +436,9 @@ export function runConfigCommand(args: readonly string[]): number {
     subcommand === "profiles"
   ) {
     return runReadConfigCommand(subcommand, rest);
+  }
+  if (subcommand === "resolved-models") {
+    return runResolvedModelsCommand(rest);
   }
   if (subcommand === "validate") {
     return runValidateConfigCommand(rest);

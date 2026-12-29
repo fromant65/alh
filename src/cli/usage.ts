@@ -36,6 +36,8 @@ commands:
                           print parsed roles.yaml as JSON
   config models [--core <dir>]
                           print parsed models.yaml as JSON
+  config resolved-models [--core <dir>]
+                          print merged configured and lock-discovered models as JSON
   config providers [--core <dir>]
                           print parsed providers.yaml as JSON
   config profiles [--core <dir>]

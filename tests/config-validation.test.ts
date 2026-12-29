@@ -69,6 +69,30 @@ function writeText(dir: string, file: string, content: string): void {
   writeFileSync(path.join(dir, file), content);
 }
 
+function writeLockFile(dir: string, value: unknown): void {
+  writeFileSync(
+    path.join(dir, "models.lock"),
+    typeof value === "string" ? value : JSON.stringify(value, null, 2),
+  );
+}
+
+function discoveredLock(
+  modelId = "future-model",
+  fetchedAt = "2026-12-28T12:00:00Z",
+): unknown {
+  return {
+    version: 1,
+    providers: {
+      "opencode-go": {
+        status: "ok",
+        source: "provider_catalog",
+        fetched_at: fetchedAt,
+        models: [{ id: modelId, display_name: "Future Model" }],
+      },
+    },
+  };
+}
+
 function rewriteYaml(dir: string, file: string, mutate: (doc: any) => void): void {
   const raw = readText(dir, file);
   const doc = parse(raw) as any;
@@ -90,7 +114,7 @@ function coreBackups(dir: string, file: string) {
 }
 
 describe("config validation library checks", () => {
-  test("validateConfigDocuments reports cross-validation errors and disabled-provider warning", () => {
+  test("validateConfigDocuments reports cross-validation errors without removed combination warnings", () => {
     const findings = validateConfigDocuments({
       roles: {
         version: 1,
@@ -129,16 +153,12 @@ describe("config validation library checks", () => {
     expect(tierProvider?.severity).toBe("error");
     expect(tierProvider?.path).toBe("defaults.tier_provider.lead");
 
-    const disabledProvider = findings.find(
-      (finding) => finding.code === "roles.disabled_provider",
-    );
-    expect(disabledProvider).toBeDefined();
-    expect(disabledProvider?.severity).toBe("warning");
-    expect(disabledProvider?.message).toContain("r1");
-    expect(disabledProvider?.message).toContain("p1");
+    expect(
+      findings.some((finding) => finding.code === "roles.disabled_provider"),
+    ).toBe(false);
   });
 
-  test("setModel dry-run and apply surface local->cloud fallback warning", () => {
+  test("setModel dry-run and apply allow local->cloud fallbacks without warnings", () => {
     const dir = makeCoreFixture();
     const beforeBytes = readBytes(dir, "models.yaml");
     const dryRun = setModel({
@@ -148,12 +168,7 @@ describe("config validation library checks", () => {
       dryRun: true,
     });
     expect(dryRun.changed).toBe(true);
-    const previewWarning = (dryRun.warnings ?? []).find(
-      (warning) => warning.code === "model.cloud_fallback_egress",
-    );
-    expect(previewWarning).toBeDefined();
-    expect(previewWarning?.message).toContain("strata/strata-qwen4-1m");
-    expect(previewWarning?.message).toContain("opencode-go/deepseek-v4.1-flash");
+    expect(dryRun.warnings ?? []).toEqual([]);
     expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
     expect(backupNames(dir, "models.yaml")).toEqual([]);
 
@@ -163,11 +178,7 @@ describe("config validation library checks", () => {
       fallbacks: ["opencode-go/deepseek-v4.1-flash"],
     });
     expect(applied.changed).toBe(true);
-    expect(
-      (applied.warnings ?? []).some(
-        (warning) => warning.code === "model.cloud_fallback_egress",
-      ),
-    ).toBe(true);
+    expect(applied.warnings ?? []).toEqual([]);
     expect(typeof applied.backupPath).toBe("string");
     expect(existsSync(applied.backupPath!)).toBe(true);
     expect(applied.backupPath!.startsWith(`${path.join(stateHome, "alh", "backups")}${path.sep}`)).toBe(true);
@@ -187,7 +198,7 @@ describe("config validation library checks", () => {
     ).toEqual(["opencode-go/deepseek-v4.1-flash"]);
   });
 
-  test("no-op setModel on warning-only config returns validation warnings without writing", () => {
+  test("no-op setModel on formerly warning-only config returns no warnings and does not write", () => {
     const dir = makeCoreFixture();
     rewriteYaml(dir, "models.yaml", (doc) => {
       const local = doc.models.find(
@@ -208,11 +219,7 @@ describe("config validation library checks", () => {
     expect(result.diff).toBe("");
     expect(result.beforeSha256).toBe(result.afterSha256);
     expect("backupPath" in result).toBe(false);
-    expect(
-      (result.warnings ?? []).some(
-        (warning) => warning.code === "model.cloud_fallback_egress",
-      ),
-    ).toBe(true);
+    expect(result.warnings ?? []).toEqual([]);
     expect(readBytes(dir, "models.yaml").equals(beforeBytes)).toBe(true);
     expect(backupNames(dir, "models.yaml")).toEqual([]);
   });
@@ -238,6 +245,162 @@ describe("config validation library checks", () => {
   });
 });
 
+
+describe("discovered model validation", () => {
+  test("accepts discovered-only role, profile, and fallback refs when a valid lock exists", () => {
+    const dir = makeCoreFixture();
+    writeLockFile(dir, discoveredLock());
+    rewriteYaml(dir, "roles.yaml", (doc) => {
+      doc.roles.find((role: any) => role.id === "orchestrator").model_ref =
+        "opencode-go/future-model";
+    });
+    rewriteYaml(dir, "profiles.yaml", (doc) => {
+      doc.profiles.sequential.models.builder = "opencode-go/future-model";
+    });
+    rewriteYaml(dir, "models.yaml", (doc) => {
+      const hy4 = doc.models.find((entry: any) => entry.id === "opencode-go/hy4-flash");
+      hy4.fallbacks = [...hy4.fallbacks, "opencode-go/future-model"];
+    });
+
+    const result = validateCoreDir(dir);
+    expect(result.ok).toBe(true);
+    expect(result.findings).toEqual([]);
+  });
+
+  test("stale lock facts remain usable for validation", () => {
+    const dir = makeCoreFixture();
+    writeLockFile(dir, discoveredLock("future-model", "2000-01-01T00:00:00Z"));
+    rewriteYaml(dir, "roles.yaml", (doc) => {
+      doc.roles.find((role: any) => role.id === "orchestrator").model_ref =
+        "opencode-go/future-model";
+    });
+    const result = validateCoreDir(dir);
+    expect(result.ok).toBe(true);
+    expect(result.findings).toEqual([]);
+  });
+
+  test("rejects discovered-only refs when lock is missing, corrupt, wrong version, or provider disabled", () => {
+    const makeReferencingCore = (): string => {
+      const dir = makeCoreFixture();
+      rewriteYaml(dir, "roles.yaml", (doc) => {
+        doc.roles.find((role: any) => role.id === "orchestrator").model_ref =
+          "opencode-go/future-model";
+      });
+      rewriteYaml(dir, "profiles.yaml", (doc) => {
+        doc.profiles.sequential.models.builder = "opencode-go/future-model";
+      });
+      return dir;
+    };
+    const expectUnknownRefs = (dir: string): void => {
+      const result = validateCoreDir(dir);
+      expect(result.ok).toBe(false);
+      const codes = result.findings.map((finding) => finding.code);
+      expect(codes).toContain("roles.unknown_model_ref");
+      expect(codes).toContain("profiles.unknown_model");
+      expect(codes.every((code) => code.includes("unknown"))).toBe(true);
+    };
+
+    expectUnknownRefs(makeReferencingCore());
+
+    const corruptDir = makeReferencingCore();
+    writeLockFile(corruptDir, "{not-json");
+    expectUnknownRefs(corruptDir);
+
+    const wrongVersionDir = makeReferencingCore();
+    writeLockFile(wrongVersionDir, { version: 2, providers: {} });
+    expectUnknownRefs(wrongVersionDir);
+
+    const disabledDir = makeReferencingCore();
+    writeLockFile(disabledDir, discoveredLock());
+    rewriteYaml(disabledDir, "providers.yaml", (doc) => {
+      doc.providers["opencode-go"].enabled = false;
+    });
+    expectUnknownRefs(disabledDir);
+
+    const configOnlyDir = makeCoreFixture();
+    writeLockFile(configOnlyDir, "{not-json");
+    const configOnly = validateCoreDir(configOnlyDir);
+    expect(configOnly.ok).toBe(true);
+    expect(configOnly.findings).toEqual([]);
+  });
+
+  test("validateConfigDocuments accepts optional lock, extra known ids, and enabled-provider filtering", () => {
+    const baseDocs = {
+      roles: {
+        version: 1,
+        roles: [
+          {
+            id: "r1",
+            tier: "lead",
+            active: true,
+            model_ref: "p1/discovered",
+          },
+        ],
+      },
+      models: {
+        version: 1,
+        models: [{ id: "p1/base", provider: "p1" }],
+      },
+      providers: {
+        version: 1,
+        providers: { p1: { enabled: true } },
+      },
+    };
+    const lock = {
+      version: 1 as const,
+      providers: {
+        p1: {
+          models: [{ id: "discovered", source: "provider_catalog" }],
+        },
+      },
+    };
+    expect(
+      validateConfigDocuments(baseDocs, { modelsLock: lock }),
+    ).toEqual([]);
+    expect(
+      validateConfigDocuments(baseDocs, {
+        extraKnownModelIds: new Set(["p1/discovered"]),
+      }),
+    ).toEqual([]);
+    expect(
+      validateConfigDocuments({
+        ...baseDocs,
+        providers: {
+          version: 1,
+          providers: { p1: { enabled: false } },
+        },
+      }, { modelsLock: lock }),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: "roles.unknown_model_ref",
+          severity: "error",
+        }),
+      ]),
+    );
+  });
+
+  test("setProfile candidate validation uses lock discovered models when available", () => {
+    const dir = makeCoreFixture();
+    expect(() =>
+      setProfile({
+        coreDir: dir,
+        profileId: "parallel",
+        models: { builder: "opencode-go/future-model" },
+        dryRun: true,
+      }),
+    ).toThrow(/unknown model|profiles\.unknown_model/i);
+    writeLockFile(dir, discoveredLock());
+    const preview = setProfile({
+      coreDir: dir,
+      profileId: "parallel",
+      models: { builder: "opencode-go/future-model" },
+      dryRun: true,
+    });
+    expect(preview.changed).toBe(true);
+    expect(preview.diff).toContain("+      builder: opencode-go/future-model");
+  });
+});
 
 describe("profiles validation", () => {
   test("fixture profiles validate ok and include profiles file in result", () => {
@@ -275,19 +438,14 @@ describe("profiles validation", () => {
     expect(result.findings.some((finding) => finding.code === "profiles.unknown_profile")).toBe(true);
   });
 
-  test("rejects mixed local inference profiles and unknown derived profile", () => {
+  test("allows mixed local inference profiles and unknown derived profiles without combination errors", () => {
     const mixedDir = makeCoreFixture();
     rewriteYaml(mixedDir, "profiles.yaml", (doc) => {
       doc.profiles.sequential.models.builder = "strata/strata-qwen4-256k-p4";
     });
     const mixed = validateCoreDir(mixedDir);
-    expect(mixed.ok).toBe(false);
-    const finding = mixed.findings.find(
-      (entry) => entry.code === "profiles.incompatible_local_profiles",
-    );
-    expect(finding?.severity).toBe("error");
-    expect(finding?.message).toContain("1m");
-    expect(finding?.message).toContain("p4-256k");
+    expect(mixed.ok).toBe(true);
+    expect(mixed.findings).toEqual([]);
 
     const unknownDir = makeCoreFixture();
     rewriteYaml(unknownDir, "models.yaml", (doc) => {
@@ -295,12 +453,8 @@ describe("profiles validation", () => {
         "ghost-profile";
     });
     const unknown = validateCoreDir(unknownDir);
-    expect(unknown.ok).toBe(false);
-    expect(
-      unknown.findings.some(
-        (entry) => entry.code === "profiles.unknown_inference_profile",
-      ),
-    ).toBe(true);
+    expect(unknown.ok).toBe(true);
+    expect(unknown.findings).toEqual([]);
   });
 
   test("validates orchestrator addendum paths and file existence", () => {
@@ -509,13 +663,6 @@ describe("profiles management", () => {
     expect(() =>
       setProfile({ coreDir: dir, profileId: "parallel", models: { builder: "  " } }),
     ).toThrow(/non-empty/);
-    expect(() =>
-      setProfile({
-        coreDir: dir,
-        profileId: "parallel",
-        models: { builder: "strata/strata-qwen4-1m" },
-      }),
-    ).toThrow(/candidate validation failed|incompatible local inference profiles/i);
     expect(() =>
       setProfile({
         coreDir: dir,

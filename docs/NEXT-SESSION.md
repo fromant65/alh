@@ -1,9 +1,9 @@
 # Next session — alh handoff
 
-Fecha: 2026-12-28
+Fecha: 2026-12-29
 
 Leer primero este documento. Después: `docs/OPEN-DECISIONS.md` (en especial
-D-30/D-31/D-32/D-33/D-34), `README.md`, `core/README.md` y `dev/README.md`. Para la
+D-30/D-31/D-32/D-33/D-34/D-35), `README.md`, `core/README.md` y `dev/README.md`. Para la
 rama de configuración/management: `docs/tui-spec.md`. `docs/driver-design.md`,
 `docs/fsm-spec.md` y `docs/runtime-spec.md` son referencias históricas
 pre-D-30 (el driver/FSM/Go/adapter/brief están retirados) y no describen el
@@ -20,22 +20,30 @@ Dos ramas separadas y el benchmark aparte:
 1. **Ejecución nativa (`alh`)** — agentes OpenCode nativos: `alh-orchestrator`
    primario visible y cuatro subagentes ocultos (`alh-builder`,
    `alh-verifier`, `alh-researcher`, `alh-architect`), con prompts en
-   `core/opencode/*.md`; el instalador proyecta el `model_ref` de la rol
-   homónima de `core/roles.yaml` al `model` de cada agente (fail-closed; sin
-   `steps`/`variant`) y emite reglas V2 de permisos endurecidas. Más la CLI
+   `core/opencode/*.md`; el instalador proyecta el modelo del perfil activo
+   de `core/profiles.yaml` (fallback `model_ref` de la rol homónima de
+   `core/roles.yaml`) al `model` de cada agente (fail-closed; sin
+   `steps`/`variant`), appendea el addendum de orquestador del perfil paralelo
+   y emite reglas V2 de permisos endurecidas. Más la CLI
    determinística de ejecución `alh` (`ledger`, `gate`, `artifact`, `land`,
    `publish`, `runs`, `log`, `status`) que produce y verifica evidencia
    (ledger v2 con lock por run, GateSeal v2, artifacts verificados,
    land/publish encadenados). OpenCode aporta la sesión y la UI de ejecución.
 2. **Configuración/management (`alh config ...` / TUI)** — instalador de
    agentes en OpenCode (`src/config/opencode-install.ts`, comando
-   `alh config install-open-code`) con parseo JSONC, proyección de modelos de
-   rol, permisos y backups externos; CLI de configuración externa
+   `alh config install-open-code`) con parseo JSONC, proyección de modelos
+   de rol/perfil (`core/profiles.yaml`), permisos y backups externos; CLI de
+   configuración externa
    (dev-0047, con validación cruzada/fallbacks vacíos/backups `list`/`restore`
    desde dev-0058/dev-0059) y la TUI interactiva `alh config tui [--core
    <dir>]` (dev-0049; selectores sin texto libre desde dev-0052; robustez
    CAS/señales/parser/windowing/render desde dev-0061), que convive con la
-   CLI. El registro actual incluye provider `llama` + modelo
+   CLI. Perfiles de harness `sequential`/`parallel` configurables y
+   seleccionables al cargar/provisionar (dev-0075..dev-0078, D-35):
+   `core/profiles.yaml` guarda `active` y modelos por rol (10 roles) de cada
+   perfil; la TUI tiene pantalla Profiles y la CLI `config profiles` /
+   `set-profile` / `set-profile-model`; elegir perfil no carga modelos. El
+   registro actual incluye provider `llama` + modelo
    `llama/muse-glimmer-1.5` (dev-0050, `60b58c8`). Según `docs/tui-spec.md`
    (draft, con su registro de TODO intacto) quedan pendientes doctor/health,
    `models.lock`, override provenance, refresh de catálogo, apply
@@ -62,7 +70,7 @@ adapter, brief/handoff JSON externos.
 
 ## 2. Arquitectura y comandos actuales
 
-### 2.1 Agentes e instalador (D-30/D-31/D-33/D-34)
+### 2.1 Agentes e instalador (D-30/D-31/D-33/D-34/D-35)
 
 - Config V2 `agents` con exactamente cinco agentes `alh-*`:
   - `alh-orchestrator`: `mode: primary`, visible; `model` proyectado del rol
@@ -94,11 +102,18 @@ adapter, brief/handoff JSON externos.
   sandbox: `shell` corre con autoridad del host y puede bypassar reglas
   `read`/`edit`; no presentar los permisos como frontera de seguridad.
 - Sin `steps`/`variant`: no hay proyección de `steps` (TODO-19 abierto). El
-  `model` sí se proyecta desde `core/roles.yaml` (rol homónima:
-  `orchestrator`, `builder`, `verifier`, `researcher`, `architect`); el
-  instalador falla cerrado si `roles.yaml` falta, es inválido, tiene roles
-  duplicados/faltantes o `model_ref` vacío.
-- Prompts: `core/opencode/{orchestrator,builder,verifier,researcher,architect}.md`.
+  `model` se proyecta desde el perfil activo de `core/profiles.yaml`
+  (`sequential` default; `models` por rol para los 10 roles, fallback al
+  `model_ref` de la rol homónima de `core/roles.yaml`); el instalador falla
+  cerrado si `roles.yaml` o `profiles.yaml` faltan/están inválidos, hay roles
+  duplicados/faltantes, `model_ref` vacío, perfil activo inválido o addendum
+  con ruta/archivo inválido. El perfil `parallel` appendea
+  `core/opencode/profiles/parallel-orchestrator.md` al `system` del
+  orquestador (tareas más atómicas, contexto acotado por slot, handoffs que
+  resetean contexto); `sequential` no lo incluye. El perfil se elige al
+  cargar/provisionar, nunca por tarea.
+- Prompts: `core/opencode/{orchestrator,builder,verifier,researcher,architect}.md`
+  (más el addendum opcional `core/opencode/profiles/parallel-orchestrator.md`).
   Todos incluyen guía de input no confiable/anti prompt-injection, secretos,
   autoridad del shell y una sección de **tool selection** orientada a calidad
   (elegir herramientas/evidencia disponibles según categoría/riesgo de la
@@ -129,23 +144,27 @@ adapter, brief/handoff JSON externos.
   `Bun.JSONC.parse`; reescribir normaliza a JSON pretty y no preserva
   comentarios). Merge idempotente: preserva demás claves top-level y agentes
   existentes, elimina entradas legacy gestionadas `harness-*` si están, nunca
-  cambia `default_agent`. Backup de los bytes originales en el store externo
-  (`$XDG_STATE_HOME/alh/backups`, default `~/.local/state/alh/backups`;
-  `--no-backup` lo omite) y escritura atómica (temp + fsync + rename + dir
-  fsync) preservando modo y symlink target. La config global real
-  `~/.config/opencode/opencode.json` fue reaplicada el 2026-12-20 (modelos
-  proyectados y permisos) y el 2026-12-28 (prompts dev-0065..dev-0068;
-  backup externo y dry-run posterior `changed:false`); `default_agent` sigue
-  `gentle-orchestrator` (ver §2.3).
+  cambia `default_agent`. Requiere `core/profiles.yaml` válido y resuelve el
+  modelo de cada agente desde el perfil activo (fallback a `roles.yaml`);
+  appendea el addendum del orquestador si el perfil activo lo define. Backup
+  de los bytes originales en el store externo (`$XDG_STATE_HOME/alh/backups`,
+  default `~/.local/state/alh/backups`; `--no-backup` lo omite) y escritura
+  atómica (temp + fsync + rename + dir fsync) preservando modo y symlink
+  target. La config global real `~/.config/opencode/opencode.json` fue
+  reaplicada el 2026-12-20 (modelos proyectados y permisos) y el 2026-12-28
+  (prompts dev-0065..dev-0068; backup externo y dry-run posterior
+  `changed:false`). El 2026-12-29, tras dev-0075..dev-0078, el dry-run
+  read-only con el seed `sequential` da `changed:false` (la config real no se
+  tocó); `default_agent` sigue `gentle-orchestrator` (ver §2.3).
 - CLI de configuración (`src/config/{management,validation,diff,backups,
   restore,atomic,args,opencode-install}.ts`, `src/cli/config.ts`; todos los
   comandos con `--core` aceptan `--core <dir>`/`--core=<dir>`, default `core`,
   con expansión de `~` inicial):
-  - Lectura read-only: `alh config roles|models|providers [--core <dir>]` →
-    JSON `{coreDir, path, document}` con el YAML parseado tal cual (sin
-    normalización).
+  - Lectura read-only: `alh config roles|models|providers|profiles [--core
+    <dir>]` → JSON `{coreDir, path, document}` con el YAML parseado tal cual
+    (sin normalización).
   - Validación: `alh config validate [--core <dir>]` → JSON
-    `{ok, coreDir, files:{roles,models,providers}, findings}`; findings
+    `{ok, coreDir, files:{roles,models,providers,profiles}, findings}`; findings
     `{severity:"error"|"warning", code, file, message, path?}`; exit 0 cuando
     la validación completa aunque `ok:false`. Chequea legibilidad/YAML
     parseado/root mapping/`version:1`; shape de roles, id único, tier
@@ -163,7 +182,13 @@ adapter, brief/handoff JSON externos.
     refs de `defaults.tier_provider` a providers existentes. No exige
     facts/limits/capabilities/cost/override provenance, no chequea
     charters/schemas/policies/permissions, no hace probes de red ni toca
-    `models.lock`.
+    `models.lock`. Además valida `profiles.yaml`: `profiles` con `sequential`
+    y `parallel` obligatorios, `active` válido, `models` por rol con refs a
+    roles/modelos existentes (los 10 roles del catálogo), path relativo seguro
+    y archivo no vacío de `orchestrator_prompt_addendum` bajo `opencode/`, y
+    compatibilidad del perfil de inferencia local derivado del campo `profile`
+    de `models.yaml` (rechaza mezclar `1m`/`p4-256k` en un perfil y perfiles
+    derivados no seleccionables/inexistentes en `policies/profiles.yaml`).
   - Edición limitada: `alh config set-role <role-id> [--model <model_ref>]
     [--tier lead|review|exec] [--active true|false] [--dry-run] [--no-backup]`
     actualiza solo `model_ref`, `tier` y/o `active` declarados, conserva
@@ -180,7 +205,12 @@ adapter, brief/handoff JSON externos.
     solo `enabled`; habilitar un provider cloud devuelve warning no
     bloqueante `provider.cloud_egress` (egress cloud/fuera del host, policy
     `allowed_with_warning`, sin redacción automática) y nunca guarda/imprime
-    credenciales.
+    credenciales; `alh config set-profile <sequential|parallel> [--core <dir>]
+    [--dry-run] [--no-backup]` cambia `active`; `alh config set-profile-model
+    <sequential|parallel> <role-id> --model <model_ref> [...]` actualiza el
+    `model_ref` de un rol en ese perfil (10 roles del catálogo; fallback a
+    `roles.yaml`), ambos con validación de candidato, CAS, backup externo y
+    escritura atómica.
   - Mecánica de mutaciones: dry-run y aplicado devuelven JSON
     `{changed, file, dryRun, diff, beforeSha256, afterSha256, backupPath?,
     warnings?}` (campos opcionales ausentes si no aplican); diff unificado con
@@ -226,7 +256,12 @@ adapter, brief/handoff JSON externos.
     locales/red. Renderer sanitiza controles/ESC en header/body/status/footer
     y mide anchos de celdas (CJK/emoji wide, combining marks) para truncar/
     envolver sin salirse de columnas/filas. Pantallas: Home (core dir,
-    resumen de validación, menú Roles/Models/Providers/Validate), Roles list +
+    resumen de validación, menú Roles/Models/Profiles/Providers/Validate),
+    Profiles list + Profile edit (secuencial/paralelo con `(active)` y
+    `local_inference` derivado; Set active y un model picker por cada uno de
+    los 10 roles; Preview/CAS/backup/atómico solo sobre `core/profiles.yaml`;
+    aviso de `alh config install-open-code` + sesión nueva y recarga local
+    manual; nunca escribe config OpenCode ni carga modelos), Roles list +
     Role edit (picker de modelos existentes, ciclo de tier `lead`/`review`/
     `exec`, toggle active), Models list + Model edit (sin inputs de texto
     libre: filas `Compaction: <value>`, `Fallbacks: <joined o (none)>` y
@@ -422,15 +457,17 @@ adapter, brief/handoff JSON externos.
   D-17 adaptados al camino nativo (store, gate/sellado v2, landing/publish
   encadenados, artifacts verificados, ledger v2); D-07 (catálogo de modelos y
   fail closed en `unknown`); D-08 (perfiles/memoria); D-11 (TUI solo
-  configuration/management); D-15 (TypeScript + Bun). D-09 (pilot del
-  benchmark) y D-10 (auto-compact, milestone 1.5) siguen abiertas en P1.
+  configuration/management); D-15 (TypeScript + Bun); D-35 (perfiles de
+  harness sequential/parallel elegidos al cargar/provisionar, `core/profiles.yaml`,
+  TUI/CLI y proyección al instalador). D-09 (pilot del benchmark) y D-10
+  (auto-compact, milestone 1.5) siguen abiertas en P1.
 - **Históricas / retiradas por D-30/D-31:** D-03, D-06, D-12..D-14,
   D-18..D-29 (driver/FSM/Go/adapter/brief y protocolos asociados). El detalle
   está en `docs/OPEN-DECISIONS.md`; no reescribir su historia.
 
 ---
 
-## 4. Estado completado (hasta dev-0068)
+## 4. Estado completado (hasta dev-0079)
 
 - Migración nativa D-30/D-31 completada en tres commits:
   - `843d707` `refactor: retire legacy driver and adopt native ledger v2` (dev-0043)
@@ -457,6 +494,13 @@ adapter, brief/handoff JSON externos.
   - **dev-0066 (`5f0b285`)** `feat(agents): guide quality-oriented tool selection` — guía de proceso de tool selection en los cinco prompts (elegir herramientas/evidencia por categoría/riesgo, calidad sobre costo/tokens, pedir permiso para tools/MCPs extra; sin receta fija).
   - **dev-0067 (`7b72418`)** `feat(agents): bound orchestrator shell context` — context discipline en el orquestador (salidas acotadas/filtradas, diffs scoped, JSON/refs de `alh gate run`, sin saltear checks) y protocolo de medición en `dev/probes/0067-orchestrator-shell-context.md`.
   - **dev-0068 (`5be2acb`)** `feat(agents): allow safe parallel delegation on disjoint paths` — paralelismo seguro (read-only concurrentes independientes; builders concurrentes sólo con tasks independientes, allowed paths disjuntos, sin estado/recursos compartidos ni dependencias; si no, serializar; un writer por archivo/path).
+- Perfiles de harness secuencial/paralelo (mergeados a `master` 2026-12-29; todos gateados/verificados y ledgers dev `done`):
+  - **dev-0075 (`d5d7e1b`)** `feat(config): add harness profiles schema and validation` — `core/profiles.yaml`, validación cruzada (roles/modelos, inferencia local derivada, addendum), `config profiles`.
+  - **dev-0076 (`e03a2db`)** `feat(config): add profile selection and role model edits` — `setProfile` quirúrgico + CLI `set-profile`/`set-profile-model`.
+  - **dev-0077 (`7564519`)** `feat(installer): project active harness profile and parallel guidance` — proyección del perfil activo, fallback a roles, addendum `parallel-orchestrator.md`.
+  - **dev-0078 (`dfcc5c2`)** `feat(tui): add profiles screen for active selection and role models` — pantalla Profiles con selectores, derivación local y aviso de provisioning/recarga.
+  - **dev-0079** cierre documental (README/NEXT-SESSION/OPEN-DECISIONS D-35/tui-spec).
+- Gate de perfiles (`dev-0078`): **466 tests pasan, 0 fallan** (`bun test`, 19 archivos, 6934 expect calls), `bun run typecheck` limpio, `python3 core/schemas/validate.py` pasa con fallback builtin-subset; `alh config install-open-code --dry-run --core core` real `changed:false` (read-only, sin write/backup).
 - Gate de la remediación (`6729355`): **441 tests pasan, 0 fallan** (`bun test`, 19 archivos, 6255 expect calls), `bun run typecheck` limpio, `python3 core/schemas/validate.py` pasa con fallback builtin-subset.
 - Gate de los ajustes de workflow (`dev-0068` / `5be2acb`; mismo resultado en 0065..0068): **445 tests pasan, 0 fallan** (`bun test`, 19 archivos, 6360 expect calls), `bun run typecheck` limpio (incluye `src`, `tests`, `benchmark`), `python3 core/schemas/validate.py` pasa con fallback builtin-subset (módulo Python `jsonschema` ausente).
 - Config global reaplicada el 2026-12-20 con proyección de modelos/permisos y el 2026-12-28 con los prompts dev-0065..dev-0068 (ver §2.3); dry-run posterior `changed:false`.
@@ -509,9 +553,12 @@ adapter, brief/handoff JSON externos.
 
 1. **Instalador real (aplicado 2026-12-20 y 2026-12-28):** `~/.config/opencode/opencode.json`
    ya tiene los `model_ref` de `core/roles.yaml`, las reglas de permisos y los
-   prompts dev-0065..dev-0068; ver §2.3. Si se cambia `roles.yaml` o los
-   prompts, hay que volver a correr `alh config install-open-code` en sesión
-   nueva. `default_agent` sigue siendo `gentle-orchestrator` (decisión del
+   prompts dev-0065..dev-0068; ver §2.3. Dry-run posterior a dev-0075..dev-0078
+   (2026-12-29) con `core/profiles.yaml` activo `sequential`: `changed:false`
+   (no se escribió la config real). Si se cambia `roles.yaml`, `profiles.yaml`
+   (perfil activo/modelos) o los prompts, hay que volver a correr `alh config
+   install-open-code` en sesión nueva y con confirmación para tocar la config
+   real. `default_agent` sigue siendo `gentle-orchestrator` (decisión del
    usuario, no cambiar sin pedido).
 2. **CLI/TUI de configuración/management** según `docs/tui-spec.md`: siguen
    pendientes doctor/health/preflight (`TODO-TUI-02`/`TODO-TUI-07`,
@@ -521,7 +568,8 @@ adapter, brief/handoff JSON externos.
    backups externos `list`/`restore` ya shipped como operación 8),
    coordinación con sesiones activas (`TODO-TUI-05`), credenciales
    (`TODO-TUI-08`), límites de edición de charters/skills/permissions
-   (`TODO-TUI-09`), edición de políticas de compaction/perfiles,
+   (`TODO-TUI-09`), edición de políticas de compaction/perfiles locales (los
+   perfiles de harness ya viven en `core/profiles.yaml`),
    target/ownership (`TODO-TUI-03`), app separada `alh-tui` y TUI polish/
    dashboards. Override de tests por proyecto para el gate: trabajo futuro sin
    formato decidido. Registro de TODO abierto; no inventar decisiones ni
@@ -547,15 +595,15 @@ adapter, brief/handoff JSON externos.
    - tool selection orientado a calidad en los cinco prompts (proceso de juicio, no receta fija; permiso para tools/MCPs extra);
    - context discipline del orquestador para acotar salidas de `shell` (protocolo de medición en `dev/probes/0067-orchestrator-shell-context.md`; medición real antes/después pendiente de sesiones nuevas con los prompts ya instalados);
    - paralelismo seguro con allowed paths disjuntos (un writer por archivo/path; serializar ante solapamiento/estado compartido/duda).
-8. **Diferenciación de perfiles secuenciales y paralelos (pendiente de diseño/implementación, no decidido):** hoy hay un solo agente/perfil `alh-builder` y el paralelismo es sólo una regla de prompt (varios builders comparten modelo, contexto y permisos). Falta modelar y configurar perfiles diferenciados —por ejemplo un builder secuencial (`p1`, contexto grande) y uno paralelo (`pN`, varios slots con contexto menor)— y que el orquestador elija según atomicidad/independencia de las tareas y memoria local disponible. Motivo: con modelos locales la memoria es el límite; `p1` vs `pN` cambia el contexto por instancia y la concurrencia. Alternativas a evaluar (sin decisión tomada): 1× Qwen4 1M (`parallel 1`, 1.048M de contexto, 10.31 GiB de KV pinned), 4× Qwen4 256k `p4-256k` (4 slots de 262k c/u, ~10.32 GiB de KV total, misma pileta), o 1× Muse Glimmer (hecho registrado: `meta.n_ctx` configurado 262144 = 256k, no 512k; train 1.048M; GPU-only `--parallel 1`, sin perfil pN; no cohabitar con Qwen4 si la RAM está justa). Considerar que los workers suelen llegar a 400-600k de contexto (a veces 800k) y las tareas son largas/multi-paso: para usar `p4-256k` habría que pedir al orquestador tareas más atómicas (contexto efectivo por debajo de ~256k) con handoffs que reseteen contexto entre subtareas. Si cambiar entre 1M y `p4-256k` no requiere descargar/recargar el modelo, puede convenir elegir el perfil por tarea; si sí requiere reload/carga (o cambiar Qwen↔Muse), conviene estabilizar un perfil por sesión/fase y elegir el default según calidad medida y atomicidad. Muse quedaría como perfil especializado secuencial (p. ej. visión/UI o calidad diferencial), no como reemplazo paralelo. El switch seguiría siendo en task boundary/sin workers activos (ver `core/policies/profiles.yaml`). **Investigado 2026-12-29 (sin cargar/descargar modelos):** el cambio 1M↔p4-256k **no descarga nada de red**: usa los mismos archivos Qwen4 UD-IQ4_XS ya instalados (~53 GB de modelos + pack de 782 MB, con `.done` y `component_status: present`; Strata no descarga durante launch/serve), y sólo cambia flags de arranque (`--max-context 1048576 --parallel 1` vs `--max-context 262144 --parallel 4`). Pero **sí requiere descargar de memoria y recargar**: `modelo-qwen4-256k-p4`/`modelo-qwen4-1m` actualizan `~/.config/llama/strata.conf` y `modelo up` ejecuta `strata launch --stop` y relanza `strata launch` (proceso nuevo; recarga pesos/expert arena/MTP/visión). En logs de autoload, recargas de 1M medidas: ~73-80 s entre request y ready (`Loading the model… 60 s` en `modelo-launch.log`); p4 no se midió. Hallazgo operativo: `~/.local/state/strata/launch/ud-iq4_xs-256k.json` hoy contiene una config custom (SC117 uncensored, 2026-12-26); verificar/limpiar antes de usar el perfil p4 oficial para no heredar/choquear settings. **Dirección decidida por el usuario (2026-12-29, aún NO implementada; no aplicar todavía):** mantener disponibles ambos perfiles (secuencial y paralelo), pero que el perfil se elija **al cargar el harness** (no dinámicamente por tarea); cada perfil tiene su propia lista de modelos (el secuencial su lista y el paralelo su lista), los modelos de cada perfil son configurables, y el usuario elige el perfil desde `alh config tui`. Queda pendiente diseñar/implementar el esquema de configuración, el selector en la TUI, la proyección al cargar/provisionar agentes y la relación con los perfiles locales/`profiles.yaml`; no tocar la config actual en esta nota. El perfil paralelo debe empujar al orquestador a delegar tareas más atómicas; el perfil secuencial a priori no.
+8. **Perfiles de harness secuencial/paralelo (implementados 2026-12-29, D-35; dev-0075..dev-0079):** `core/profiles.yaml` define `active` (`sequential` default) y perfiles fijos `sequential`/`parallel` con `models` rol→`model_ref` para los 10 roles (fallback a `roles.yaml`); `orchestrator_prompt_addendum` opcional apunta bajo `opencode/` (solo `parallel` usa `core/opencode/profiles/parallel-orchestrator.md` para empujar tareas más atómicas). La relación con `core/policies/profiles.yaml` es derivada del campo `profile` de los modelos locales: la validación rechaza mezclar `1m`/`p4-256k` en un mismo perfil, sin duplicar hechos de memoria. `alh config install-open-code` exige `profiles.yaml` válido, proyecta el perfil activo a los cinco `alh-*` y appendea el addendum solo si está definido; dry-run real 2026-12-29 `changed:false` (sin write real). `alh config tui` agrega Home → Profiles (lista con `(active)` y `local_inference` derivado; Profile edit con Set active y model picker por cada rol; Preview/CAS/backup/atómico solo sobre `core/profiles.yaml`; aviso de `install-open-code` + sesión nueva + recarga local manual) y la CLI suma `config profiles`, `set-profile`, `set-profile-model`. Histórico de la decisión/investigación: el cambio 1M↔p4-256k usa archivos locales sin descarga de red pero hace stop/restart y recarga de memoria (~73-80 s medido para 1M; p4 no medido); `~/.local/state/strata/launch/ud-iq4_xs-256k.json` contenía config custom SC117 (2026-12-26), verificar antes de usar p4 oficial. No hay switch dinámico por tarea; el perfil sigue siendo al cargar y el proveedor local debe estar cargado con el perfil correspondiente por el operador.
 
 ---
 
 ## 7. Archivos
 
 - `README.md` — overview actual, comandos y mapa de ramas.
-- `docs/OPEN-DECISIONS.md` — decisiones (D-30/D-31/D-32/D-33/D-34 actuales;
-  historia previa).
+- `docs/OPEN-DECISIONS.md` — decisiones (D-30/D-31/D-32/D-33/D-34/D-35
+  actuales; historia previa).
 - `docs/NEXT-SESSION.md` — este handoff.
 - `docs/tui-spec.md` — spec draft de la rama de configuración/management
   (`alh-tui` / `alh config`, TUI MVP shipped, registro TODO/ASSUMPTION
@@ -564,10 +612,15 @@ adapter, brief/handoff JSON externos.
   históricos pre-D-30 con banner de estado.
 - `core/opencode/*.md` — prompts nativos de agentes (input no confiable,
   tool selection orientado a calidad, context discipline del orquestador,
-  cierre documental, paralelismo seguro, inspección git/`--allow-env`).
+  cierre documental, paralelismo seguro, inspección git/`--allow-env`);
+  `core/opencode/profiles/parallel-orchestrator.md` — addendum de atomicidad
+  para el perfil paralelo.
+- `core/profiles.yaml` — perfiles de harness `sequential`/`parallel`, perfil
+  activo y modelos por rol (10 roles); fallback a `core/roles.yaml`.
+- `src/config/profiles.ts` — ids/validación de perfiles y path del addendum.
 - `src/config/opencode-install.ts` — instalador V2 idempotente con JSONC,
-  proyección de modelos de rol, permisos endurecidos, backup externo y
-  escritura atómica durable.
+  proyección de modelos del perfil activo y addendum, permisos endurecidos,
+  backup externo y escritura atómica durable.
 - `src/config/{management,validation,diff,args}.ts` — CLI de config:
   lectura/validación (cross-checks/warnings), edición quirúrgica YAML, diff
   unificado LCS.

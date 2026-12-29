@@ -1,15 +1,25 @@
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { parse, parseDocument } from "yaml";
+import {
+  HARNESS_PROFILE_IDS,
+  isHarnessProfileId,
+  normalizeProfileAddendumPath,
+} from "./profiles";
 
-export const CONFIG_FILE_KEYS = ["roles", "models", "providers"] as const;
+export const CONFIG_FILE_KEYS = ["roles", "models", "providers", "profiles"] as const;
 export type ConfigFileKey = (typeof CONFIG_FILE_KEYS)[number];
-export type ConfigFileName = "roles.yaml" | "models.yaml" | "providers.yaml";
+export type ConfigFileName =
+  | "roles.yaml"
+  | "models.yaml"
+  | "providers.yaml"
+  | "profiles.yaml";
 
 export const CONFIG_FILE_NAMES: Record<ConfigFileKey, ConfigFileName> = {
   roles: "roles.yaml",
   models: "models.yaml",
   providers: "providers.yaml",
+  profiles: "profiles.yaml",
 };
 
 export interface ValidationFinding {
@@ -24,10 +34,13 @@ export interface ConfigDocuments {
   roles?: unknown;
   models?: unknown;
   providers?: unknown;
+  profiles?: unknown;
 }
 
 export interface ValidateConfigOptions {
   allowedCompactionValues?: ReadonlySet<string>;
+  allowedInferenceProfiles?: ReadonlySet<string>;
+  coreDir?: string;
 }
 
 export interface CoreValidationResult {
@@ -68,7 +81,7 @@ function makeFinding(
   return finding;
 }
 
-export function loadCompactionProfileOptions(
+function loadSelectableInferenceProfiles(
   coreDir: string,
 ): string[] | undefined {
   const profilesPath = path.join(coreDir, "policies", "profiles.yaml");
@@ -87,7 +100,7 @@ export function loadCompactionProfileOptions(
   if (!isPlainObject(document) || !isPlainObject(document["profiles"])) {
     return undefined;
   }
-  const options: string[] = ["unprofiled"];
+  const options: string[] = [];
   for (const [key, value] of Object.entries(document["profiles"])) {
     if (!isPlainObject(value)) continue;
     if (value["kind"] === "external_manual") continue;
@@ -95,6 +108,25 @@ export function loadCompactionProfileOptions(
     options.push(key);
   }
   return options;
+}
+
+export function loadCompactionProfileOptions(
+  coreDir: string,
+): string[] | undefined {
+  const selectable = loadSelectableInferenceProfiles(coreDir);
+  if (selectable === undefined) return undefined;
+  const options: string[] = ["unprofiled"];
+  for (const option of selectable) {
+    if (!options.includes(option)) options.push(option);
+  }
+  return options;
+}
+
+export function loadSelectableInferenceProfileSet(
+  coreDir: string,
+): Set<string> | undefined {
+  const selectable = loadSelectableInferenceProfiles(coreDir);
+  return selectable === undefined ? undefined : new Set(selectable);
 }
 
 interface ModelOrigin {
@@ -571,6 +603,260 @@ function validateProviders(
   }
 }
 
+interface ProfilesCrossValidation {
+  knownRoleIds?: ReadonlySet<string> | undefined;
+  roleModelById?: ReadonlyMap<string, string> | undefined;
+  knownModelIds?: ReadonlySet<string> | undefined;
+  modelProfileById?: ReadonlyMap<string, string> | undefined;
+}
+
+function validateProfiles(
+  root: Record<string, unknown>,
+  findings: ValidationFinding[],
+  cross: ProfilesCrossValidation,
+  options: ValidateConfigOptions,
+): void {
+  const file: ConfigFileName = "profiles.yaml";
+  const rawProfiles = root["profiles"];
+  if (!isPlainObject(rawProfiles)) {
+    findings.push(
+      makeFinding(
+        "profiles.shape",
+        file,
+        "profiles must be an object map of profile definitions",
+        "profiles",
+      ),
+    );
+    return;
+  }
+
+  for (const profileId of HARNESS_PROFILE_IDS) {
+    if (!Object.prototype.hasOwnProperty.call(rawProfiles, profileId)) {
+      findings.push(
+        makeFinding(
+          "profiles.missing_profile",
+          file,
+          `profiles must define "${profileId}"`,
+          `profiles.${profileId}`,
+        ),
+      );
+    }
+  }
+  for (const key of Object.keys(rawProfiles)) {
+    if (!isHarnessProfileId(key)) {
+      findings.push(
+        makeFinding(
+          "profiles.unknown_profile",
+          file,
+          `unknown profile "${key}" (expected sequential, parallel)`,
+          `profiles.${key}`,
+        ),
+      );
+    }
+  }
+
+  const active = root["active"];
+  if (!isNonEmptyString(active)) {
+    findings.push(
+      makeFinding(
+        "profiles.invalid_active",
+        file,
+        "active must be a non-empty profile id",
+        "active",
+      ),
+    );
+  } else if (!isHarnessProfileId(active) || !Object.prototype.hasOwnProperty.call(rawProfiles, active)) {
+    findings.push(
+      makeFinding(
+        "profiles.invalid_active",
+        file,
+        `active profile "${active}" is not defined in profiles`,
+        "active",
+      ),
+    );
+  }
+
+  for (const profileId of HARNESS_PROFILE_IDS) {
+    if (!Object.prototype.hasOwnProperty.call(rawProfiles, profileId)) continue;
+    const entry = rawProfiles[profileId];
+    const entryPath = `profiles.${profileId}`;
+    if (!isPlainObject(entry)) {
+      findings.push(
+        makeFinding(
+          "profiles.shape",
+          file,
+          `profile "${profileId}" must be an object`,
+          entryPath,
+        ),
+      );
+      continue;
+    }
+
+    const addendum = entry["orchestrator_prompt_addendum"];
+    if (addendum !== undefined) {
+      const addendumPath = `${entryPath}.orchestrator_prompt_addendum`;
+      if (!isNonEmptyString(addendum)) {
+        findings.push(
+          makeFinding(
+            "profiles.invalid_addendum",
+            file,
+            `profile "${profileId}" orchestrator_prompt_addendum must be a non-empty string`,
+            addendumPath,
+          ),
+        );
+      } else {
+        const normalized = normalizeProfileAddendumPath(addendum);
+        if (normalized === null) {
+          findings.push(
+            makeFinding(
+              "profiles.invalid_addendum",
+              file,
+              `profile "${profileId}" orchestrator_prompt_addendum must be a relative path under opencode/`,
+              addendumPath,
+            ),
+          );
+        } else if (options.coreDir !== undefined) {
+          const addendumFile = path.join(options.coreDir, ...normalized.split("/"));
+          let content: string | undefined;
+          try {
+            content = readFileSync(addendumFile, "utf8");
+          } catch {
+            content = undefined;
+          }
+          if (content === undefined) {
+            findings.push(
+              makeFinding(
+                "profiles.invalid_addendum",
+                file,
+                `profile "${profileId}" orchestrator_prompt_addendum file is missing: ${normalized}`,
+                addendumPath,
+              ),
+            );
+          } else if (content.trim().length === 0) {
+            findings.push(
+              makeFinding(
+                "profiles.invalid_addendum",
+                file,
+                `profile "${profileId}" orchestrator_prompt_addendum file is empty: ${normalized}`,
+                addendumPath,
+              ),
+            );
+          }
+        }
+      }
+    }
+
+    const rawModels = entry["models"];
+    if (!isPlainObject(rawModels)) {
+      findings.push(
+        makeFinding(
+          "profiles.invalid_models",
+          file,
+          `profile "${profileId}" models must be a mapping of role id to model_ref`,
+          `${entryPath}.models`,
+        ),
+      );
+      continue;
+    }
+
+    const explicitModels = new Map<string, string>();
+    for (const [roleId, rawModelRef] of Object.entries(rawModels)) {
+      const modelPath = `${entryPath}.models.${roleId}`;
+      if (!isNonEmptyString(roleId)) {
+        findings.push(
+          makeFinding(
+            "profiles.invalid_models",
+            file,
+            `profile "${profileId}" models keys must be non-empty role ids`,
+            modelPath,
+          ),
+        );
+        continue;
+      }
+      if (cross.knownRoleIds !== undefined && !cross.knownRoleIds.has(roleId)) {
+        findings.push(
+          makeFinding(
+            "profiles.unknown_role",
+            file,
+            `profile "${profileId}" references unknown role "${roleId}"`,
+            modelPath,
+          ),
+        );
+      }
+      if (!isNonEmptyString(rawModelRef)) {
+        findings.push(
+          makeFinding(
+            "profiles.invalid_model_ref",
+            file,
+            `profile "${profileId}" model_ref for role "${roleId}" must be a non-empty string`,
+            modelPath,
+          ),
+        );
+        continue;
+      }
+      const modelRef = rawModelRef.trim();
+      explicitModels.set(roleId, modelRef);
+      if (cross.knownModelIds !== undefined && !cross.knownModelIds.has(modelRef)) {
+        findings.push(
+          makeFinding(
+            "profiles.unknown_model",
+            file,
+            `profile "${profileId}" role "${roleId}" references unknown model "${modelRef}"`,
+            modelPath,
+          ),
+        );
+      }
+    }
+
+    const effectiveModels = new Map<string, string>(explicitModels);
+    if (cross.roleModelById !== undefined) {
+      for (const [roleId, modelRef] of cross.roleModelById) {
+        if (!effectiveModels.has(roleId) && isNonEmptyString(modelRef)) {
+          effectiveModels.set(roleId, modelRef);
+        }
+      }
+    }
+
+    const localProfiles = new Map<string, Set<string>>();
+    for (const [roleId, modelRef] of effectiveModels) {
+      const localProfile = cross.modelProfileById?.get(modelRef);
+      if (!isNonEmptyString(localProfile)) continue;
+      let refs = localProfiles.get(localProfile);
+      if (refs === undefined) {
+        refs = new Set<string>();
+        localProfiles.set(localProfile, refs);
+      }
+      refs.add(modelRef);
+    }
+
+    if (localProfiles.size > 1) {
+      const detail = [...localProfiles.entries()]
+        .map(([localProfile, refs]) => `${localProfile} (${[...refs].join(", ")})`)
+        .join("; ");
+      findings.push(
+        makeFinding(
+          "profiles.incompatible_local_profiles",
+          file,
+          `profile "${profileId}" mixes incompatible local inference profiles: ${detail}`,
+          `${entryPath}.models`,
+        ),
+      );
+    } else if (localProfiles.size === 1 && options.allowedInferenceProfiles !== undefined) {
+      const localProfile = [...localProfiles.keys()][0]!;
+      if (!options.allowedInferenceProfiles.has(localProfile)) {
+        findings.push(
+          makeFinding(
+            "profiles.unknown_inference_profile",
+            file,
+            `profile "${profileId}" requires local inference profile "${localProfile}" which is not selectable in policies/profiles.yaml`,
+            `${entryPath}.models`,
+          ),
+        );
+      }
+    }
+  }
+}
+
 export function validateConfigDocuments(
   docs: ConfigDocuments,
   options: ValidateConfigOptions = {},
@@ -641,6 +927,34 @@ export function validateConfigDocuments(
     }
   }
 
+  const knownRoleIds = new Set<string>();
+  const roleModelById = new Map<string, string>();
+  const rawRoles = roots.roles?.["roles"];
+  if (Array.isArray(rawRoles)) {
+    for (const entry of rawRoles) {
+      if (!isPlainObject(entry)) continue;
+      const id = entry["id"];
+      if (!isNonEmptyString(id)) continue;
+      knownRoleIds.add(id);
+      const modelRef = entry["model_ref"];
+      if (!roleModelById.has(id) && isNonEmptyString(modelRef)) {
+        roleModelById.set(id, modelRef);
+      }
+    }
+  }
+
+  const modelProfileById = new Map<string, string>();
+  if (Array.isArray(rawModels)) {
+    for (const entry of rawModels) {
+      if (!isPlainObject(entry)) continue;
+      const id = entry["id"];
+      const profile = entry["profile"];
+      if (isNonEmptyString(id) && isNonEmptyString(profile) && !modelProfileById.has(id)) {
+        modelProfileById.set(id, profile.trim());
+      }
+    }
+  }
+
   if (roots.roles !== undefined) {
     validateRoles(roots.roles, findings, knownModelIds, {
       modelProviderById,
@@ -659,6 +973,19 @@ export function validateConfigDocuments(
   if (providersRoot !== undefined) {
     validateProviders(providersRoot, findings);
   }
+  if (roots.profiles !== undefined) {
+    validateProfiles(
+      roots.profiles,
+      findings,
+      {
+        knownRoleIds: roots.roles === undefined ? undefined : knownRoleIds,
+        roleModelById: roots.roles === undefined ? undefined : roleModelById,
+        knownModelIds,
+        modelProfileById,
+      },
+      options,
+    );
+  }
 
   return findings;
 }
@@ -668,6 +995,7 @@ export function validateCoreDir(coreDir: string): CoreValidationResult {
     roles: path.join(coreDir, "roles.yaml"),
     models: path.join(coreDir, "models.yaml"),
     providers: path.join(coreDir, "providers.yaml"),
+    profiles: path.join(coreDir, "profiles.yaml"),
   };
   const loadFindings: ValidationFinding[] = [];
   const docs: ConfigDocuments = {};
@@ -711,13 +1039,16 @@ export function validateCoreDir(coreDir: string): CoreValidationResult {
     docs[key] = parsed;
   }
 
+  const options: ValidateConfigOptions = { coreDir };
   const compactionOptions = loadCompactionProfileOptions(coreDir);
-  const documentFindings =
-    compactionOptions === undefined
-      ? validateConfigDocuments(docs)
-      : validateConfigDocuments(docs, {
-          allowedCompactionValues: new Set(compactionOptions),
-        });
+  if (compactionOptions !== undefined) {
+    options.allowedCompactionValues = new Set(compactionOptions);
+  }
+  const inferenceProfiles = loadSelectableInferenceProfileSet(coreDir);
+  if (inferenceProfiles !== undefined) {
+    options.allowedInferenceProfiles = inferenceProfiles;
+  }
+  const documentFindings = validateConfigDocuments(docs, options);
   const findings = [...loadFindings, ...documentFindings];
   return {
     ok: findings.every((finding) => finding.severity !== "error"),

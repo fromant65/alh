@@ -14,10 +14,10 @@ import * as path from "node:path";
 import { parse, stringify } from "yaml";
 import { listBackups } from "../src/config/backups";
 import { setModel } from "../src/config/management";
-import { validateConfigDocuments } from "../src/config/validation";
+import { validateConfigDocuments, validateCoreDir } from "../src/config/validation";
 
 const fixturesCore = path.join(import.meta.dir, "fixtures", "core");
-const CONFIG_FILES = ["roles.yaml", "models.yaml", "providers.yaml"] as const;
+const CONFIG_FILES = ["roles.yaml", "models.yaml", "providers.yaml", "profiles.yaml"] as const;
 
 const tempDirs: string[] = [];
 let originalStateHome: string | undefined;
@@ -228,5 +228,128 @@ describe("config validation library checks", () => {
     expect(readBytes(dir, "roles.yaml").equals(beforeRoles)).toBe(true);
     expect(backupNames(dir, "models.yaml")).toEqual([]);
     expect(backupNames(dir, "roles.yaml")).toEqual([]);
+  });
+});
+
+
+describe("profiles validation", () => {
+  test("fixture profiles validate ok and include profiles file in result", () => {
+    const dir = makeCoreFixture();
+    const result = validateCoreDir(dir);
+    expect(result.ok).toBe(true);
+    expect(result.findings).toEqual([]);
+    expect(result.files.profiles).toBe(path.join(dir, "profiles.yaml"));
+  });
+
+  test("reports shape, required profile, active, role, and model errors", () => {
+    const dir = makeCoreFixture();
+    rewriteYaml(dir, "profiles.yaml", (doc) => {
+      delete doc.profiles.sequential;
+      doc.profiles.parallel.models.ghostRole = "strata/strata-qwen4-1m";
+      doc.profiles.parallel.models.builder = "opencode-go/ghost-model";
+    });
+    const result = validateCoreDir(dir);
+    expect(result.ok).toBe(false);
+    const codes = result.findings.map((finding) => finding.code);
+    expect(codes).toContain("profiles.missing_profile");
+    expect(codes).toContain("profiles.unknown_role");
+    expect(codes).toContain("profiles.unknown_model");
+  });
+
+  test("validates active profile and rejects unknown profile keys", () => {
+    const dir = makeCoreFixture();
+    rewriteYaml(dir, "profiles.yaml", (doc) => {
+      doc.active = "fast";
+      doc.profiles.turbo = { models: {} };
+    });
+    const result = validateCoreDir(dir);
+    expect(result.ok).toBe(false);
+    expect(result.findings.some((finding) => finding.code === "profiles.invalid_active")).toBe(true);
+    expect(result.findings.some((finding) => finding.code === "profiles.unknown_profile")).toBe(true);
+  });
+
+  test("rejects mixed local inference profiles and unknown derived profile", () => {
+    const mixedDir = makeCoreFixture();
+    rewriteYaml(mixedDir, "profiles.yaml", (doc) => {
+      doc.profiles.sequential.models.builder = "strata/strata-qwen4-256k-p4";
+    });
+    const mixed = validateCoreDir(mixedDir);
+    expect(mixed.ok).toBe(false);
+    const finding = mixed.findings.find(
+      (entry) => entry.code === "profiles.incompatible_local_profiles",
+    );
+    expect(finding?.severity).toBe("error");
+    expect(finding?.message).toContain("1m");
+    expect(finding?.message).toContain("p4-256k");
+
+    const unknownDir = makeCoreFixture();
+    rewriteYaml(unknownDir, "models.yaml", (doc) => {
+      doc.models.find((entry: any) => entry.id === "strata/strata-qwen4-1m").profile =
+        "ghost-profile";
+    });
+    const unknown = validateCoreDir(unknownDir);
+    expect(unknown.ok).toBe(false);
+    expect(
+      unknown.findings.some(
+        (entry) => entry.code === "profiles.unknown_inference_profile",
+      ),
+    ).toBe(true);
+  });
+
+  test("validates orchestrator addendum paths and file existence", () => {
+    const badPathDir = makeCoreFixture();
+    rewriteYaml(badPathDir, "profiles.yaml", (doc) => {
+      doc.profiles.parallel.orchestrator_prompt_addendum = "../secrets.txt";
+    });
+    const badPath = validateCoreDir(badPathDir);
+    expect(badPath.ok).toBe(false);
+    expect(
+      badPath.findings.some(
+        (entry) =>
+          entry.code === "profiles.invalid_addendum" &&
+          entry.path === "profiles.parallel.orchestrator_prompt_addendum",
+      ),
+    ).toBe(true);
+
+    const missingFileDir = makeCoreFixture();
+    rewriteYaml(missingFileDir, "profiles.yaml", (doc) => {
+      doc.profiles.parallel.orchestrator_prompt_addendum =
+        "opencode/profiles/missing.md";
+    });
+    const missingFile = validateCoreDir(missingFileDir);
+    expect(missingFile.ok).toBe(false);
+    expect(
+      missingFile.findings.some(
+        (entry) =>
+          entry.code === "profiles.invalid_addendum" &&
+          entry.message.includes("missing"),
+      ),
+    ).toBe(true);
+
+    const validDir = makeCoreFixture();
+    mkdirSync(path.join(validDir, "opencode", "profiles"), { recursive: true });
+    writeText(
+      validDir,
+      "opencode/profiles/parallel-orchestrator.md",
+      "## Parallel profile\n\nPrefer atomic tasks.\n",
+    );
+    rewriteYaml(validDir, "profiles.yaml", (doc) => {
+      doc.profiles.parallel.orchestrator_prompt_addendum =
+        "opencode/profiles/parallel-orchestrator.md";
+    });
+    const valid = validateCoreDir(validDir);
+    expect(valid.ok).toBe(true);
+    expect(valid.findings).toEqual([]);
+
+    writeText(validDir, "opencode/profiles/parallel-orchestrator.md", "   \n");
+    const empty = validateCoreDir(validDir);
+    expect(empty.ok).toBe(false);
+    expect(
+      empty.findings.some(
+        (entry) =>
+          entry.code === "profiles.invalid_addendum" &&
+          entry.message.includes("empty"),
+      ),
+    ).toBe(true);
   });
 });

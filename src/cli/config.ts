@@ -168,7 +168,7 @@ function runConfigBackupsCommand(args: readonly string[]): number {
 }
 
 function runReadConfigCommand(
-  command: "roles" | "models" | "providers",
+  command: "roles" | "models" | "providers" | "profiles",
   args: readonly string[],
 ): number {
   const coreDir = parseCoreOnlyArgs(args);
@@ -326,7 +326,12 @@ export function runConfigCommand(args: readonly string[]): number {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     return 0;
   }
-  if (subcommand === "roles" || subcommand === "models" || subcommand === "providers") {
+  if (
+    subcommand === "roles" ||
+    subcommand === "models" ||
+    subcommand === "providers" ||
+    subcommand === "profiles"
+  ) {
     return runReadConfigCommand(subcommand, rest);
   }
   if (subcommand === "validate") {

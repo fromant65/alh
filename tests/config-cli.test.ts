@@ -20,7 +20,7 @@ import { listBackups } from "../src/config/backups";
 const root = path.resolve(import.meta.dir, "..");
 const fixturesCore = path.join(import.meta.dir, "fixtures", "core");
 const cliScript = path.join(root, "src", "cli.ts");
-const CONFIG_FILES = ["roles.yaml", "models.yaml", "providers.yaml"] as const;
+const CONFIG_FILES = ["roles.yaml", "models.yaml", "providers.yaml", "profiles.yaml"] as const;
 
 const tempDirs: string[] = [];
 let originalStateHome: string | undefined;
@@ -123,7 +123,7 @@ function expectCliError(
 }
 
 describe("config read-only commands", () => {
-  test("roles, models, and providers print { coreDir, path, document } for --core and --core=", () => {
+  test("roles, models, providers, and profiles print { coreDir, path, document } for --core and --core=", () => {
     const dir = makeCoreFixture();
     const cases = [
       {
@@ -192,6 +192,26 @@ describe("config read-only commands", () => {
           expect(llama.auth.note).not.toMatch(/sk-|api[_-]?key|bearer/i);
         },
       },
+      {
+        command: "profiles",
+        file: "profiles.yaml",
+        check: (document: any) => {
+          expect(document.version).toBe(1);
+          expect(document.status).toBe("draft");
+          expect(document.active).toBe("sequential");
+          expect(Object.keys(document.profiles).sort()).toEqual([
+            "parallel",
+            "sequential",
+          ]);
+          expect(document.profiles.sequential.models.orchestrator).toBe(
+            "opencode-go/deepseek-v4.1-flash",
+          );
+          expect(Object.keys(document.profiles.sequential.models).length).toBe(10);
+          expect(document.profiles.parallel.models.builder).toBe(
+            "strata/strata-qwen4-256k-p4",
+          );
+        },
+      },
     ];
 
     for (const testCase of cases) {
@@ -223,6 +243,10 @@ describe("config read-only commands", () => {
     const nonMap = makeCoreFixture();
     writeText(nonMap, "providers.yaml", "- not-a-mapping\n");
     expectCliError(runConfig(["providers", "--core", nonMap]), /providers\.yaml|mapping|map/i);
+
+    const missingProfiles = makeCoreFixture();
+    unlinkSync(path.join(missingProfiles, "profiles.yaml"));
+    expectCliError(runConfig(["profiles", "--core", missingProfiles]), /profiles\.yaml/i);
   });
 
   test("rejects unknown options and missing --core values", () => {
@@ -247,6 +271,7 @@ describe("config validate", () => {
       roles: path.join(dir, "roles.yaml"),
       models: path.join(dir, "models.yaml"),
       providers: path.join(dir, "providers.yaml"),
+      profiles: path.join(dir, "profiles.yaml"),
     });
     expect(output.findings).toEqual([]);
 

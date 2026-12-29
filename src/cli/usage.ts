@@ -38,8 +38,10 @@ commands:
                           print parsed models.yaml as JSON
   config providers [--core <dir>]
                           print parsed providers.yaml as JSON
+  config profiles [--core <dir>]
+                          print parsed profiles.yaml as JSON
   config validate [--core <dir>]
-                          validate roles, models, and providers configuration
+                          validate roles, models, providers, and profiles configuration
   config set-role <role-id> [--core <dir>] [--model <ref>] [--tier <level>] [--active <true|false>] [--dry-run] [--no-backup]
                           update a role field with diff preview and backup
   config set-model <model-id> [--core <dir>] [--compaction <value>] [--fallbacks <id,id,...>] [--clear-fallbacks] [--dry-run] [--no-backup]

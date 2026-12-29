@@ -1,0 +1,34 @@
+# core/profiles.yaml
+# Perfiles de ejecución del harness (elegidos al cargar/provisionar, no por tarea).
+# `active` selecciona el perfil que `alh config install-open-code` proyecta a los agentes `alh-*`.
+# Cada perfil puede fijar el modelo de cualquiera de los 10 roles del catálogo; si falta un rol,
+# se usa el `model_ref` de `core/roles.yaml` como fallback.
+# `orchestrator_prompt_addendum` es una ruta relativa a este core y solo puede apuntar bajo `opencode/`.
+version: 1
+status: draft
+active: sequential
+profiles:
+  sequential:
+    models:
+      orchestrator: opencode-go/deepseek-v4.1-flash
+      builder: strata/strata-qwen4-1m
+      verifier: strata/strata-qwen4-1m
+      researcher: strata/strata-qwen4-1m
+      architect: opencode-go/deepseek-v4.1-flash
+      builder-cleanup: strata/strata-qwen4-1m
+      verifier-structural: opencode-go/deepseek-v4.1-flash
+      verifier-security: opencode-go/deepseek-v4.1-flash
+      builder-test-author: strata/strata-qwen4-1m
+      verifier-plan-review: opencode-go/deepseek-v4.1-flash
+  parallel:
+    models:
+      orchestrator: opencode-go/deepseek-v4.1-flash
+      builder: strata/strata-qwen4-256k-p4
+      verifier: strata/strata-qwen4-256k-p4
+      researcher: strata/strata-qwen4-256k-p4
+      architect: opencode-go/deepseek-v4.1-flash
+      builder-cleanup: strata/strata-qwen4-256k-p4
+      verifier-structural: opencode-go/deepseek-v4.1-flash
+      verifier-security: opencode-go/deepseek-v4.1-flash
+      builder-test-author: strata/strata-qwen4-256k-p4
+      verifier-plan-review: opencode-go/deepseek-v4.1-flash

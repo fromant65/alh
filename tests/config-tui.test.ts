@@ -26,7 +26,7 @@ import {
 const root = path.resolve(import.meta.dir, "..");
 const fixturesCore = path.join(import.meta.dir, "fixtures", "core");
 const cliScript = path.join(root, "src", "cli.ts");
-const CONFIG_FILES = ["roles.yaml", "models.yaml", "providers.yaml"] as const;
+const CONFIG_FILES = ["roles.yaml", "models.yaml", "providers.yaml", "profiles.yaml"] as const;
 
 const tempDirs: string[] = [];
 let originalStateHome: string | undefined;

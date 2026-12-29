@@ -12,7 +12,7 @@ import { unifiedDiff } from "../src/config/diff";
 import { setModel } from "../src/config/management";
 
 const fixturesCore = path.join(import.meta.dir, "fixtures", "core");
-const CONFIG_FILES = ["roles.yaml", "models.yaml", "providers.yaml"] as const;
+const CONFIG_FILES = ["roles.yaml", "models.yaml", "providers.yaml", "profiles.yaml"] as const;
 
 const tempDirs: string[] = [];
 let originalStateHome: string | undefined;
@@ -83,8 +83,21 @@ function writeMinimalCore(
     "    locality: local",
     "",
   ].join(newline);
+  const profiles = [
+    "version: 1",
+    "active: sequential",
+    "profiles:",
+    "  sequential:",
+    "    models:",
+    "      r1: m1",
+    "  parallel:",
+    "    models:",
+    "      r1: m1",
+    "",
+  ].join(newline);
   writeFileSync(path.join(dir, "roles.yaml"), roles, "utf8");
   writeFileSync(path.join(dir, "providers.yaml"), providers, "utf8");
+  writeFileSync(path.join(dir, "profiles.yaml"), profiles, "utf8");
   writeFileSync(
     path.join(dir, "models.yaml"),
     withLineEndings(modelsText, crlf),

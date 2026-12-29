@@ -16,10 +16,12 @@ import {
   CONFIG_FILE_KEYS,
   CONFIG_FILE_NAMES,
   loadCompactionProfileOptions,
+  loadSelectableInferenceProfileSet,
   validateConfigDocuments,
   type ConfigDocuments,
   type ConfigFileKey,
   type ConfigFileName,
+  type ValidateConfigOptions,
   type ValidationFinding,
 } from "./validation";
 
@@ -533,13 +535,16 @@ function validateCandidate(
       loadFindings.push(loaded.finding);
     }
   }
+  const options: ValidateConfigOptions = { coreDir };
   const compactionOptions = loadCompactionProfileOptions(coreDir);
-  const documentFindings =
-    compactionOptions === undefined
-      ? validateConfigDocuments(docs)
-      : validateConfigDocuments(docs, {
-          allowedCompactionValues: new Set(compactionOptions),
-        });
+  if (compactionOptions !== undefined) {
+    options.allowedCompactionValues = new Set(compactionOptions);
+  }
+  const inferenceProfiles = loadSelectableInferenceProfileSet(coreDir);
+  if (inferenceProfiles !== undefined) {
+    options.allowedInferenceProfiles = inferenceProfiles;
+  }
+  const documentFindings = validateConfigDocuments(docs, options);
   return [...loadFindings, ...documentFindings];
 }
 

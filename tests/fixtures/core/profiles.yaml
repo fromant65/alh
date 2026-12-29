@@ -1,0 +1,29 @@
+# core/profiles.yaml (fixture)
+version: 1
+status: draft
+active: sequential
+profiles:
+  sequential:
+    models:
+      orchestrator: opencode-go/deepseek-v4.1-flash
+      builder: strata/strata-qwen4-1m
+      verifier: strata/strata-qwen4-1m
+      researcher: strata/strata-qwen4-1m
+      architect: opencode-go/deepseek-v4.1-flash
+      builder-cleanup: strata/strata-qwen4-1m
+      verifier-structural: opencode-go/deepseek-v4.1-flash
+      verifier-security: opencode-go/deepseek-v4.1-flash
+      builder-test-author: strata/strata-qwen4-1m
+      verifier-plan-review: opencode-go/deepseek-v4.1-flash
+  parallel:
+    models:
+      orchestrator: opencode-go/deepseek-v4.1-flash
+      builder: strata/strata-qwen4-256k-p4
+      verifier: strata/strata-qwen4-256k-p4
+      researcher: strata/strata-qwen4-256k-p4
+      architect: opencode-go/deepseek-v4.1-flash
+      builder-cleanup: strata/strata-qwen4-256k-p4
+      verifier-structural: opencode-go/deepseek-v4.1-flash
+      verifier-security: opencode-go/deepseek-v4.1-flash
+      builder-test-author: strata/strata-qwen4-256k-p4
+      verifier-plan-review: opencode-go/deepseek-v4.1-flash

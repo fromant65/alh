@@ -7,6 +7,7 @@ import {
   isHarnessProfileId,
   isPromptAddendaRoleKey,
   normalizeProfileAddendumPath,
+  resolvePromptAddendumPath,
 } from "./profiles";
 import {
   readModelsLock,
@@ -582,11 +583,20 @@ function validateProfiles(
       makeFinding(
         "profiles.invalid_active",
         file,
-        "active must be a non-empty profile id",
+        "active must be a non-empty profile id (expected deep, batch)",
         "active",
       ),
     );
-  } else if (!isHarnessProfileId(active) || !Object.prototype.hasOwnProperty.call(rawProfiles, active)) {
+  } else if (!isHarnessProfileId(active)) {
+    findings.push(
+      makeFinding(
+        "profiles.invalid_active",
+        file,
+        `active profile "${active}" is invalid (expected deep, batch)`,
+        "active",
+      ),
+    );
+  } else if (!Object.prototype.hasOwnProperty.call(rawProfiles, active)) {
     findings.push(
       makeFinding(
         "profiles.invalid_active",
@@ -674,7 +684,18 @@ function validateProfiles(
             continue;
           }
           if (options.coreDir === undefined) continue;
-          const addendumFile = path.join(options.coreDir, ...normalized.split("/"));
+          const addendumFile = resolvePromptAddendumPath(options.coreDir, normalized);
+          if (addendumFile === null) {
+            findings.push(
+              makeFinding(
+                "profiles.invalid_addendum",
+                file,
+                `profile "${profileId}" prompt_addenda.${roleId} must resolve inside opencode/ (symlink escape rejected)`,
+                rolePath,
+              ),
+            );
+            continue;
+          }
           let stats: ReturnType<typeof statSync>;
           try {
             stats = statSync(addendumFile);

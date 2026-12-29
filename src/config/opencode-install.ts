@@ -13,6 +13,7 @@ import {
   isHarnessProfileId,
   isPromptAddendaRoleKey,
   normalizeProfileAddendumPath,
+  resolvePromptAddendumPath,
   type HarnessProfileId,
   type PromptAddendaRoleKey,
 } from "./profiles";
@@ -293,7 +294,12 @@ function readHarnessProfile(coreDir: string): InstallProfileSelection {
           `Invalid prompt_addenda path for role "${roleId}" in profile "${active}" of ${profilesPath}: expected a relative file path under opencode/`,
         );
       }
-      const addendumPath = path.join(coreDir, ...normalized.split("/"));
+      const addendumPath = resolvePromptAddendumPath(coreDir, normalized);
+      if (addendumPath === null) {
+        throw new Error(
+          `Invalid prompt_addenda path for role "${roleId}" in profile "${active}" of ${profilesPath}: must resolve inside opencode/ (symlink escape rejected)`,
+        );
+      }
       let stats: ReturnType<typeof statSync>;
       try {
         stats = statSync(addendumPath);

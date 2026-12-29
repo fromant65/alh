@@ -850,6 +850,22 @@ describe("buildAlhAgents", () => {
         },
         pattern: /path is a directory.*regular file/i,
       },
+      {
+        name: "symlink addendum escape outside opencode",
+        setup: (core) => {
+          mkdirSync(path.join(core, "opencode", "profiles"), { recursive: true });
+          writeFileSync(path.join(core, "outside.md"), "# Outside\n");
+          symlinkSync(
+            path.join(core, "outside.md"),
+            path.join(core, "opencode", "profiles", "escape.md"),
+          );
+          writeFileSync(
+            path.join(core, "profiles.yaml"),
+            profilesWithAddenda("      orchestrator: opencode/profiles/escape.md\n"),
+          );
+        },
+        pattern: /prompt_addenda path.*resolve inside opencode\/.*symlink/i,
+      },
     ];
 
     const invalidPathCases: Array<[string, string]> = [

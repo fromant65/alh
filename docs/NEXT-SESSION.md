@@ -3,7 +3,7 @@
 Fecha: 2026-12-29
 
 Leer primero este documento. Después: `docs/OPEN-DECISIONS.md` (en especial
-D-30/D-31/D-32/D-33/D-34/D-35/D-36/D-37/D-38), `README.md`, `core/README.md` y `dev/README.md`. Para la
+D-30/D-31/D-32/D-33/D-34/D-35/D-36/D-37/D-38/D-39), `README.md`, `core/README.md` y `dev/README.md`. Para la
 rama de configuración/management: `docs/tui-spec.md`. `docs/driver-design.md`,
 `docs/fsm-spec.md` y `docs/runtime-spec.md` son referencias históricas
 pre-D-30 (el driver/FSM/Go/adapter/brief están retirados) y no describen el
@@ -19,6 +19,16 @@ del plan ejecutado.** El default versionado es `core/profiles.yaml` con
 `active: deep`; el checkout principal local se migró preservando `active: batch`
 y sus modelos. No hubo instalación real de `~/.config/opencode/opencode.json`
 después de D-35..D-38.
+
+**Re-auditoría (2026-12-29, dev-0098, D-39):** el veredicto `fail/reparar`
+sobre `c924e81..2224561` encontró un blocker real de concurrencia en
+`ProjectLock` (race de reclamo/release que corrompió el ledger en una corrida
+concurrente) más 2 minors y 1 nit; dev-0098 los corrige (identidad de
+directorio/owner y prioridad de ticket de cola en el lock, mensaje
+`expected deep, batch` para `active` inválido, contención canónica de symlinks
+en `prompt_addenda` y preservación de modo en `refresh-catalog.py`) con tests
+nuevos. Verificación: 592 tests / 0 fallos / 9075 expect calls; D-39 en
+`docs/OPEN-DECISIONS.md` y `dev/tasks/0098-reaudit-fixes.md`.
 
 ---
 
@@ -640,9 +650,11 @@ adapter, brief/handoff JSON externos.
   mantiene el lock para operaciones largas. `alh log --run <id>` lee el
   ledger una sola vez y valida/imprime el mismo texto vía `parseEventsText`
   (n-1); un ledger corrupto no filtra bytes crudos. Sin FSM, replay ni driver.
-  **Residual n-3:** una carrera angosta de lock de proyecto sin `owner.json`
-  falla cerrado con `ENOENT` sin romper exclusión mutua; aceptada sin cambio
-  de código (ver `dev/tasks/0087-execution-audit-fixes.md`).
+  **Ex-residual n-3:** la carrera de lock de proyecto sin `owner.json` fue
+  corregida en dev-0098/D-39 (el directorio ausente no se considera expirado;
+  el reclamo verifica identidad de directorio/owner y solo el ticket vivo más
+  temprano crea/reclama; `release` no mueve un lock sucesor). Ver
+  `dev/tasks/0098-reaudit-fixes.md`.
 - ArtifactStore: content-addressed `artifact://sha256/<hex>` + sidecar;
   `stat()` verifica tamaño y hash del blob contra ref/sidecar; `putBytes()`
   verifica un blob existente en lugar de aceptar corrupción; escritura
@@ -769,7 +781,12 @@ adapter, brief/handoff JSON externos.
   aliases, `prompt_addenda` por rol con validación estricta de claves/paths/
   archivos y rechazo explícito del campo legacy, proyección al agente homónimo,
   addenda batch cortos + alineación mínima de prompts base, TUI sin edición de
-  addenda; sin FSM/estado nuevo y con TODOs abiertos sin cambios). D-09 (pilot del
+  addenda; sin FSM/estado nuevo y con TODOs abiertos sin cambios); D-39
+  (remediación de re-auditoría dev-0098: race de `ProjectLock` corregida con
+  identidad de directorio/owner y prioridad de ticket, mensaje `expected deep,
+  batch` para `active` inválido, contención canónica de symlinks en
+  `prompt_addenda` y modo preservado en `refresh-catalog.py`; reemplaza el
+  residual n-3 de D-37). D-09 (pilot del
   benchmark) y D-10 (auto-compact, milestone 1.5) siguen abiertas en P1.
 - **Históricas / retiradas por D-30/D-31:** D-03, D-06, D-12..D-14,
   D-18..D-29 (driver/FSM/Go/adapter/brief y protocolos asociados). El detalle
@@ -831,6 +848,8 @@ adapter, brief/handoff JSON externos.
   - **dev-0095 (`c258091`)** `feat(config): support per-role prompt addenda` — `prompt_addenda` reemplaza `orchestrator_prompt_addendum` (rechazo legacy con hint de migración), claves solo de los 5 agentes instalados (roles del catálogo sin agente rechazados), validación de paths bajo `opencode/` (absoluto/`..`/NUL/backslash/trailing slash/`opencode/`/directorios rechazados) y archivos existentes/regulares legibles/no vacíos; proyección de cada addendum solo al agente homónimo; `deep` sin addenda, `batch` con 4; TUI elimina campo addendum no editado.
   - **dev-0096 (`4e04362`)** `feat(agents): add batch workflow prompt addenda` — 4 addenda cortos (`batch-orchestrator/builder/verifier/researcher.md`) con metodología batch y alineación mínima de `orchestrator.md`/`builder.md` (cadencia/alcance de checks según perfil/addendum, sin contradicción con batch; secciones de seguridad/tool selection/context/docs preservadas); tests de proyección/contenido.
   - **dev-0097** cierre documental + D-38 (docs-only; este slice; commit pendiente al redactar). Brief: `dev/tasks/0097-docs-deep-batch.md`.
+- Re-auditoría `ProjectLock` y hardening (dev-0098, D-39; 2026-12-29):
+  - **dev-0098** `fix(store): harden project lock and re-audit validation` — corrige la race de exclusión mutua de `ProjectLock` (`lockDirExpired` falso ante directorio ausente, snapshot con identidad de directorio/owner revalidada en reclamo/release, solo el ticket vivo más temprano crea/reclama, desempate por pid), agrega test de reclamo stale concurrente y stress; `validation.ts` informa `(expected deep, batch)` para `active` inválido; `prompt_addenda` valida contención canónica de symlinks dentro de `coreDir/opencode/` en validación e instalador; `refresh-catalog.py` preserva modo existente/umask. Brief: `dev/tasks/0098-reaudit-fixes.md`.
 - Gate de perfiles (`dev-0078`, histórico): **466 tests pasan, 0 fallan** (`bun test`, 19 archivos, 6934 expect calls), `bun run typecheck` limpio, `python3 core/schemas/validate.py` pasa con fallback builtin-subset; `alh config install-open-code --dry-run --core core` real `changed:false` (read-only, sin write/backup).
 - Gate de cierre de roles/discovery (`dev-0085`, histórico): **541 tests pasan, 0 fallan** (`bun test`, 23 archivos, 8338 expect calls), `bun run typecheck` limpio, `python3 core/schemas/validate.py` pasa con fallback builtin-subset (`jsonschema` ausente; 7 valid, 5 invalid, 12 total); `alh config validate --core core` da `ok:true` findings `[]`; `alh config resolved-models --core core` reporta lock `missing` (informativo, archivo ignorado/no generado).
 - **Gate final de remediación (`dev-0086..dev-0093`, histórico):** **577 tests pasan, 0 fallan** (`bun test`, 23 archivos, 8801 expect calls), `bun run typecheck` limpio, `python3 core/schemas/validate.py` 7 valid / 5 invalid / 0 unexpected / 12 total (fallback builtin-subset, `jsonschema` ausente), `git diff --check` limpio. No se corrieron Docker real, probes reales de providers/modelos/red ni `install-open-code` real; no se cargó ningún modelo local/pesado.
@@ -960,16 +979,18 @@ adapter, brief/handoff JSON externos.
    - paralelismo seguro con allowed paths disjuntos (un writer por archivo/path; serializar ante solapamiento/estado compartido/duda).
 8. **Perfiles de harness `deep`/`batch` (D-35/D-38; dev-0075..dev-0079, dev-0094..dev-0097; implementados/mergeados 2026-12-29):** `core/profiles.yaml` define `active` (`deep` default versionado; checkout local migrado con `active: batch` y modelos preservados) y perfiles fijos `deep`/`batch` con `models` rol→`model_ref` para los 10 roles (fallback a `roles.yaml`); los IDs viejos `sequential`/`parallel` se rechazan sin aliases. `prompt_addenda` es un mapa opcional rol→path relativo bajo `opencode/` que reemplaza el campo legacy `orchestrator_prompt_addendum` (rechazado explícitamente con error de migración): solo permite las 5 claves de agentes instalados (`orchestrator`, `builder`, `verifier`, `researcher`, `architect`), rechaza roles del catálogo sin agente instalado, valida paths relativos bajo `opencode/` (rechaza absolutos/`..`/NUL/backslash/trailing slash/`opencode/` mismo/directorios) y exige archivos existentes, regulares legibles y no vacíos. `deep` no declara addenda (prompts base, modelos 1M); `batch` declara 4 (`core/opencode/profiles/batch-{orchestrator,builder,verifier,researcher}.md`) con la metodología batch corta; `architect` sin addendum. La relación con `core/policies/profiles.yaml` sigue derivándose en la TUI del campo `profile` de los modelos locales para mostrar `local_inference`, sin duplicar hechos de memoria; D-36 (dev-0081) removió los errores/warnings de validación por combinación (`profiles.incompatible_local_profiles`, `profiles.unknown_inference_profile`); los campos de inferencia local (`parallel: 1/4`, `parallel > 1`) no son nombres de perfil de harness y quedan intactos. `alh config install-open-code` exige `roles.yaml`/`profiles.yaml` válidos, proyecta modelos del perfil activo a los cinco `alh-*` y appendea cada addendum solo a su agente homónimo; dry-run histórico 2026-12-29 con el seed viejo `sequential` dio `changed:false` (sin write real; previo a la auditoría y a D-38; **no hubo instalación real posterior a D-35..D-38**; la config real necesita reinstall explícito con confirmación + sesión nueva + recarga local manual). `alh config tui` agrega Home → Profiles (lista `deep`/`batch` con `(active)` y `local_inference` derivado; Profile edit con Set active y model picker por cada rol usando la lista fusionada (configurados, incluidos providers disabled/unknown, + discovered-only de providers enabled en lock válido) con `[discovered]`; Preview/CAS/backup/atómico solo sobre `core/profiles.yaml`; edita solo `active`/modelos, sin edición de addenda ni campo `addendum`; aviso de `install-open-code` + sesión nueva + recarga local manual) y la CLI suma `config profiles`, `set-profile <deep|batch>`, `set-profile-model <deep|batch>`. Sin FSM/estado nuevo; prompts base de orquestador/builder alineados para seguir la cadencia/alcance del perfil/addendum activo. Histórico de la decisión/investigación: el cambio 1M↔p4-256k usa archivos locales sin descarga de red pero hace stop/restart y recarga de memoria (~73-80 s medido para 1M; p4 no medido); `~/.local/state/strata/launch/ud-iq4_xs-256k.json` contenía config custom SC117 (2026-12-26), verificar antes de usar p4 oficial. No hay switch dinámico por tarea; el perfil sigue siendo al cargar y el proveedor local debe estar cargado con el perfil correspondiente por el operador.
 9. **Residuales de roles info + model discovery (implementados 2026-12-29, D-36; dev-0080..dev-0085; hardening dev-0088..dev-0091):** Roles TUI read-only informativo y descubrimiento opción A (`models.lock` JSON v1 generado/ignorado, `resolved-models`, `refresh-models` explícito, adaptadores opencode-go/strata/llama/deepseek, TUI cache-only con Models/Providers/refresh confirmado y avisos `CLOUD PROVIDER ERROR`). Pendientes asociados: no se corrieron probes reales de modelos/providers (la verificación usa CLI/fetch/env/clock/timeouts inyectados o fake; en el commit versionado `core/models.lock` no está, aunque la auditoría observó uno local ignorado en el checkout del usuario, ver §5); un clone limpio necesita correr `alh config refresh-models` o cargar overrides en `core/models.yaml` para usar modelos discovered-only; el snapshot pineado `core/catalog/go.catalog.json` no se reescribe automáticamente en refresh (solo fallback de lectura; `scripts/refresh-catalog.py` es un refresh atómico separado); la política de refresh automático/TTL y el formato fechado de override/provenance siguen abiertos (`TODO-15`/`TODO-TUI-07` parcial), igual que doctor/health (`TODO-TUI-02`, PV-1/PV-3) y launcher/restart de inferencia local (`TODO-57`..`TODO-63`).
-10. **Residual aceptado de auditoría (n-3):** la carrera angosta de lock de proyecto sin `owner.json` falla cerrado con `ENOENT` y no rompe exclusión mutua; se aceptó sin cambio de código y está documentada en `dev/tasks/0087-execution-audit-fixes.md`. No requiere decisión de producto.
+10. **Ex-residual aceptado de auditoría (n-3, corregido en dev-0098/D-39):** la carrera de lock de proyecto sin `owner.json` fue corregida con identidad de directorio/owner, prioridad de ticket y release seguro; ver `dev/tasks/0098-reaudit-fixes.md` y D-39. No requiere acción adicional.
 11. **Perfiles `deep`/`batch` + `prompt_addenda` por rol + metodología batch (implementados 2026-12-29, D-38; dev-0094..dev-0097):** plan §9 ejecutado/mergeado — dev-0094 `f067b1f` rename sin aliases, dev-0095 `c258091` `prompt_addenda` con validación estricta/rechazo legacy/proyección por agente, dev-0096 `4e04362` addenda batch cortos + alineación mínima de prompts base, dev-0097 cierre documental/D-38 (commit pendiente al redactar). Verificación final: 590 tests pasan / 0 fallan (9057 expect calls, 23 archivos), typecheck limpio, schema validate 7 valid/5 invalid/0 unexpected/12 total (builtin-subset), `config validate --core core` ok con 0 findings; dry-run sobre target temporal no escribe. Sin probes reales/Docker/instalación real después de D-35..D-38 (requiere confirmación explícita, sesión nueva y recarga manual); `core/profiles.yaml` local migrado con `active: batch` preservando modelos, `core/models.yaml` local intacto; TODOs abiertos sin cambios. Detalle en **§9** y D-38.
+12. **Re-auditoría final (dev-0098, D-39; 2026-12-29):** blocker de exclusión mutua de `ProjectLock` corregido y verificado con test concurrente de reclamo stale + 20 corridas de stress; 2 minors (`active` inválido con `expected deep, batch`; `prompt_addenda` con contención canónica de symlinks en validación/instalador) y nit de modo de `refresh-catalog.py` resueltos. Suite final: 592 tests / 0 fallos / 9075 expect calls / 23 archivos; typecheck limpio; schema validate 7/5/0/12; `config validate --core core` ok con 0 findings. Sin probes reales/Docker/instalación real; locales (`core/models.yaml`, `core/profiles.yaml` `active: batch`) intactos. Detalle en D-39 y `dev/tasks/0098-reaudit-fixes.md`.
 
 ---
 
 ## 7. Archivos
 
 - `README.md` — overview actual, comandos y mapa de ramas.
-- `docs/OPEN-DECISIONS.md` — decisiones (D-30/D-31/D-32/D-33/D-34/D-35/D-36/D-37/D-38
-  actuales; historia previa; D-35 conserva nota de nombres reemplazados).
+- `docs/OPEN-DECISIONS.md` — decisiones (D-30/D-31/D-32/D-33/D-34/D-35/D-36/D-37/D-38/D-39
+  actuales; historia previa; D-35 conserva nota de nombres reemplazados; D-39
+  registra la remediación de re-auditoría dev-0098).
 - `docs/NEXT-SESSION.md` — este handoff.
 - `docs/tui-spec.md` — spec draft de la rama de configuración/management
   (`alh-tui` / `alh config`, TUI MVP + roles read-only + model discovery
@@ -1058,10 +1079,11 @@ adapter, brief/handoff JSON externos.
 - `dev/README.md` — flujo de dogfooding nativo; `dev/tasks/` incluye
   `0086-evaluator-audit-fixes.md`..`0092-dead-code-cleanup.md`,
   `0093-docs-audit-closure.md`, `0094-profile-rename.md`,
-  `0095-prompt-addenda.md`, `0096-batch-prompts.md` y
-  `0097-docs-deep-batch.md`; `dev/probes/0046-native-alh-smoke.md`;
+  `0095-prompt-addenda.md`, `0096-batch-prompts.md`,
+  `0097-docs-deep-batch.md` y `0098-reaudit-fixes.md`;
+  `dev/probes/0046-native-alh-smoke.md`;
   `dev/probes/0067-orchestrator-shell-context.md`.
-- `tests/` — 590 tests en 23 archivos (9057 expect calls; incluye
+- `tests/` — 592 tests en 23 archivos (9075 expect calls; incluye
   `tests/config-cli.test.ts`, `tests/config-tui.test.ts`,
   `tests/config-backups.test.ts`, `tests/config-validation.test.ts`,
   `tests/config-yaml-edge.test.ts`, `tests/models-lock.test.ts`,
@@ -1102,8 +1124,9 @@ adapter, brief/handoff JSON externos.
   SETUID/SETGID/CHOWN con ownership post-order y hidden-source permissions
   (tests directos/fake solamente); la TUI/parser OSC/escapes acotados está
   cubierta por tests de app/parser, no por PTY automatizado exhaustivo ni
-  todas las variantes de teclado/SO; n-3 (lock sin `owner.json`) falla cerrado
-  con `ENOENT` sin romper exclusión mutua y queda aceptado. En dev-0086..dev-0093
+  todas las variantes de teclado/SO; n-3 (lock sin `owner.json`) fue corregido
+  en dev-0098/D-39 (identidad de directorio/owner, prioridad de ticket y
+  release seguro, test concurrente de reclamo stale + stress). En dev-0086..dev-0093
   no se modificaron los archivos locales del usuario; en el cierre D-38 se migró
   intencionalmente solo `core/profiles.yaml` local preservando `active: batch` y
   modelos (`core/models.yaml` local quedó intacto). No se cargó ningún modelo
@@ -1399,6 +1422,10 @@ merge; sin probes reales de red/modelos ni `install-open-code` real.
   sesión nueva y recarga manual del modelo local para aplicar `deep`/`batch` y
   los prompts/addenda; `default_agent` sigue `gentle-orchestrator`. TODOs
   abiertos sin cambios.
+- **Nota post-cierre (dev-0098/D-39, 2026-12-29):** una re-auditoría encontró
+  y dev-0098 corrigió la race de `ProjectLock` (bloqueante), 2 minors y 1 nit;
+  ver D-39 y `dev/tasks/0098-reaudit-fixes.md`. Suite final: 592 tests / 0
+  fallos / 9075 expect calls / 23 archivos.
 
 ### 9.4 Archivos afectados (resultado)
 

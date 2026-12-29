@@ -1,7 +1,7 @@
 # Developing the harness with `alh`
 
 Dogfooding workflow for slices in this repo. Execution uses the native
-OpenCode agents (D-30/D-31/D-33/D-34/D-35/D-36/D-37/D-38) and the deterministic
+OpenCode agents (D-30/D-31/D-33/D-34/D-35/D-36/D-37/D-38/D-39) and the deterministic
 `alh` CLI; there is no external driver, FSM, replay, or transition table.
 
 ## Flow
@@ -285,7 +285,7 @@ model discovery option A (dev-0080..dev-0084, D-36), and audit remediation
   `tests/model-discovery.test.ts`, `tests/model-discovery-http.test.ts`,
   `tests/config-refresh-models.test.ts`, `tests/tui-robustness.test.ts`, and
   `tests/opencode-install.test.ts` with fixtures decoupled from mutable
-  `core/` (dev-0090); the full suite is **590 tests across 23 files** (9057
+  `core/` (dev-0090); the full suite is **592 tests across 23 files** (9075
   expect calls), typecheck clean, and `python3 core/schemas/validate.py` reports
   7 valid / 5 invalid / 0 unexpected / 12 total (builtin-subset fallback).
   Doctor, dated override provenance/formats, full config schemas/validator,
@@ -293,7 +293,7 @@ model discovery option A (dev-0080..dev-0084, D-36), and audit remediation
   active-session coordination, credentials UX, compaction/profile policy
   editing, charter/skill/permission edit boundaries, a separate `alh-tui`
   app, and per-project gate test globs remain pending per `docs/tui-spec.md`
-  / D-37/D-38.
+  / D-37/D-38/D-39.
 
 ### Deep/batch profile closure (dev-0094..dev-0097, D-38)
 
@@ -302,6 +302,14 @@ model discovery option A (dev-0080..dev-0084, D-36), and audit remediation
 - **dev-0096 (`4e04362`)** `feat(agents): add batch workflow prompt addenda` — short batch addenda for orchestrator/builder/verifier/researcher (research once + surgical briefs, right-sized change+tests tasks, grouped tiny same-file fixes, disjoint batches with serial fallback, focused builder tests only with cheap scoped typecheck, one full `alh gate run` per batch at close, integrated verifier with task→files map + seal/log, targeted fix on gate failure, TDD RED→GREEN, cross-worker review, brief-ready researcher package); minimal base orchestrator/builder alignment so check cadence/scope follow the active profile/addendum; security/tool-selection/context/docs sections preserved; no FSM/state.
 - **dev-0097** documentation closure + D-38 (this slice; docs-only; commit pending at writing). Task brief: `dev/tasks/0097-docs-deep-batch.md`.
 - Historical note: dev-0075..dev-0079 built the original D-35 `sequential`/`parallel` profiles and dev-0077 (`7564519`) added the `orchestrator_prompt_addendum`/`parallel-orchestrator.md` projection; D-38 renamed those paths/IDs and superseded that single-addendum design with per-role `prompt_addenda` (history preserved in `docs/OPEN-DECISIONS.md` D-35/D-38).
+
+### Re-audit fixes (dev-0098, D-39)
+
+- Fixed the `ProjectLock` mutual-exclusion race that failed the concurrent ledger test in re-audit: missing lock directories are no longer treated as expired, stale reclaim snapshots include directory identity (`dev`/`ino`/`mtimeMs`) + owner and re-verify before/after moving, the earliest live queue ticket owns create/reclaim, and `release` refuses to move a successor lock. Added concurrent stale-reclaim ledger coverage and repeated stress runs.
+- Validation now reports `(expected deep, batch)` for invalid/legacy `active` values.
+- `prompt_addenda` validation and installer reject symlink escapes outside canonical `coreDir/opencode/` while allowing internal symlinks.
+- `scripts/refresh-catalog.py` preserves the existing target mode or applies umask on new atomic files.
+- Verification: 592 tests / 0 fail / 9075 expect calls / 23 files; typecheck clean; schema validate 7/5/0/12; `config validate --core core` ok; no real install/probes/Docker.
 
 ## Roles
 
@@ -358,10 +366,10 @@ model discovery option A (dev-0080..dev-0084, D-36), and audit remediation
 
 ## Known limitations (accepted for now)
 
-- The project-lock acquisition has a narrow race where a lock directory exists
-  without `owner.json`; it fails closed with `ENOENT` without breaking mutual
-  exclusion (n-3 accepted residual; see
-  `dev/tasks/0087-execution-audit-fixes.md`).
+- The project-lock acquisition race (lock without `owner.json`, formerly
+  accepted residual n-3) was fixed in dev-0098/D-39 with identity/owner
+  verification, earliest-live-ticket ownership, and successor-safe release;
+  see `dev/tasks/0098-reaudit-fixes.md`.
 - Seal JSON is still written with a plain write (not temp+rename+fsync) in
   `sealGate`; a crash mid-write leaves an unreadable artifact, which
   readers/verifiers reject. Backups/config writes/gate logs/artifacts are

@@ -2,7 +2,7 @@
 
 This directory is the harness-neutral core. It has no imports from OpenCode or any other runtime.
 
-> **Native execution note (D-30/D-31/D-33/D-34/D-35/D-36/D-37/D-38):** native OpenCode execution prompts
+> **Native execution note (D-30/D-31/D-33/D-34/D-35/D-36/D-37/D-38/D-39):** native OpenCode execution prompts
 > live in `core/opencode/*.md` plus optional per-role addenda in
 > `core/opencode/profiles/batch-orchestrator.md`, `batch-builder.md`,
 > `batch-verifier.md`, and `batch-researcher.md`. `alh config install-open-code`
@@ -63,7 +63,7 @@ core/
 > brief/handoff protocol; it is kept as reference and is not executed by the
 > native harness. Native execution uses the prompts in `core/opencode/*.md`
 > (`alh-orchestrator` + hidden `alh-*` subagents) and the deterministic `alh`
-> CLI; see `docs/OPEN-DECISIONS.md` D-30/D-31/D-33/D-34/D-35/D-36/D-37/D-38 and `docs/NEXT-SESSION.md`.
+> CLI; see `docs/OPEN-DECISIONS.md` D-30/D-31/D-33/D-34/D-35/D-36/D-37/D-38/D-39 and `docs/NEXT-SESSION.md`.
 
 1. The driver validates the **task brief** before dispatch.
 2. The worker returns a **handoff**; the driver validates it before any transition.

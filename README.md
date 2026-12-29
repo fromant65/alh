@@ -3,7 +3,8 @@
 `alh` is a native OpenCode coding harness (D-30/D-31; audit remediation D-33;
 native workflow adjustments D-34; harness profiles D-35, renamed `deep`/`batch`
 plus per-role `prompt_addenda` and batch methodology D-38; read-only roles info
-and model discovery D-36; final audit remediation D-37): agents coordinate and implement work inside
+and model discovery D-36; final audit remediation D-37; re-audit lock/validation
+fixes D-39): agents coordinate and implement work inside
 OpenCode, while a deterministic CLI records run evidence (ledger, sealed
 gates, artifacts, landing).
 
@@ -395,7 +396,7 @@ validation result without normalization. Mutations return JSON
 with a unified diff; usage/runtime errors go to stderr with exit 1 and do not
 write or back up; unknown `config`/`backups` subcommands (and `config backups`
 with no subcommand) exit 2 with usage; duplicate flags are rejected. The suite
-has 590 tests across 23 files (9057 expect calls), including
+has 592 tests across 23 files (9075 expect calls), including
 `tests/config-cli.test.ts`,
 `tests/config-tui.test.ts`, `tests/config-backups.test.ts`,
 `tests/config-validation.test.ts`, `tests/models-lock.test.ts`,
@@ -450,8 +451,8 @@ driver, or counters.
 - `docs/OPEN-DECISIONS.md` — decision log (D-30/D-31/D-32/D-33 architecture,
   audit remediation, D-34 native workflow adjustments, D-35 harness profiles,
   D-36 read-only Roles info + model discovery option A, D-37 final audit
-  remediation closure, and D-38 `deep`/`batch` rename, per-role
-  `prompt_addenda`, and batch methodology).
+  remediation closure, D-38 `deep`/`batch` rename, per-role `prompt_addenda`,
+  and batch methodology, and D-39 re-audit lock/validation fixes).
 - `docs/tui-spec.md` — management/configuration TUI spec (draft; config TUI MVP
   and model discovery shipped, registry/TODO updated).
 - `benchmark/evaluator/README.md` — Evaluator A draft.

@@ -9,6 +9,7 @@ import datetime
 import json
 import os
 import pathlib
+import stat
 import sys
 import tempfile
 import urllib.request
@@ -24,14 +25,26 @@ def fetch():
         return json.load(response)
 
 
+def target_mode(path: pathlib.Path) -> int:
+    """Preserve an existing file's mode, else apply the process umask."""
+    try:
+        return stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        current_umask = os.umask(0)
+        os.umask(current_umask)
+        return 0o666 & ~current_umask
+
+
 def atomic_write_text(path: pathlib.Path, content: str) -> None:
     """Write UTF-8 text atomically in the target directory."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    mode = target_mode(path)
     fd, temp_name = tempfile.mkstemp(
         prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
     )
     temp_path = pathlib.Path(temp_name)
     try:
+        os.fchmod(fd, mode)
         try:
             handle = os.fdopen(fd, "w", encoding="utf-8")
         except Exception:

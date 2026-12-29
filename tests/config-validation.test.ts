@@ -7,6 +7,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -497,7 +498,8 @@ describe("profiles validation", () => {
       legacyActive.findings.some(
         (entry) =>
           entry.code === "profiles.invalid_active" &&
-          /active profile "parallel"/i.test(entry.message),
+          /active profile "parallel"/i.test(entry.message) &&
+          /expected deep, batch/i.test(entry.message),
       ),
     ).toBe(true);
   });
@@ -761,6 +763,44 @@ describe("profiles validation", () => {
           /regular file/i.test(entry.message),
       ),
     ).toBe(true);
+  });
+
+  test("rejects prompt_addenda symlink escapes outside opencode/", () => {
+    const dir = makeCoreFixture();
+    mkdirSync(path.join(dir, "opencode", "profiles"), { recursive: true });
+    writeText(dir, "outside.md", "# Outside\n");
+    writeText(dir, "opencode/profiles/real.md", "# Inside\n");
+    symlinkSync(
+      path.join(dir, "outside.md"),
+      path.join(dir, "opencode", "profiles", "escape.md"),
+    );
+    symlinkSync(
+      path.join(dir, "opencode", "profiles", "real.md"),
+      path.join(dir, "opencode", "profiles", "inside-link.md"),
+    );
+
+    rewriteYaml(dir, "profiles.yaml", (doc) => {
+      doc.profiles.batch.prompt_addenda = {
+        orchestrator: "opencode/profiles/escape.md",
+      };
+    });
+    const escaped = validateCoreDir(dir);
+    expect(escaped.ok).toBe(false);
+    expect(
+      escaped.findings.some(
+        (entry) =>
+          entry.code === "profiles.invalid_addendum" &&
+          entry.path === "profiles.batch.prompt_addenda.orchestrator" &&
+          /inside opencode\/|symlink/i.test(entry.message),
+      ),
+    ).toBe(true);
+
+    rewriteYaml(dir, "profiles.yaml", (doc) => {
+      doc.profiles.batch.prompt_addenda = {
+        orchestrator: "opencode/profiles/inside-link.md",
+      };
+    });
+    expect(validateCoreDir(dir)).toMatchObject({ ok: true, findings: [] });
   });
 });
 

@@ -1,4 +1,5 @@
 import * as path from "node:path";
+import { canonicalTargetPath } from "./atomic";
 
 export const HARNESS_PROFILE_IDS = ["deep", "batch"] as const;
 export type HarnessProfileId = (typeof HARNESS_PROFILE_IDS)[number];
@@ -57,4 +58,32 @@ export function normalizeProfileAddendumPath(value: string): string | null {
     return null;
   }
   return normalized;
+}
+
+function isContainedPath(root: string, candidate: string): boolean {
+  const relative = path.relative(root, candidate);
+  return (
+    relative.length > 0 &&
+    relative !== ".." &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  );
+}
+
+/**
+ * Resolve a normalized profile-relative addendum path under `<coreDir>/opencode`
+ * and reject symlink escapes via canonical real paths. Returns null when the
+ * file resolves outside the opencode directory.
+ */
+export function resolvePromptAddendumPath(
+  coreDir: string,
+  normalizedPath: string,
+): string | null {
+  const root = path.resolve(coreDir, "opencode");
+  const candidate = path.resolve(coreDir, ...normalizedPath.split("/"));
+  if (!isContainedPath(root, candidate)) return null;
+  const canonicalRoot = canonicalTargetPath(root);
+  const canonicalCandidate = canonicalTargetPath(candidate);
+  if (!isContainedPath(canonicalRoot, canonicalCandidate)) return null;
+  return candidate;
 }

@@ -79,6 +79,17 @@ type OwnerSnapshot =
   | { readonly kind: "missing" }
   | { readonly kind: "present"; readonly raw: string; readonly owner: LockOwner | null };
 
+interface DirIdentity {
+  readonly dev: number;
+  readonly ino: number;
+  readonly mtimeMs: number;
+}
+
+interface LockSnapshot {
+  readonly dir: DirIdentity;
+  readonly owner: OwnerSnapshot;
+}
+
 function readOwnerSnapshot(ownerPath: string): OwnerSnapshot {
   let raw: string;
   try {
@@ -95,25 +106,45 @@ function readOwnerSnapshot(ownerPath: string): OwnerSnapshot {
   }
 }
 
-function lockDirExpired(lockDir: string, ttlMs: number): boolean {
+function readDirIdentity(lockDir: string): DirIdentity | null {
   try {
-    return Date.now() - statSync(lockDir).mtimeMs > ttlMs;
+    const stats = statSync(lockDir);
+    if (!stats.isDirectory()) return null;
+    return { dev: stats.dev, ino: stats.ino, mtimeMs: stats.mtimeMs };
   } catch {
-    return true;
+    return null;
   }
 }
 
-function snapshotIsStale(snapshot: OwnerSnapshot, lockDir: string, ttlMs: number): boolean {
-  if (snapshot.kind === "present" && snapshot.owner !== null) {
-    const owner = snapshot.owner;
+function sameDirIdentity(a: DirIdentity, b: DirIdentity): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.mtimeMs === b.mtimeMs;
+}
+
+function readLockSnapshot(lockDir: string, ownerPath: string): LockSnapshot | null {
+  const before = readDirIdentity(lockDir);
+  if (before === null) return null;
+  const owner = readOwnerSnapshot(ownerPath);
+  const after = readDirIdentity(lockDir);
+  if (after === null || !sameDirIdentity(before, after)) return null;
+  return { dir: after, owner };
+}
+
+function dirSnapshotExpired(dir: DirIdentity, ttlMs: number): boolean {
+  return Date.now() - dir.mtimeMs > ttlMs;
+}
+
+function snapshotIsStale(snapshot: LockSnapshot, ttlMs: number): boolean {
+  const ownerSnapshot = snapshot.owner;
+  if (ownerSnapshot.kind === "present" && ownerSnapshot.owner !== null) {
+    const owner = ownerSnapshot.owner;
     if (!isPidAlive(owner.pid)) return true;
     const acquiredMs = Date.parse(owner.acquired_at);
-    if (!Number.isFinite(acquiredMs)) return lockDirExpired(lockDir, ttlMs);
+    if (!Number.isFinite(acquiredMs)) return dirSnapshotExpired(snapshot.dir, ttlMs);
     return Date.now() - acquiredMs > ttlMs;
   }
   // Missing/malformed owner (e.g. crash between mkdir and owner write): wait
   // until the directory itself outlives the TTL before reclaiming.
-  return lockDirExpired(lockDir, ttlMs);
+  return dirSnapshotExpired(snapshot.dir, ttlMs);
 }
 
 interface TicketEntry {
@@ -153,7 +184,11 @@ function cleanDeadTickets(queueDir: string): void {
   }
 }
 
-function hasEarlierLiveTicket(queueDir: string, myTicket: number): boolean {
+function hasEarlierLiveTicket(
+  queueDir: string,
+  myTicket: number,
+  myPid: number,
+): boolean {
   let entries: string[];
   try {
     entries = readdirSync(queueDir);
@@ -163,12 +198,25 @@ function hasEarlierLiveTicket(queueDir: string, myTicket: number): boolean {
   for (const entry of entries) {
     const parsed = parseTicketEntry(entry);
     if (parsed === null) continue;
-    if (parsed.ticket < myTicket && isPidAlive(parsed.pid)) return true;
+    const earlier =
+      parsed.ticket < myTicket ||
+      (parsed.ticket === myTicket && parsed.pid < myPid);
+    if (earlier && isPidAlive(parsed.pid)) return true;
   }
   return false;
 }
 
-function reclaimStaleLock(lockDir: string, snapshot: OwnerSnapshot, ticket: number): boolean {
+function reclaimStaleLock(
+  lockDir: string,
+  snapshot: LockSnapshot,
+  ticket: number,
+): boolean {
+  // Re-check the directory identity immediately before moving it: the stale
+  // lock may have been released and replaced while we inspected it.
+  const currentDir = readDirIdentity(lockDir);
+  if (currentDir === null) return true;
+  if (!sameDirIdentity(currentDir, snapshot.dir)) return false;
+
   const tomb = `${lockDir}.reclaim-${process.pid}-${ticket}`;
   try {
     renameSync(lockDir, tomb);
@@ -177,14 +225,17 @@ function reclaimStaleLock(lockDir: string, snapshot: OwnerSnapshot, ticket: numb
     return false;
   }
 
-  const moved = readOwnerSnapshot(path.join(tomb, "owner.json"));
+  const movedDir = readDirIdentity(tomb);
+  const movedOwner = readOwnerSnapshot(path.join(tomb, "owner.json"));
   const same =
-    snapshot.kind === "missing"
-      ? moved.kind === "missing"
-      : moved.kind === "present" && moved.raw === snapshot.raw;
+    movedDir !== null &&
+    sameDirIdentity(movedDir, snapshot.dir) &&
+    (snapshot.owner.kind === "missing"
+      ? movedOwner.kind === "missing"
+      : movedOwner.kind === "present" && movedOwner.raw === snapshot.owner.raw);
   if (!same) {
-    // A fresh lock replaced the stale one between our read and rename; restore
-    // it rather than deleting a live owner's lock.
+    // A fresh lock replaced the stale one between our check and rename;
+    // restore it rather than deleting a live owner's lock.
     try {
       renameSync(tomb, lockDir);
     } catch {
@@ -201,6 +252,7 @@ export class ProjectLock {
   private constructor(
     private readonly lockDir: string,
     readonly owner: LockOwner,
+    private readonly dirIdentity: DirIdentity,
   ) {}
 
   static acquire(input: {
@@ -231,7 +283,7 @@ export class ProjectLock {
       for (;;) {
         cleanDeadTickets(queueDir);
         if (!existsSync(lockDir)) {
-          if (!hasEarlierLiveTicket(queueDir, ticket)) {
+          if (!hasEarlierLiveTicket(queueDir, ticket, process.pid)) {
             let created = false;
             try {
               mkdirSync(lockDir);
@@ -246,12 +298,21 @@ export class ProjectLock {
                 rmSync(lockDir, { recursive: true, force: true });
                 throw error;
               }
-              return new ProjectLock(lockDir, owner);
+              const dirIdentity = readDirIdentity(lockDir);
+              if (dirIdentity === null) {
+                rmSync(lockDir, { recursive: true, force: true });
+                throw new Error(`Failed to stat acquired lock directory: ${lockDir}`);
+              }
+              return new ProjectLock(lockDir, owner, dirIdentity);
             }
           }
         } else {
-          const snapshot = readOwnerSnapshot(ownerPath);
-          if (snapshotIsStale(snapshot, lockDir, ttlMs)) {
+          const snapshot = readLockSnapshot(lockDir, ownerPath);
+          if (
+            snapshot !== null &&
+            !hasEarlierLiveTicket(queueDir, ticket, process.pid) &&
+            snapshotIsStale(snapshot, ttlMs)
+          ) {
             if (reclaimStaleLock(lockDir, snapshot, ticket)) continue;
           }
         }
@@ -270,6 +331,12 @@ export class ProjectLock {
   }
 
   release(): void {
+    const currentDir = readDirIdentity(this.lockDir);
+    if (currentDir === null || !sameDirIdentity(currentDir, this.dirIdentity)) {
+      // Our lock was already removed/replaced; never move a successor's lock.
+      return;
+    }
+
     const tomb = `${this.lockDir}.release-${process.pid}-${this.owner.ticket}-${randomBytes(4).toString("hex")}`;
     try {
       renameSync(this.lockDir, tomb);

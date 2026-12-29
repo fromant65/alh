@@ -4,7 +4,7 @@ Estado: draft para el pilot (Fase 3).
 
 Fecha: 2026-12-13; actualización nativa: 2026-12-19; cierre de auditoría: 2026-12-29.
 
-Autoridad: `docs/NEXT-SESSION.md`, `docs/OPEN-DECISIONS.md` (D-30/D-31/D-33/D-35/D-36/D-37/D-38) y este protocolo ganan sobre `docs/design-dossier.md` y las reviews. `docs/fsm-spec.md` es referencia histórica pre-D-30. Métricas: `benchmark/metrics-spec.md`.
+Autoridad: `docs/NEXT-SESSION.md`, `docs/OPEN-DECISIONS.md` (D-30/D-31/D-33/D-35/D-36/D-37/D-38/D-39) y este protocolo ganan sobre `docs/design-dossier.md` y las reviews. `docs/fsm-spec.md` es referencia histórica pre-D-30. Métricas: `benchmark/metrics-spec.md`.
 
 Alcance: runner/evaluador externo `harness-bench`. No es parte del harness; no comparte proceso, filesystem ni credenciales con el agente.
 

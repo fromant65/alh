@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { LockTimeoutError, ProjectLock } from "../src/landing/lock";
@@ -16,6 +16,18 @@ function tempDir(): string {
 
 function runLockDir(store: string, runId: string): string {
   return path.join(store, "locks", "runs", `${runId}.lock`);
+}
+
+function deadPid(): number {
+  const child = spawnSync("sh", ["-c", "exit 0"]);
+  if (typeof child.pid !== "number") throw new Error("could not get a child pid");
+  try {
+    process.kill(child.pid, 0);
+    throw new Error(`pid ${child.pid} is still alive`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+  return child.pid;
 }
 
 afterEach(() => {
@@ -151,5 +163,71 @@ describe("RunLog concurrent processes", () => {
       .filter((event) => event.type === "gate_sealed")
       .map((event) => event.command_id);
     expect(new Set(commandIds).size).toBe(workerCount * perWorker);
+  });
+
+  test("concurrent child processes reclaiming a stale lock keep the ledger serialized", async () => {
+    const store = tempDir();
+    const initial = RunLog.open(store, "run-1");
+    initial.append({ type: "run_started", goal: "stale-reclaim" });
+
+    const lockDir = runLockDir(store, "run-1");
+    mkdirSync(lockDir, { recursive: true });
+    writeFileSync(
+      path.join(lockDir, "owner.json"),
+      JSON.stringify({ pid: deadPid(), ticket: 1, acquired_at: new Date().toISOString() }),
+    );
+
+    const logModule = path.resolve(import.meta.dir, "..", "src", "ledger", "log.ts");
+    const workerScript = path.join(store, "append-worker-stale.ts");
+    writeFileSync(
+      workerScript,
+      [
+        `import { RunLog } from ${JSON.stringify(logModule)};`,
+        `const store = process.env.ALH_TEST_STORE!;`,
+        `const runId = process.env.ALH_TEST_RUN!;`,
+        `const worker = process.env.ALH_TEST_WORKER!;`,
+        `const count = Number(process.env.ALH_TEST_COUNT);`,
+        `const log = RunLog.open(store, runId);`,
+        `for (let i = 0; i < count; i += 1) {`,
+        `  log.append({ type: "gate_sealed", command_id: worker + "-" + i, tree_hash: "t", result: "pass" });`,
+        `}`,
+        ``,
+      ].join("\n"),
+    );
+
+    const workerCount = 6;
+    const perWorker = 2;
+    const results = await Promise.all(
+      Array.from({ length: workerCount }, (_, index) => {
+        return new Promise<{ code: number | null; stderr: string }>((resolve) => {
+          const child = spawn(process.execPath, [workerScript], {
+            env: {
+              ...process.env,
+              ALH_TEST_STORE: store,
+              ALH_TEST_RUN: "run-1",
+              ALH_TEST_WORKER: `worker-${index}`,
+              ALH_TEST_COUNT: String(perWorker),
+            },
+            stdio: ["ignore", "ignore", "pipe"],
+          });
+          let stderr = "";
+          child.stderr.on("data", (chunk: Buffer) => {
+            stderr += chunk.toString("utf8");
+          });
+          child.on("close", (code) => resolve({ code, stderr }));
+        });
+      }),
+    );
+
+    for (const result of results) {
+      expect(result.stderr).toBe("");
+      expect(result.code).toBe(0);
+    }
+
+    const events = readEvents(initial.file, "run-1");
+    expect(events).toHaveLength(1 + workerCount * perWorker);
+    expect(events.map((event) => event.seq)).toEqual(
+      Array.from({ length: events.length }, (_, index) => index),
+    );
   });
 });

@@ -40,8 +40,7 @@ If a required field is missing or contradictory, return `blocked` with one concr
 These rules do not expand your permissions; role scope and hard constraints still apply.
 
 - Batch independent tool calls in one turn; every turn is a full model call.
-- Read each relevant file whole once; do not re-read it after a successful edit.
-- Make all edits to one file in one edit call when possible.
+- Read each relevant file whole once; re-read only when new evidence requires a targeted follow-up.
 - Never spend a turn only on a status or todo update.
 - Run the focused test and the suite in one command; do not repeat a command that already passed.
 - If the step ceiling is reached, return `blocked` with `blocked_reason=environment`, the work done, and the exact next action; never a summary-only turn. The step ceiling is an execution-environment limit, not a code failure.

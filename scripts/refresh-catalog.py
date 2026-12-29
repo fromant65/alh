@@ -3,12 +3,14 @@
 
 Usage: python3 scripts/refresh-catalog.py [--check]
 
-Exit codes: 0 refreshed or unchanged, 1 fetch/parse failure.
+Exit codes: 0 refreshed or unchanged, 1 fetch/parse/IO failure.
 """
 import datetime
 import json
+import os
 import pathlib
 import sys
+import tempfile
 import urllib.request
 
 URL = "https://opencode.ai/inference/go/v1/models"
@@ -20,6 +22,42 @@ def fetch():
     request = urllib.request.Request(URL, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.load(response)
+
+
+def atomic_write_text(path: pathlib.Path, content: str) -> None:
+    """Write UTF-8 text atomically in the target directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    temp_path = pathlib.Path(temp_name)
+    try:
+        try:
+            handle = os.fdopen(fd, "w", encoding="utf-8")
+        except Exception:
+            os.close(fd)
+            raise
+        with handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, path)
+    except BaseException:
+        try:
+            temp_path.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+    try:
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(dir_fd)
+    except OSError:
+        pass
+    finally:
+        os.close(dir_fd)
 
 
 def main() -> int:
@@ -44,15 +82,31 @@ def main() -> int:
     }
 
     if "--check" in sys.argv:
-        current = json.loads(TARGET.read_text()) if TARGET.exists() else {}
+        try:
+            current = json.loads(TARGET.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            current = {}
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            print(f"cannot read current snapshot {TARGET}: {exc}", file=sys.stderr)
+            return 1
+        if not isinstance(current, dict):
+            print(
+                f"invalid current snapshot {TARGET}: expected a JSON object",
+                file=sys.stderr,
+            )
+            return 1
         if current.get("data") == doc["data"]:
             print(f"unchanged ({len(doc['data'])} models)")
             return 0
         print(f"changed ({len(doc['data'])} models)")
         return 0
 
-    TARGET.parent.mkdir(parents=True, exist_ok=True)
-    TARGET.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
+    content = json.dumps(doc, indent=1, ensure_ascii=False) + "\n"
+    try:
+        atomic_write_text(TARGET, content)
+    except OSError as exc:
+        print(f"write failed: {exc}", file=sys.stderr)
+        return 1
     print(f"wrote {TARGET} ({len(doc['data'])} models)")
     return 0
 

@@ -87,6 +87,16 @@ def load_json(path: Path):
         return json.load(handle)
 
 
+def preflight_schemas(schema_dir: Path) -> str | None:
+    """Parse every schema JSON file and return an error message on failure."""
+    for path in sorted(schema_dir.glob("*.json")):
+        try:
+            load_json(path)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return f"{path}: {exc}"
+    return None
+
+
 def _format_pointer(pointer: str, token) -> str:
     if isinstance(token, int):
         return f"{pointer}[{token}]"
@@ -112,6 +122,46 @@ def _json_equal(left, right) -> bool:
             _json_equal(left[key], right[key]) for key in left
         )
     return left == right
+
+
+def _translate_pattern(pattern: str) -> str:
+    r"""Translate ECMA-262 pattern anchors to Python regex semantics.
+
+    JSON Schema patterns follow ECMA-262, where an unescaped ``$`` outside a
+    character class matches only at the end of the string. In Python ``$``
+    also matches before a trailing newline, so rewrite those anchors to
+    ``\Z`` while preserving escaped dollars and character classes.
+    """
+    translated: list[str] = []
+    in_class = False
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "\\":
+            translated.append(char)
+            index += 1
+            if index < len(pattern):
+                translated.append(pattern[index])
+                index += 1
+            continue
+        if in_class:
+            if char == "]":
+                in_class = False
+            translated.append(char)
+            index += 1
+            continue
+        if char == "[":
+            in_class = True
+            translated.append(char)
+            index += 1
+            continue
+        if char == "$":
+            translated.append(r"\Z")
+            index += 1
+            continue
+        translated.append(char)
+        index += 1
+    return "".join(translated)
 
 
 class SubsetValidator:
@@ -254,7 +304,9 @@ class SubsetValidator:
                 if not _json_equal(instance, value):
                     errors.append((pointer, f"{value!r} was expected"))
             elif keyword == "pattern":
-                if isinstance(instance, str) and re.search(value, instance) is None:
+                if isinstance(instance, str) and re.search(
+                    _translate_pattern(value), instance
+                ) is None:
                     errors.append(
                         (pointer, f"{instance!r} does not match {value!r}")
                     )
@@ -430,6 +482,33 @@ def main(argv: list[str] | None = None) -> int:
     schema_dir = args.schema_dir.resolve()
     use_jsonschema = _jsonschema_available()
     validator_name = "jsonschema" if use_jsonschema else "builtin-subset"
+
+    schema_error = preflight_schemas(schema_dir)
+    if schema_error is not None:
+        message = f"schema error: {schema_error}"
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "validator": validator_name,
+                        "jsonschema_available": use_jsonschema,
+                        "full_validation": use_jsonschema,
+                        "ok": False,
+                        "error": message,
+                        "results": [],
+                        "summary": {
+                            "valid": 0,
+                            "invalid": 0,
+                            "unexpected": 0,
+                            "total": 0,
+                        },
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print(message, file=sys.stderr)
+        return 1
 
     results = []
     for relative, schema_name, expected, reason_tokens in EXAMPLES:

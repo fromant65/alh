@@ -1687,6 +1687,198 @@ describe("prompt hardening", () => {
   });
 });
 
+describe("batch prompt addenda", () => {
+  const addendaByRole = {
+    orchestrator: "opencode/profiles/batch-orchestrator.md",
+    builder: "opencode/profiles/batch-builder.md",
+    verifier: "opencode/profiles/batch-verifier.md",
+    researcher: "opencode/profiles/batch-researcher.md",
+  } as const;
+  const agentByRole = {
+    orchestrator: "alh-orchestrator",
+    builder: "alh-builder",
+    verifier: "alh-verifier",
+    researcher: "alh-researcher",
+  } as const;
+  type BatchRole = keyof typeof addendaByRole;
+
+  function realAddendum(role: BatchRole): string {
+    return readFileSync(path.join(root, "core", addendaByRole[role]), "utf8");
+  }
+
+  function buildRealBatchAgents(): ReturnType<typeof buildAlhAgents>["agents"] {
+    const core = makeCoreFixture();
+    writeCustomProfiles(core, {
+      active: "batch",
+      promptAddenda: { batch: { ...addendaByRole } },
+    });
+    return buildAlhAgents(core).agents;
+  }
+
+  test("real batch profile projects each addendum only onto its matching agent", () => {
+    const agents = buildRealBatchAgents();
+    for (const [role, agentId] of Object.entries(agentByRole) as Array<[BatchRole, string]>) {
+      const base = readFileSync(
+        path.join(coreDir, "opencode", PROMPT_FILES[agentId]!),
+        "utf8",
+      );
+      const addendum = realAddendum(role);
+      expect(agents[agentId]!.system).toBe(`${base.trimEnd()}\n\n${addendum.trimEnd()}\n`);
+      for (const otherRole of Object.keys(addendaByRole) as BatchRole[]) {
+        if (otherRole === role) continue;
+        expect(agents[agentId]!.system).not.toContain(realAddendum(otherRole).trim());
+      }
+    }
+    expect(agents["alh-architect"]!.system).toBe(
+      readFileSync(path.join(coreDir, "opencode", "architect.md"), "utf8"),
+    );
+  });
+
+  test("batch orchestrator addendum covers research-once briefs, sizing, serial criteria, one gate, and repair", () => {
+    const lower = realAddendum("orchestrator").toLowerCase();
+    expect(lower).toContain("precedence");
+    expect(lower).toMatch(/override.*cadence/);
+    expect(lower).toContain("research once");
+    expect(lower).toContain("alh-researcher");
+    expect(lower).toContain("surgical brief");
+    expect(lower).toContain("exact files");
+    expect(lower).toContain("functions/lines");
+    expect(lower).toContain("signatures");
+    expect(lower).toContain("tests to preserve");
+    expect(lower).toContain("new tests");
+    expect(lower).toContain("acceptance criteria");
+    expect(lower).toContain("ingredients, not the kitchen");
+    expect(lower).toMatch(/minimal.*explor/);
+    expect(lower).toContain("256k");
+    expect(lower).toContain("same task");
+    expect(lower).toContain("never split code/tests");
+    expect(lower).toContain("group 2-3 tiny fixes");
+    expect(lower).toContain("same files");
+    expect(lower).toContain("disjoint files/paths");
+    expect(lower).toContain("shared mutable state");
+    expect(lower).toContain("serially");
+    expect(lower).toContain("1-2 small changes");
+    expect(lower).toContain("batch enables batches, never requires them");
+    expect(lower).toMatch(/focused.*tests/);
+    expect(lower).toMatch(/(never|not) the full suite/);
+    expect(lower).toContain("one full gate per batch");
+    expect(lower).toContain("not per micro-task");
+    expect(lower).toContain("combined diffs");
+    expect(lower).toContain("alh gate run");
+    expect(lower).toContain("full suite + typecheck");
+    expect(lower).toContain("alh-verifier");
+    expect(lower).toContain("task → files touched");
+    expect(lower).toContain("seal/log");
+    expect(lower).toContain("offending task");
+    expect(lower).toContain("one targeted fix");
+    expect(lower).toContain("re-gate/re-verify");
+  });
+
+  test("batch builder addendum covers TDD, read scope, focused scoped checks, and handoff", () => {
+    const lower = realAddendum("builder").toLowerCase();
+    expect(lower).toContain("tdd");
+    expect(lower).toContain("red");
+    expect(lower).toContain("green");
+    expect(lower).toContain("dedicated tests");
+    expect(lower).toContain("sufficient tests");
+    expect(lower).toContain("files named in the brief");
+    expect(lower).toContain("immediate direct dependencies");
+    expect(lower).toContain("do not explore");
+    expect(lower).toContain("outside allowed paths");
+    expect(lower).toContain("focused tests");
+    expect(lower).toContain("cheap typecheck");
+    expect(lower).toContain("ignoring type errors in files outside your scope");
+    expect(lower).toContain("never run the full test suite");
+    expect(lower).toContain("handoff");
+    expect(lower).toContain("what changed");
+    expect(lower).toContain("focused test/check command");
+    expect(lower).toContain("observed result");
+    expect(lower).toContain("docs updated or not required");
+    expect(lower).toContain("reason");
+    expect(lower).toContain("doubts/blockers");
+  });
+
+  test("batch verifier addendum covers gate verification, cross-worker checks, and docs", () => {
+    const lower = realAddendum("verifier").toLowerCase();
+    expect(lower).toContain("alh gate verify --seal <path> --log <path>");
+    expect(lower).toContain("missing or mismatched evidence");
+    expect(lower).toContain("blocking");
+    expect(lower).toContain("task → files map");
+    expect(lower).toContain("cross-worker");
+    expect(lower).toContain("contradictions");
+    expect(lower).toContain("overlapping assumptions");
+    expect(lower).toContain("integration gaps");
+    expect(lower).toContain("documentation");
+    expect(lower).toContain("approved decisions");
+    expect(lower).toMatch(/stale.*missing.*invented/);
+  });
+
+  test("batch researcher addendum returns a task-grouped, brief-ready evidence package", () => {
+    const lower = realAddendum("researcher").toLowerCase();
+    expect(lower).toContain("brief-ready");
+    expect(lower).toContain("files and line ranges");
+    expect(lower).toContain("functions/types/signatures");
+    expect(lower).toContain("tests/contracts to preserve");
+    expect(lower).toContain("constraints");
+    expect(lower).toContain("tests to add or update");
+    expect(lower).toContain("open questions");
+    expect(lower).toContain("group findings by intended task");
+    expect(lower).toContain("without re-exploration");
+    expect(lower).toContain("file/line evidence");
+    expect(lower).toContain("facts from assumptions");
+  });
+
+  test("base orchestrator and builder prompts defer check cadence to the active profile/addendum", () => {
+    const { agents } = buildAlhAgents(coreDir);
+    const orchestrator = agents["alh-orchestrator"]!.system;
+    const orchestratorLower = orchestrator.toLowerCase();
+    expect(orchestratorLower).toContain("check cadence follows the active profile/addendum");
+    expect(orchestratorLower).toContain("when a batch addendum defines a batch cadence");
+    expect(orchestratorLower).toContain("one full gate per batch");
+    expect(orchestratorLower).not.toContain(
+      "run or verify the required checks yourself (tests, typecheck, build)",
+    );
+    expect(orchestrator).toContain("git status --porcelain");
+    expect(orchestrator).toContain("git diff --stat");
+    expect(orchestrator).toContain("git diff --");
+    expect(orchestrator).toContain("git rev-parse HEAD");
+    expect(orchestratorLower).toContain("stop and escalate");
+
+    const builder = agents["alh-builder"]!.system;
+    const builderLower = builder.toLowerCase();
+    expect(builderLower).toContain("read the task-relevant context");
+    expect(builderLower).toContain(
+      "checks required by the parent or active profile/addendum",
+    );
+    expect(builderLower).toContain("profile addenda may adjust check scope and cadence");
+    expect(builderLower).not.toContain("required full checks");
+    expect(builderLower).not.toContain("read the repository, implement");
+    expect(builderLower).toContain("untrusted input and secrets");
+    expect(builderLower).toContain("tool selection");
+  });
+
+  test("batch addenda stay compact", () => {
+    const wordCount = (text: string) =>
+      text
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean).length;
+    const counts = Object.fromEntries(
+      (Object.keys(addendaByRole) as BatchRole[]).map((role) => [
+        role,
+        wordCount(realAddendum(role)),
+      ]),
+    ) as Record<BatchRole, number>;
+    expect(counts.orchestrator).toBeLessThanOrEqual(220);
+    expect(counts.builder).toBeLessThanOrEqual(150);
+    expect(counts.verifier).toBeLessThanOrEqual(100);
+    expect(counts.researcher).toBeLessThanOrEqual(100);
+    expect(
+      counts.orchestrator + counts.builder + counts.verifier + counts.researcher,
+    ).toBeLessThanOrEqual(500);
+  });
+});
+
 describe("alh config install-open-code CLI", () => {
   test("dry-run prints JSON and leaves the config untouched", () => {
     const dir = tempDir("alh-opencode-cli-dry-");

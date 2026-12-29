@@ -374,7 +374,7 @@ function runSetProfileCommand(args: readonly string[]): number {
   const parsed = parseConfigArgs(args, ["--core"], ["--dry-run", "--no-backup"]);
   const profileId = requireSinglePositional(parsed.positionals, "profile id");
   if (!isHarnessProfileId(profileId)) {
-    throw new Error("profile id must be deep or batch");
+    throw new Error("profile id must be deep, batch, or multi-session");
   }
 
   const input: SetProfileInput = {
@@ -407,7 +407,7 @@ function runSetProfileModelCommand(args: readonly string[]): number {
   const profileId = parsed.positionals[0]!;
   const roleId = parsed.positionals[1]!;
   if (!isHarnessProfileId(profileId)) {
-    throw new Error("profile id must be deep or batch");
+    throw new Error("profile id must be deep, batch, or multi-session");
   }
   if (roleId.trim().length === 0) {
     throw new Error("role id must be a non-empty string");

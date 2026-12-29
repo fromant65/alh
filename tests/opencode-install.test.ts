@@ -292,18 +292,34 @@ function writeCustomProfiles(
     active?: string;
     deep?: Record<string, string>;
     batch?: Record<string, string>;
+    multiSession?: Record<string, string>;
     promptAddenda?: {
       deep?: Record<string, string>;
       batch?: Record<string, string>;
+      multiSession?: Record<string, string>;
     };
   } = {},
 ): void {
   const active = options.active ?? "deep";
   const lines = ["version: 1", `active: ${active}`, "profiles:"];
-  for (const profileId of ["deep", "batch"] as const) {
-    const models = profileId === "deep" ? options.deep ?? {} : options.batch ?? {};
+  const profileIds = ["deep", "batch", "multi-session"] as const;
+  const modelsByProfile: Record<(typeof profileIds)[number], Record<string, string>> = {
+    deep: options.deep ?? {},
+    batch: options.batch ?? {},
+    "multi-session": options.multiSession ?? {},
+  };
+  const addendaByProfile: Record<
+    (typeof profileIds)[number],
+    Record<string, string> | undefined
+  > = {
+    deep: options.promptAddenda?.deep,
+    batch: options.promptAddenda?.batch,
+    "multi-session": options.promptAddenda?.multiSession,
+  };
+  for (const profileId of profileIds) {
+    const models = modelsByProfile[profileId];
     lines.push(`  ${profileId}:`);
-    const addenda = options.promptAddenda?.[profileId];
+    const addenda = addendaByProfile[profileId];
     if (addenda !== undefined) {
       const addendaEntries = Object.entries(addenda);
       if (addendaEntries.length === 0) {
@@ -677,6 +693,35 @@ describe("buildAlhAgents", () => {
     }
   });
 
+  test("multi-session profile projects worker models to p4 and cloud roles to deepseek without addenda", () => {
+    const core = makeCustomCore(customRolesYaml(DEFAULT_ROLE_MODELS));
+    const multiSessionModels = {
+      orchestrator: "opencode-go/deepseek-v4.1-flash",
+      builder: "strata/strata-qwen4-256k-p4",
+      verifier: "strata/strata-qwen4-256k-p4",
+      researcher: "strata/strata-qwen4-256k-p4",
+      architect: "opencode-go/deepseek-v4.1-flash",
+      "builder-cleanup": "strata/strata-qwen4-256k-p4",
+      "verifier-structural": "opencode-go/deepseek-v4.1-flash",
+      "verifier-security": "opencode-go/deepseek-v4.1-flash",
+      "builder-test-author": "strata/strata-qwen4-256k-p4",
+      "verifier-plan-review": "opencode-go/deepseek-v4.1-flash",
+    };
+    writeCustomProfiles(core, {
+      active: "multi-session",
+      multiSession: multiSessionModels,
+    });
+    const { agents } = buildAlhAgents(core);
+    expect(agents["alh-orchestrator"]!.model).toBe("opencode-go/deepseek-v4.1-flash");
+    expect(agents["alh-builder"]!.model).toBe("strata/strata-qwen4-256k-p4");
+    expect(agents["alh-verifier"]!.model).toBe("strata/strata-qwen4-256k-p4");
+    expect(agents["alh-researcher"]!.model).toBe("strata/strata-qwen4-256k-p4");
+    expect(agents["alh-architect"]!.model).toBe("opencode-go/deepseek-v4.1-flash");
+    for (const [id, promptFile] of Object.entries(PROMPT_FILES)) {
+      expect(agents[id]!.system).toBe(`prompt from custom core: ${promptFile}\n`);
+    }
+  });
+
   test("fails closed on missing or invalid profiles config and addendum", () => {
     const profilesWithBody = (body: string): string =>
       `version: 1\nactive: deep\nprofiles:\n  deep:\n${body}    models: {}\n`;
@@ -704,7 +749,7 @@ describe("buildAlhAgents", () => {
           path.join(core, "profiles.yaml"),
           "version: 1\nactive: fast\nprofiles:\n  deep:\n    models: {}\n",
         ),
-        pattern: /invalid active profile.*profiles\.yaml.*expected deep or batch/i,
+        pattern: /invalid active profile.*profiles\.yaml.*expected deep, batch, or multi-session/i,
       },
       {
         name: "legacy sequential active profile",
@@ -712,7 +757,7 @@ describe("buildAlhAgents", () => {
           path.join(core, "profiles.yaml"),
           "version: 1\nactive: sequential\nprofiles:\n  deep:\n    models: {}\n",
         ),
-        pattern: /invalid active profile.*profiles\.yaml.*expected deep or batch/i,
+        pattern: /invalid active profile.*profiles\.yaml.*expected deep, batch, or multi-session/i,
       },
       {
         name: "legacy parallel active profile",
@@ -720,7 +765,7 @@ describe("buildAlhAgents", () => {
           path.join(core, "profiles.yaml"),
           "version: 1\nactive: parallel\nprofiles:\n  batch:\n    models: {}\n",
         ),
-        pattern: /invalid active profile.*profiles\.yaml.*expected deep or batch/i,
+        pattern: /invalid active profile.*profiles\.yaml.*expected deep, batch, or multi-session/i,
       },
       {
         name: "missing profiles mapping",
@@ -2066,6 +2111,59 @@ describe("profile installer projection", () => {
     for (const id of ["alh-verifier", "alh-researcher", "alh-architect"]) {
       expect(parsed.agents[id].system).toBe(
         `prompt from custom core: ${PROMPT_FILES[id]}\n`,
+      );
+    }
+
+    const second = installAlhOpenCodeConfig({
+      configPath,
+      coreDir: core,
+      timestamp: "20261219T170001Z",
+    });
+    expect(second.changed).toBe(false);
+    expect(backupsFor(configPath).length).toBe(1);
+  });
+
+  test("installs multi-session profile models, keeps default_agent, and is idempotent", () => {
+    const core = makeCustomCore(customRolesYaml(DEFAULT_ROLE_MODELS));
+    writeCustomProfiles(core, {
+      active: "multi-session",
+      multiSession: {
+        orchestrator: "opencode-go/deepseek-v4.1-flash",
+        builder: "strata/strata-qwen4-256k-p4",
+        verifier: "strata/strata-qwen4-256k-p4",
+        researcher: "strata/strata-qwen4-256k-p4",
+        architect: "opencode-go/deepseek-v4.1-flash",
+        "builder-cleanup": "strata/strata-qwen4-256k-p4",
+        "verifier-structural": "opencode-go/deepseek-v4.1-flash",
+        "verifier-security": "opencode-go/deepseek-v4.1-flash",
+        "builder-test-author": "strata/strata-qwen4-256k-p4",
+        "verifier-plan-review": "opencode-go/deepseek-v4.1-flash",
+      },
+    });
+    const dir = tempDir("alh-opencode-multi-session-install-");
+    const configPath = path.join(dir, "opencode.json");
+    writeFileSync(configPath, '{"default_agent":"gentle-orchestrator"}\n');
+
+    const installed = installAlhOpenCodeConfig({
+      configPath,
+      coreDir: core,
+      timestamp: "20261219T170000Z",
+    });
+    expect(installed.changed).toBe(true);
+    const parsed = JSON.parse(readFileSync(configPath, "utf8")) as any;
+    expect(parsed.default_agent).toBe("gentle-orchestrator");
+    expect(parsed.agents["alh-orchestrator"].model).toBe(
+      "opencode-go/deepseek-v4.1-flash",
+    );
+    expect(parsed.agents["alh-builder"].model).toBe("strata/strata-qwen4-256k-p4");
+    expect(parsed.agents["alh-verifier"].model).toBe("strata/strata-qwen4-256k-p4");
+    expect(parsed.agents["alh-researcher"].model).toBe("strata/strata-qwen4-256k-p4");
+    expect(parsed.agents["alh-architect"].model).toBe(
+      "opencode-go/deepseek-v4.1-flash",
+    );
+    for (const [id, promptFile] of Object.entries(PROMPT_FILES)) {
+      expect(parsed.agents[id].system).toBe(
+        `prompt from custom core: ${promptFile}\n`,
       );
     }
 

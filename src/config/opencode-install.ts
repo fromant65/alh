@@ -226,7 +226,7 @@ function readHarnessProfile(coreDir: string): InstallProfileSelection {
   const active = parsed["active"];
   if (!isHarnessProfileId(active)) {
     throw new Error(
-      `Invalid active profile in alh profiles file ${profilesPath}: expected deep or batch`,
+      `Invalid active profile in alh profiles file ${profilesPath}: expected deep, batch, or multi-session`,
     );
   }
   const profilesValue = parsed["profiles"];

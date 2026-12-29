@@ -414,7 +414,7 @@ describe("config TUI home and navigation", () => {
     expect(view).toContain(dir);
     expect(view).toContain("Roles (10)");
     expect(view).toContain("Models (6)");
-    expect(view).toContain("Profiles (2)");
+    expect(view).toContain("Profiles (3)");
     expect(view).toContain("Providers (4)");
     expect(view).toContain("Validate");
     expect(view).toContain("Validation: ok (0 findings)");
@@ -430,7 +430,7 @@ describe("config TUI home and navigation", () => {
     let view = press(app, "DOWN");
     expect(selectedLine(view)).toContain("Models (6)");
     view = press(app, "char:j");
-    expect(selectedLine(view)).toContain("Profiles (2)");
+    expect(selectedLine(view)).toContain("Profiles (3)");
     view = press(app, "char:k");
     expect(selectedLine(view)).toContain("Models (6)");
     view = press(app, "UP");
@@ -1602,7 +1602,7 @@ describe("config TUI profiles flow", () => {
     return renderApp(app);
   }
 
-  test("lists both profiles with active marker and derived local inference and edits all 10 roles", () => {
+  test("lists all three profiles with active marker and derived local inference and edits all 10 roles", () => {
     const dir = makeCoreFixture();
     const app = createConfigTui({ coreDir: dir });
 
@@ -1610,13 +1610,14 @@ describe("config TUI profiles flow", () => {
     expect(view).toContain("alh config > Profiles");
     expect(view).toContain("deep (active)");
     expect(view).toContain("batch");
+    expect(view).toContain("multi-session");
     expect(view).toContain("local_inference=1m");
     expect(view).toContain("local_inference=p4-256k");
     expect(view).toContain("roles=10");
 
     view = press(app, "ESCAPE");
     expect(view).toContain("alh config - Home");
-    expect(view).toContain("Profiles (2)");
+    expect(view).toContain("Profiles (3)");
 
     view = openProfileEdit(createConfigTui({ coreDir: dir }), 0);
     expect(view).toContain("alh config > Profiles > Edit deep");
@@ -1642,6 +1643,14 @@ describe("config TUI profiles flow", () => {
     expect(view).toContain("alh config > Profiles");
     view = press(batchApp, "ESCAPE");
     expect(view).toContain("alh config - Home");
+
+    const multiSessionApp = createConfigTui({ coreDir: dir });
+    view = openProfileEdit(multiSessionApp, 2);
+    expect(view).toContain("alh config > Profiles > Edit multi-session");
+    expect(view).toContain("Local inference (derived): p4-256k");
+    expect(view).toContain("Active: no");
+    expect(view).toContain("builder: strata/strata-qwen4-256k-p4");
+    expect(view).toContain("orchestrator: opencode-go/deepseek-v4.1-flash");
   });
 
   test("picker cancels without change, previews diff without writing, applies with backup/reload, and reports no-op", () => {

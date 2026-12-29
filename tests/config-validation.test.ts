@@ -428,6 +428,28 @@ describe("profiles validation", () => {
     expect(codes).toContain("profiles.unknown_model");
   });
 
+  test("accepts all three profiles and reports missing multi-session when absent", () => {
+    const accepted = makeCoreFixture();
+    const ok = validateCoreDir(accepted);
+    expect(ok.ok).toBe(true);
+    expect(ok.findings).toEqual([]);
+
+    const dir = makeCoreFixture();
+    rewriteYaml(dir, "profiles.yaml", (doc) => {
+      delete doc.profiles["multi-session"];
+    });
+    const result = validateCoreDir(dir);
+    expect(result.ok).toBe(false);
+    expect(
+      result.findings.some(
+        (entry) =>
+          entry.code === "profiles.missing_profile" &&
+          entry.path === "profiles.multi-session" &&
+          entry.message.includes("multi-session"),
+      ),
+    ).toBe(true);
+  });
+
   test("validates active profile and rejects unknown profile keys", () => {
     const dir = makeCoreFixture();
     rewriteYaml(dir, "profiles.yaml", (doc) => {
@@ -456,7 +478,7 @@ describe("profiles validation", () => {
         (entry) =>
           entry.code === "profiles.unknown_profile" &&
           entry.path === "profiles.sequential" &&
-          /expected deep, batch/i.test(entry.message),
+          /expected deep, batch, multi-session/i.test(entry.message),
       ),
     ).toBe(true);
     expect(
@@ -499,7 +521,7 @@ describe("profiles validation", () => {
         (entry) =>
           entry.code === "profiles.invalid_active" &&
           /active profile "parallel"/i.test(entry.message) &&
-          /expected deep, batch/i.test(entry.message),
+          /expected deep, batch, multi-session/i.test(entry.message),
       ),
     ).toBe(true);
   });
@@ -929,9 +951,12 @@ describe("profiles management", () => {
     );
     expect(validateCoreDir(dir).ok).toBe(true);
     expect(beforeText).toContain("      architect: opencode-go/deepseek-v4.1-flash");
-    const batchArchitectBefore = beforeText
-      .split("\n")
-      .slice(beforeText.split("\n").indexOf("  batch:"))
+    const beforeLines = beforeText.split("\n");
+    const batchArchitectBefore = beforeLines
+      .slice(
+        beforeLines.indexOf("  batch:"),
+        beforeLines.indexOf("  multi-session:"),
+      )
       .join("\n");
     expect(batchArchitectBefore).not.toContain("      architect: opencode-go/deepseek-v4.1-flash");
   });
@@ -942,13 +967,13 @@ describe("profiles management", () => {
     expect(() => setProfile({ coreDir: dir })).toThrow(/requires/);
     expect(() =>
       setProfile({ coreDir: dir, active: "fast" as any }),
-    ).toThrow(/deep or batch/);
+    ).toThrow(/deep, batch, or multi-session/);
     expect(() =>
       setProfile({ coreDir: dir, active: "sequential" as any }),
-    ).toThrow(/deep or batch/);
+    ).toThrow(/deep, batch, or multi-session/);
     expect(() =>
       setProfile({ coreDir: dir, active: "parallel" as any }),
-    ).toThrow(/deep or batch/);
+    ).toThrow(/deep, batch, or multi-session/);
     expect(() =>
       setProfile({ coreDir: dir, models: { builder: "x" } }),
     ).toThrow(/profile id/);
@@ -958,14 +983,14 @@ describe("profiles management", () => {
         profileId: "sequential" as any,
         models: { builder: "x" },
       }),
-    ).toThrow(/deep or batch/);
+    ).toThrow(/deep, batch, or multi-session/);
     expect(() =>
       setProfile({
         coreDir: dir,
         profileId: "parallel" as any,
         models: { builder: "x" },
       }),
-    ).toThrow(/deep or batch/);
+    ).toThrow(/deep, batch, or multi-session/);
     expect(() =>
       setProfile({ coreDir: dir, profileId: "batch", models: { "": "x" } }),
     ).toThrow(/role id/);
@@ -1000,6 +1025,38 @@ describe("profiles management", () => {
         models: { builder: "strata/strata-qwen4-1m" },
       }),
     ).toThrow(/profile not found|profiles/);
+  });
+
+  test("setProfile supports multi-session active selection and model updates", () => {
+    const dir = makeCoreFixture();
+
+    const activePreview = setProfile({
+      coreDir: dir,
+      active: "multi-session",
+      dryRun: true,
+    });
+    expect(activePreview.changed).toBe(true);
+    expect(activePreview.diff).toContain("-active: deep");
+    expect(activePreview.diff).toContain("+active: multi-session");
+    expect(parse(readText(dir, "profiles.yaml")).active).toBe("deep");
+
+    const applied = setProfile({ coreDir: dir, active: "multi-session" });
+    expect(applied.changed).toBe(true);
+    expect(parse(readText(dir, "profiles.yaml")).active).toBe("multi-session");
+    expect(validateCoreDir(dir).ok).toBe(true);
+
+    const modelUpdate = setProfile({
+      coreDir: dir,
+      profileId: "multi-session",
+      models: { builder: "llama/muse-glimmer-1.5" },
+    });
+    expect(modelUpdate.changed).toBe(true);
+    const doc = parse(readText(dir, "profiles.yaml")) as any;
+    expect(doc.profiles["multi-session"].models.builder).toBe(
+      "llama/muse-glimmer-1.5",
+    );
+    expect(doc.profiles.batch.models.builder).toBe("strata/strata-qwen4-256k-p4");
+    expect(validateCoreDir(dir).ok).toBe(true);
   });
 
   test("no-op setProfile still validates existing config", () => {

@@ -1,11 +1,11 @@
 import * as path from "node:path";
 import { canonicalTargetPath } from "./atomic";
 
-export const HARNESS_PROFILE_IDS = ["deep", "batch"] as const;
+export const HARNESS_PROFILE_IDS = ["deep", "batch", "multi-session"] as const;
 export type HarnessProfileId = (typeof HARNESS_PROFILE_IDS)[number];
 
 export function isHarnessProfileId(value: unknown): value is HarnessProfileId {
-  return value === "deep" || value === "batch";
+  return value === "deep" || value === "batch" || value === "multi-session";
 }
 
 export const PROMPT_ADDENDA_ROLE_KEYS = [

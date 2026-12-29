@@ -857,21 +857,21 @@ export function setProfile(input: SetProfileInput): MutationResult {
     throw new Error("set-profile requires an active profile or model updates");
   }
   if (input.active !== undefined && !isHarnessProfileId(input.active)) {
-    throw new Error("profile id must be deep or batch");
+    throw new Error("profile id must be deep, batch, or multi-session");
   }
   if (input.models !== undefined) {
     if (input.profileId === undefined) {
       throw new Error("set-profile requires a profile id when updating models");
     }
     if (!isHarnessProfileId(input.profileId)) {
-      throw new Error("profile id must be deep or batch");
+      throw new Error("profile id must be deep, batch, or multi-session");
     }
     if (!isPlainObject(input.models)) {
       throw new Error("profile models must be a mapping of role id to model_ref");
     }
   }
   if (input.profileId !== undefined && !isHarnessProfileId(input.profileId)) {
-    throw new Error("profile id must be deep or batch");
+    throw new Error("profile id must be deep, batch, or multi-session");
   }
 
   const normalizedModels: Array<[string, string]> | undefined =

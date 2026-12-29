@@ -570,7 +570,7 @@ function validateProfiles(
         makeFinding(
           "profiles.unknown_profile",
           file,
-          `unknown profile "${key}" (expected deep, batch)`,
+          `unknown profile "${key}" (expected deep, batch, multi-session)`,
           `profiles.${key}`,
         ),
       );
@@ -583,7 +583,7 @@ function validateProfiles(
       makeFinding(
         "profiles.invalid_active",
         file,
-        "active must be a non-empty profile id (expected deep, batch)",
+        "active must be a non-empty profile id (expected deep, batch, multi-session)",
         "active",
       ),
     );
@@ -592,7 +592,7 @@ function validateProfiles(
       makeFinding(
         "profiles.invalid_active",
         file,
-        `active profile "${active}" is invalid (expected deep, batch)`,
+        `active profile "${active}" is invalid (expected deep, batch, multi-session)`,
         "active",
       ),
     );

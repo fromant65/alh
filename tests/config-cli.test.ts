@@ -227,6 +227,7 @@ describe("config read-only commands", () => {
           expect(Object.keys(document.profiles).sort()).toEqual([
             "batch",
             "deep",
+            "multi-session",
           ]);
           expect(document.profiles.deep.models.orchestrator).toBe(
             "opencode-go/deepseek-v4.1-flash",
@@ -235,6 +236,13 @@ describe("config read-only commands", () => {
           expect(document.profiles.batch.models.builder).toBe(
             "strata/strata-qwen4-256k-p4",
           );
+          expect(document.profiles["multi-session"].models.builder).toBe(
+            "strata/strata-qwen4-256k-p4",
+          );
+          expect(document.profiles["multi-session"].models.orchestrator).toBe(
+            "opencode-go/deepseek-v4.1-flash",
+          );
+          expect(document.profiles["multi-session"].prompt_addenda).toBeUndefined();
         },
       },
     ];
@@ -2218,6 +2226,12 @@ describe("config help and dispatch compatibility", () => {
     ]) {
       expect(result.stdout).toContain(command);
     }
+    expect(result.stdout).toContain(
+      "config set-profile <deep|batch|multi-session>",
+    );
+    expect(result.stdout).toContain(
+      "config set-profile-model <deep|batch|multi-session>",
+    );
   });
 
   test("unknown config subcommand writes usage to stderr and exits 2", () => {
@@ -2433,6 +2447,108 @@ describe("config set-profile and set-profile-model", () => {
     expect(coreBackups(dir, "profiles.yaml").length).toBe(2);
   });
 
+  test("set-profile selects multi-session and reports it in active readback", () => {
+    const dir = makeCoreFixture();
+    const before = readBytes(dir, "profiles.yaml");
+
+    const dry = runConfig(["set-profile", "multi-session", "--core", dir, "--dry-run"]);
+    expect(dry.status).toBe(0);
+    expect(dry.stderr).toBe("");
+    const dryOutput = JSON.parse(dry.stdout) as any;
+    expect(dryOutput.changed).toBe(true);
+    expect(dryOutput.dryRun).toBe(true);
+    expect(dryOutput.diff).toContain("-active: deep");
+    expect(dryOutput.diff).toContain("+active: multi-session");
+    expect(readBytes(dir, "profiles.yaml").equals(before)).toBe(true);
+
+    const real = runConfig(["set-profile", "multi-session", "--core", dir]);
+    expect(real.status).toBe(0);
+    expect(real.stderr).toBe("");
+    const output = JSON.parse(real.stdout) as any;
+    expect(output.changed).toBe(true);
+    expect(coreBackups(dir, "profiles.yaml").length).toBe(1);
+    expect((parse(readText(dir, "profiles.yaml")) as any).active).toBe(
+      "multi-session",
+    );
+
+    const read = runConfig(["profiles", "--core", dir]);
+    expect(read.status).toBe(0);
+    const document = (JSON.parse(read.stdout) as any).document;
+    expect(document.active).toBe("multi-session");
+    expect(Object.keys(document.profiles).sort()).toEqual([
+      "batch",
+      "deep",
+      "multi-session",
+    ]);
+
+    const noOp = runConfig(["set-profile", "multi-session", "--core", dir]);
+    expect(noOp.status).toBe(0);
+    expect((JSON.parse(noOp.stdout) as any).changed).toBe(false);
+    expect(coreBackups(dir, "profiles.yaml").length).toBe(1);
+  });
+
+  test("set-profile-model updates a multi-session role model only", () => {
+    const dir = makeCoreFixture();
+    const beforeText = readText(dir, "profiles.yaml");
+
+    const dry = runConfig([
+      "set-profile-model",
+      "multi-session",
+      "builder",
+      "--core",
+      dir,
+      "--model",
+      "llama/muse-glimmer-1.5",
+      "--dry-run",
+    ]);
+    expect(dry.status).toBe(0);
+    expect(dry.stderr).toBe("");
+    const dryOutput = JSON.parse(dry.stdout) as any;
+    expect(dryOutput.changed).toBe(true);
+    expect(dryOutput.diff).toContain("-      builder: strata/strata-qwen4-256k-p4");
+    expect(dryOutput.diff).toContain("+      builder: llama/muse-glimmer-1.5");
+    expect(readText(dir, "profiles.yaml")).toBe(beforeText);
+
+    const real = runConfig([
+      "set-profile-model",
+      "multi-session",
+      "builder",
+      "--core",
+      dir,
+      "--model",
+      "llama/muse-glimmer-1.5",
+    ]);
+    expect(real.status).toBe(0);
+    expect(real.stderr).toBe("");
+    const output = JSON.parse(real.stdout) as any;
+    expect(output.changed).toBe(true);
+    const afterText = readText(dir, "profiles.yaml");
+    expect(afterText).toContain("# core/profiles.yaml (fixture)");
+    const doc = parse(afterText) as any;
+    expect(doc.profiles["multi-session"].models.builder).toBe(
+      "llama/muse-glimmer-1.5",
+    );
+    expect(doc.profiles["multi-session"].models.verifier).toBe(
+      "strata/strata-qwen4-256k-p4",
+    );
+    expect(doc.profiles.batch.models.builder).toBe("strata/strata-qwen4-256k-p4");
+    expect(doc.profiles.deep.models.builder).toBe("strata/strata-qwen4-1m");
+    expect(coreBackups(dir, "profiles.yaml").length).toBe(1);
+
+    const noOp = runConfig([
+      "set-profile-model",
+      "multi-session",
+      "builder",
+      "--core",
+      dir,
+      "--model",
+      "llama/muse-glimmer-1.5",
+    ]);
+    expect(noOp.status).toBe(0);
+    expect((JSON.parse(noOp.stdout) as any).changed).toBe(false);
+    expect(coreBackups(dir, "profiles.yaml").length).toBe(1);
+  });
+
   test("set-profile-model dry-run and apply update only one profile role model", () => {
     const dir = makeCoreFixture();
     const beforeText = readText(dir, "profiles.yaml");
@@ -2506,14 +2622,17 @@ describe("config set-profile and set-profile-model", () => {
     const dir = makeCoreFixture();
     const before = readBytes(dir, "profiles.yaml");
     expectCliError(runConfig(["set-profile"]), /missing required profile id/i);
-    expectCliError(runConfig(["set-profile", "fast", "--core", dir]), /deep or batch/i);
+    expectCliError(
+      runConfig(["set-profile", "fast", "--core", dir]),
+      /deep, batch, or multi-session/i,
+    );
     expectCliError(
       runConfig(["set-profile", "sequential", "--core", dir]),
-      /deep or batch/i,
+      /deep, batch, or multi-session/i,
     );
     expectCliError(
       runConfig(["set-profile", "parallel", "--core", dir]),
-      /deep or batch/i,
+      /deep, batch, or multi-session/i,
     );
     expectCliError(
       runConfig(["set-profile", "batch", "extra", "--core", dir]),
@@ -2550,7 +2669,7 @@ describe("config set-profile and set-profile-model", () => {
         "--model",
         "x",
       ]),
-      /deep or batch/i,
+      /deep, batch, or multi-session/i,
     );
     expectCliError(
       runConfig([
@@ -2562,7 +2681,7 @@ describe("config set-profile and set-profile-model", () => {
         "--model",
         "x",
       ]),
-      /deep or batch/i,
+      /deep, batch, or multi-session/i,
     );
     expectCliError(
       runConfig([
@@ -2574,7 +2693,7 @@ describe("config set-profile and set-profile-model", () => {
         "--model",
         "x",
       ]),
-      /deep or batch/i,
+      /deep, batch, or multi-session/i,
     );
     expectCliError(
       runConfig(["set-profile-model", "batch", "builder", "--core", dir]),

@@ -39,3 +39,15 @@ profiles:
       verifier-security: opencode-go/deepseek-v4.1-flash
       builder-test-author: strata/strata-qwen4-256k-p4
       verifier-plan-review: opencode-go/deepseek-v4.1-flash
+  multi-session:
+    models:
+      orchestrator: opencode-go/deepseek-v4.1-flash
+      builder: strata/strata-qwen4-256k-p4
+      verifier: strata/strata-qwen4-256k-p4
+      researcher: strata/strata-qwen4-256k-p4
+      architect: opencode-go/deepseek-v4.1-flash
+      builder-cleanup: strata/strata-qwen4-256k-p4
+      verifier-structural: opencode-go/deepseek-v4.1-flash
+      verifier-security: opencode-go/deepseek-v4.1-flash
+      builder-test-author: strata/strata-qwen4-256k-p4
+      verifier-plan-review: opencode-go/deepseek-v4.1-flash

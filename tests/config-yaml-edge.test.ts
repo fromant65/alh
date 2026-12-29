@@ -93,6 +93,9 @@ function writeMinimalCore(
     "  batch:",
     "    models:",
     "      r1: m1",
+    "  multi-session:",
+    "    models:",
+    "      r1: m1",
     "",
   ].join(newline);
   writeFileSync(path.join(dir, "roles.yaml"), roles, "utf8");

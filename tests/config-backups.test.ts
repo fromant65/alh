@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -75,6 +76,9 @@ function makeCoreFixture(): string {
     path.join(fixturesCore, "policies", "profiles.yaml"),
     path.join(policiesDir, "profiles.yaml"),
   );
+  cpSync(path.join(root, "core", "opencode"), path.join(dir, "opencode"), {
+    recursive: true,
+  });
   return dir;
 }
 
@@ -411,7 +415,7 @@ describe("backups CLI list", () => {
     writeFileSync(openConfigPath, '{"default_agent":"gentle-orchestrator"}\n');
     const installed = installAlhOpenCodeConfig({
       configPath: openConfigPath,
-      coreDir: path.join(root, "core"),
+      coreDir,
     });
     expect(installed.changed).toBe(true);
     expect(typeof installed.backupPath).toBe("string");
@@ -1002,9 +1006,10 @@ describe("backups restore OpenCode JSON config", () => {
     writeFileSync(configPath, jsoncBytes);
     chmodSync(configPath, 0o600);
 
+    const coreDir = makeCoreFixture();
     const installed = installAlhOpenCodeConfig({
       configPath,
-      coreDir: path.join(root, "core"),
+      coreDir,
     });
     expect(installed.changed).toBe(true);
     expect(typeof installed.backupPath).toBe("string");

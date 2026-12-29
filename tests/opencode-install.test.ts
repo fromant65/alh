@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -26,7 +27,9 @@ import {
 } from "../src/config/opencode-install";
 
 const root = path.resolve(import.meta.dir, "..");
-const coreDir = path.join(root, "core");
+const fixturesCore = path.join(import.meta.dir, "fixtures", "core");
+const CLI_CORE_FILES = ["roles.yaml", "models.yaml", "providers.yaml", "profiles.yaml"] as const;
+let coreDir = "";
 const cliScript = path.join(root, "src", "cli.ts");
 const AGENT_IDS = [
   "alh-architect",
@@ -115,6 +118,7 @@ beforeEach(() => {
   stateHome = mkdtempSync(path.join(tmpdir(), "alh-opencode-state-"));
   tempDirs.push(stateHome);
   process.env.XDG_STATE_HOME = stateHome;
+  coreDir = makeCoreFixture();
 });
 
 afterEach(() => {
@@ -132,6 +136,17 @@ afterEach(() => {
 function tempDir(prefix: string): string {
   const dir = mkdtempSync(path.join(tmpdir(), prefix));
   tempDirs.push(dir);
+  return dir;
+}
+
+function makeCoreFixture(): string {
+  const dir = tempDir("alh-opencode-core-");
+  for (const file of CLI_CORE_FILES) {
+    cpSync(path.join(fixturesCore, file), path.join(dir, file));
+  }
+  cpSync(path.join(root, "core", "opencode"), path.join(dir, "opencode"), {
+    recursive: true,
+  });
   return dir;
 }
 

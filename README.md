@@ -1,9 +1,10 @@
 # alh — native OpenCode orchestrator with deterministic execution evidence
 
 `alh` is a native OpenCode coding harness (D-30/D-31; audit remediation D-33;
-native workflow adjustments D-34; harness profiles D-35): agents coordinate and
-implement work inside OpenCode, while a deterministic CLI records run evidence
-(ledger, sealed gates, artifacts, landing).
+native workflow adjustments D-34; harness profiles D-35; read-only roles info
+and model discovery D-36): agents coordinate and implement work inside
+OpenCode, while a deterministic CLI records run evidence (ledger, sealed
+gates, artifacts, landing).
 
 ## Architecture
 
@@ -81,10 +82,14 @@ Two separate branches plus the benchmark:
     `ALH_WORKTREE_ROOT` override or `$XDG_STATE_HOME/alh/worktrees` (default
     `~/.local/state/alh/worktrees`).
 - **Configuration/management branch (`alh config ...`):** ships the shared
-  installer (`alh config install-open-code`), the external-config CLI, and
-  the interactive config TUI for `core/{roles,models,providers,profiles}.yaml`.
-  The TUI and CLI coexist: `alh config tui` is interactive, while the CLI
-  commands remain for scripts and agents.
+  installer (`alh config install-open-code`), the external-config CLI, the
+  interactive config TUI for `core/{roles,models,providers,profiles}.yaml`,
+  and the generated model-discovery cache (`<coreDir>/models.lock`, JSON v1,
+  ignored in the repo via `core/models.lock`). The TUI and CLI coexist:
+  `alh config tui` is interactive, while the CLI commands remain for scripts
+  and agents. The TUI Roles screen is strictly read-only informational (D-36);
+  model discovery is explicit (`alh config refresh-models`) and cache-only on
+  TUI open/navigation.
   - Installer: `alh config install-open-code [--config <path>] [--core <dir>]
     [--dry-run] [--no-backup]`; target default
     `~/.config/opencode/opencode.json`, core default repo `core`. It parses
@@ -110,66 +115,142 @@ Two separate branches plus the benchmark:
     builder/verifier/researcher → `strata/strata-qwen4-1m` in sequential) and
     hardened permissions; `default_agent` remains `gentle-orchestrator`.
   - Interactive TUI: `alh config tui [--core <dir>]` requires a TTY. It uses
-    raw mode + alternate screen with a pure ANSI renderer (no new deps, no
-    network/local models); keys ↑/↓ or `j`/`k` move, Enter selects, Esc goes
-    back, `y`/`n` confirm/cancel Preview, and `q`/Ctrl-C quits. There are no
+    raw mode + alternate screen with a pure ANSI renderer (no new deps). Open
+    and navigation are cache-only: they never touch the network, provider CLIs,
+    or local models; only the explicit confirmed refresh actions do. Keys ↑/↓
+    or `j`/`k` move, Enter selects, Esc goes back, `y`/`n` confirm/cancel
+    Preview or refresh confirmation, and `q`/Ctrl-C quits. There are no
     free-text input fields anywhere in the TUI. Screens: Home (core dir,
     validation summary, menu Roles/Models/Profiles/Providers/Validate), Roles
-    list + edit (model picker, tier cycle `lead`/`review`/`exec`, active
-    toggle), Models list + edit (Compaction single-choice picker and Fallbacks
-    ordered checklist), Profiles list + edit (active marker, derived local
-    inference profile, Set active, and a model picker per each of the 10
-    catalog roles; edits `core/profiles.yaml` only, with a reminder to run
-    `alh config install-open-code` and open a new session and that local model
-    reloads are manual), Providers list + edit (`enabled` toggle, cloud egress
-    warning), shared Preview (unified diff, scrolling, warnings), Validate
-    (findings), and an Error screen (Error → Validate → Esc returns to Error).
+    (strictly read-only informational, D-36: active profile from
+    `core/profiles.yaml`, all 10 catalog roles with tier/active markers,
+    effective model `profile models[role] ?? roles.yaml model_ref`, and
+    purpose description; missing/invalid active profiles show raw/`unknown`
+    without crashing and validation findings stay in Validate; no role edit
+    screen/model picker/tier cycle/active toggle/staged edits), Models
+    (lock status line `models.lock: <status> — <info>`; merged configured and
+    enabled-provider discovered models with `[override]`/`[discovered]`/
+    `[override+discovered]` markers; configured models keep Model edit with
+    Compaction single-choice picker and Fallbacks ordered checklist,
+    discovered-only models open a read-only detail with origin, provider,
+    locality/data class, unset compaction/fallbacks,
+    facts/provenance/unknown/runtime and refresh hint; selectable
+    `Refresh models from providers` confirmation action), Profiles list + edit
+    (active marker, derived local inference profile, Set active, and a model
+    picker per each of the 10 catalog roles using the merged model list with
+    `[discovered]` markers; edits `core/profiles.yaml` only, with a reminder to
+    run `alh config install-open-code` and open a new session and that local
+    model reloads are manual), Providers list + edit (per-provider discovery
+    status/source/timestamps/errors/observations, `enabled` toggle, cloud
+    egress warning, and selectable `Check providers` confirmation action;
+    enabled cloud providers `opencode-go`/`deepseek` in error/partial/auth
+    failure show an error-styled `CLOUD PROVIDER ERROR <id>: ...` notice and
+    refresh status echo, while skipped/disabled cloud is not an error and
+    local errors stay distinct), shared Preview (unified diff, scrolling,
+    warnings), Validate (findings), and an Error screen (Error → Validate →
+    Esc returns to Error). Roles remain manageable through the CLI (`config
+    roles`, `set-role`); `core/roles.yaml` remains the role catalog/metadata
+    and fallback.
     The Compaction picker derives its options from config data: `unprofiled`
     is always included first; if `policies/profiles.yaml` exists and parses,
     selectable profile keys follow in file order (current core:
     `unprofiled`, `1m`, `p4-256k`; `seq-256k` excluded), merged with distinct
     non-empty model `compaction` values and the current staged value and marked
-    `(current)`. The Fallbacks checklist lists all models in configured order
-    except the model itself, with `[ ] <id>` for unselected and `[<n>] <id>`
-    (1-based staged position) for selected; Space toggles/renumbers, Enter
-    accepts the staged list, Esc cancels without changing. Empty fallbacks are
-    valid and settable (an empty checklist applies cleanly). Edits are staged;
-    only changed fields are sent on preview/apply; Preview + explicit `y`
-    confirmation writes, then reloads and shows status with the backup path.
-    Preview apply uses compare-and-swap (`expectedBeforeSha256`): if the target
-    changed since preview, the apply is rejected without write/backup and the
-    preview is pruned. SIGINT/SIGTERM/SIGHUP restore the terminal and clean
-    listeners; the stateful ESC parser buffers split escape sequences with a
-    25ms lone-ESC timeout; Home/Edit screens window small terminals; an invalid
-    stored role tier is preserved raw unless deliberately cycled; the renderer
-    sanitizes control/ESC bytes and accounts for wide/combining character
-    widths. Terminal state/cursor/raw mode is restored on all paths; non-TTY
-    errors with exit 1 and no escape output;
-  - read-only JSON: `alh config roles|models|providers|profiles [--core <dir>]`;
+    `(current)`. The Fallbacks checklist lists all merged enabled models
+    (configured order, then discovered-only from a valid lock) except the model
+    itself, marking discovered-only entries `[discovered]`, with `[ ] <id>` for
+    unselected and `[<n>] <id>` (1-based staged position) for selected; Space
+    toggles/renumbers, Enter accepts the staged list, Esc cancels without
+    changing. Empty fallbacks are valid and settable (an empty checklist
+    applies cleanly). Edits are staged; only changed fields are sent on
+    preview/apply; Preview + explicit `y` confirmation writes, then reloads and
+    shows status with the backup path. Preview apply uses compare-and-swap
+    (`expectedBeforeSha256`): if the target changed since preview, the apply is
+    rejected without write/backup and the preview is pruned.
+    SIGINT/SIGTERM/SIGHUP restore the terminal and clean listeners; the stateful
+    ESC parser buffers split escape sequences with a 25ms lone-ESC timeout;
+    Home/Edit screens window small terminals; an invalid stored role tier is
+    shown raw in the read-only Roles list; the renderer sanitizes control/ESC
+    bytes and accounts for wide/combining character widths. Terminal
+    state/cursor/raw mode is restored on all paths; non-TTY errors with exit 1
+    and no escape output;
+  - Model discovery (D-36; dev-0081..dev-0084): generated
+    `<coreDir>/models.lock` JSON v1 cache (repo `core/models.lock` ignored in
+    `.gitignore`, not versioned; `core/models.yaml` remains the source of
+    overrides/facts/curation). Lock states `missing`/`ok`/`stale` (7-day
+    threshold based on provider `fetched_at`, fallback `generated_at`,
+    informational)/`corrupt`/`unreadable` are informational only and never
+    validation findings or TUI errors. A valid lock for enabled providers is
+    merged with configured models (configured entries first in file order,
+    discovered-only sorted by canonical id; disabled/unknown providers
+    excluded); discovered-only models are selectable in Profiles and are valid
+    refs without auto-writing `models.yaml` overrides. Per-field fact
+    precedence: configured `override` > lock `provider_catalog`/`snapshot` >
+    legacy configured group > `unknown`; discovered-only models inherit
+    locality/data_class from provider policy, take display name from lock else
+    `provider_model_id`, and invent no tier/compaction/fallbacks/facts. Read-only
+    `alh config resolved-models [--core <dir>]` prints lock state/freshness,
+    merged models with origin (`configured`/`discovered`/`merged`) and
+    provenance, and lock provider status when valid; `config models` stays raw
+    YAML. `alh config refresh-models [--core <dir>] [--dry-run]` is explicit
+    only: probes enabled providers (no model load/unload or inference, GETs only
+    for HTTP), atomically writes the lock without backup (no write on
+    `--dry-run`), skips disabled providers with no requests/env reads, preserves
+    prior lock models/`fetched_at`/observations on provider error, sanitizes and
+    bounds errors (no secrets, raw bodies, or absolute paths), and exits 0 with
+    `ok:false` on provider errors (usage/IO/parse errors exit 1). Adapters:
+    `opencode-go` runs configured CLI `opencode models` (argv without shell,
+    ~10 s timeout, kills timed-out children, `opencode-go/` prefix filter,
+    dedupe/sort) plus public catalog `discovery.catalog.url` with pinned
+    snapshot fallback (`catalog/go.catalog.json`, `source: snapshot`; partial
+    catalog info on live failure, still-listed CLI models without facts if both
+    fail); `strata` uses `discovery.direct_only: true` to query only
+    `direct_urls` (`:8080`), never `base_url`/origin proxy `:8090`, `/props`,
+    `/metrics`, or model load, storing `/v1/models` IDs as physical engine
+    `observations` in the lock (never selectable `models` or synthesized
+    aliases; runtime observations attach only to matching configured
+    `provider_model_id`s); `llama` GETs `/v1/models` even while sleeping and
+    maps only observed IDs, `status.value` into lock `runtime.status`, positive
+    `meta.n_ctx` into `limits.context`, and image input modalities into
+    `capabilities.vision` (never `/props`); `deepseek` is skipped when disabled
+    (no env reads/requests), and when enabled reads `auth.key_env` in memory
+    only, reports sanitized `auth_missing`/`auth_failed` for missing env or
+    401/403, and lists IDs with unknown facts.
+  - read-only JSON: `alh config roles|models|providers|profiles|resolved-models
+    [--core <dir>]` (`models` stays raw YAML; `resolved-models` prints the
+    merged configured + valid-lock view with lock state and provenance);
+  - explicit discovery: `alh config refresh-models [--core <dir>] [--dry-run]`
+    is the only provider-discovery command; it is never invoked by validation,
+    `resolved-models`, or TUI open/navigation;
   - validate: `alh config validate [--core <dir>]` returns
     `{ok, coreDir, files, findings}`, exit 0 when validation completes even if
-    `ok:false`. It checks YAML/shape/ids/references/active-role bounds,
-    `fallbacks` (including empty `[]`) and `compaction` against selectable
-    `policies/profiles.yaml` values when present, `catalog.active_default`,
-    `defaults.tier_provider`, and emits non-blocking warnings
-    `model.cloud_fallback_egress` (local/internal model with cloud/external
-    fallback) and `roles.disabled_provider` (active role using a disabled
-    provider). It validates `profiles.yaml` too: required `sequential` and
-    `parallel`, valid `active`, known role/model refs for all 10 roles,
-    safe/non-empty `orchestrator_prompt_addendum` under `opencode/`, derived
-    local inference profile compatibility (rejects mixing `1m`/`p4-256k` in one
-    harness profile and unselectable/unknown profiles from `models.yaml`
-    `profile` fields). Not covered: full facts/limits/capabilities/cost validation,
-    charters/schemas/policies/permissions, health probes, or `models.lock`;
-  - limited edits: `set-role` (`model_ref`, `tier`, `active`), `set-model`
-    (`compaction`, ordered `fallbacks`; `fallbacks: []` is settable via
-    `--fallbacks ""` or `--clear-fallbacks`; CSV list otherwise),
-    `set-provider-enabled` (`enabled`; enabling a cloud provider returns a
-    non-blocking `provider.cloud_egress` warning), `set-profile
+    `ok:false`. It checks structural YAML/shape/ids/references/active-role
+    bounds, `fallbacks` (including empty `[]`) and `compaction` against
+    selectable `policies/profiles.yaml` values when present,
+    `catalog.active_default`, `defaults.tier_provider`; `profiles.yaml`
+    requires `sequential` and `parallel`, valid `active`, known role/model refs
+    for all 10 roles, and safe/non-empty `orchestrator_prompt_addendum` under
+    `opencode/`. Discovered-only IDs from a valid lock for enabled providers
+    are valid refs alongside configured models in validate, mutation candidate
+    validation, and restore candidate validation; stale lock facts remain
+    usable and missing/corrupt/unreadable locks are ignored (discovered-only
+    refs then fail as unknown). Lock/provider state is never a finding and
+    combination warnings were removed (`roles.disabled_provider`,
+    `model.cloud_fallback_egress`, `profiles.incompatible_local_profiles`,
+    `profiles.unknown_inference_profile`); no lock/provider warnings were
+    added. Not covered: full facts/limits/capabilities/cost validation,
+    charters/schemas/policies/permissions, or health probes;
+  - limited edits: `set-role` (`model_ref`, `tier`, `active`; CLI only, the
+    TUI Roles screen is read-only), `set-model` (`compaction`, ordered
+    `fallbacks`; `fallbacks: []` is settable via `--fallbacks ""` or
+    `--clear-fallbacks`; CSV list otherwise), `set-provider-enabled`
+    (`enabled`; enabling a cloud provider returns a non-blocking
+    `provider.cloud_egress` mutation warning), `set-profile
     <sequential|parallel>` (active profile), and `set-profile-model
-    <sequential|parallel> <role-id> --model <ref>` (per-profile role model).
-    The TUI uses the same management/validation/diff layer for the same
-    declared fields;
+    <sequential|parallel> <role-id> --model <ref>` (per-profile role model;
+    model refs may be configured or discovered-only from a valid lock).
+    The TUI uses the same management/validation/diff layer for model/provider/
+    profile declared fields; Roles is informational only;
   - mutations edit only declared fields through surgical YAML edits that
     preserve untouched bytes/comments/ordering/newlines, re-validate the
     candidate (including no-op mutations, which still fail on a broken config)
@@ -202,15 +283,20 @@ Two separate branches plus the benchmark:
     (tools/vision true, context 262144 configured, local zero cost);
     unknown `limits.output`/`json`/`reasoning` remain absent per D-07, and
     provider health/preflight is open `PV-3`. It is selectable via the CLI or
-    the TUI model picker; no role default was changed and no local model was
-    loaded during configuration.
-  - still pending (open `TODO`/`ASSUMPTION` in `docs/tui-spec.md`): full
-    config schemas/validator, `models.lock`/override provenance, doctor and
-    provider health/preflight, catalog refresh, multi-file diff/apply with
-    transactions/locks/GC/crash recovery, active-session coordination,
-    credentials UX, compaction/profile policy editing, charter/skill/permission
-    edit boundaries, per-project test glob override, and a separate `alh-tui`
-    app.
+    the TUI Profiles model picker (and via a valid lock when discovered); no
+    role default was changed and no local model was loaded during
+    configuration.
+  - still pending (open `TODO`/`ASSUMPTION` in `docs/tui-spec.md`): full config
+    schemas/validator and dated override format/provenance, doctor and provider
+    health/preflight, multi-file diff/apply with transactions/locks/GC/crash
+    recovery, active-session coordination, credentials UX, compaction/profile
+    policy editing, charter/skill/permission edit boundaries, per-project test
+    glob override, local inference profile launcher/restart TODOs, and a
+    separate `alh-tui` app. `models.lock` format/location/source semantics and
+    the explicit catalog-refresh flow shipped (D-36); the repo lock is ignored,
+    so a fresh clone needs `alh config refresh-models` or `models.yaml`
+    overrides for discovered-only models, and real provider/model probes were
+    not run (discovery verification uses injected/fake dependencies).
 - **Benchmark/evaluator (separate):** `benchmark/evaluator/README.md`
   (Evaluator A draft with integrity baseline, hidden-source protection,
   non-root gate commands, stdout results without `/output`, timeout cleanup,
@@ -233,6 +319,8 @@ bun src/cli.ts --help
 bun src/cli.ts config install-open-code --dry-run
 bun src/cli.ts config validate
 bun src/cli.ts config roles
+bun src/cli.ts config resolved-models
+bun src/cli.ts config refresh-models --dry-run   # explicit discovery; writes core/models.lock (ignored) without --dry-run
 bun src/cli.ts config tui   # requires an interactive terminal (TTY)
 bun src/cli.ts config set-provider-enabled <provider-id> --enabled true --dry-run
 bun src/cli.ts config set-model <model-id> --clear-fallbacks --dry-run
@@ -248,10 +336,12 @@ validation result without normalization. Mutations return JSON
 `{changed, file, dryRun, diff, beforeSha256, afterSha256, backupPath?, warnings?}`
 with a unified diff; usage/runtime errors go to stderr with exit 1 and do not
 write or back up; unknown `config`/`backups` subcommands exit 2 with usage;
-duplicate flags are rejected. The suite has 466 tests across 19 files
-(6934 expect calls), including `tests/config-cli.test.ts`,
+duplicate flags are rejected. The suite has 541 tests across 23 files
+(8338 expect calls), including `tests/config-cli.test.ts`,
 `tests/config-tui.test.ts`, `tests/config-backups.test.ts`,
-`tests/config-validation.test.ts`, `tests/tui-robustness.test.ts`, and
+`tests/config-validation.test.ts`, `tests/models-lock.test.ts`,
+`tests/model-discovery.test.ts`, `tests/model-discovery-http.test.ts`,
+`tests/config-refresh-models.test.ts`, `tests/tui-robustness.test.ts`, and
 `tests/opencode-install.test.ts`.
 
 `python3 core/schemas/validate.py` passes with its builtin-subset fallback
@@ -296,10 +386,10 @@ driver, or counters.
 
 - `docs/NEXT-SESSION.md` — current handoff.
 - `docs/OPEN-DECISIONS.md` — decision log (D-30/D-31/D-32/D-33 architecture,
-  audit remediation, D-34 native workflow adjustments, and D-35 harness
-  profiles).
+  audit remediation, D-34 native workflow adjustments, D-35 harness profiles,
+  and D-36 read-only Roles info + model discovery option A).
 - `docs/tui-spec.md` — management/configuration TUI spec (draft; config TUI MVP
-  shipped, registry/TODO intact).
+  and model discovery shipped, registry/TODO updated).
 - `benchmark/evaluator/README.md` — Evaluator A draft.
 - `dev/README.md` — dogfooding workflow.
 - `dev/probes/0046-native-alh-smoke.md` — native smoke evidence.

@@ -570,7 +570,7 @@ const KNOWN_GROUP_FIELDS: Record<
 function normalizeProviderModelId(provider: string, raw: string): string {
   const trimmed = raw.trim();
   const prefix = `${provider}/`;
-  while (trimmed.startsWith(prefix) && trimmed.length > prefix.length) {
+  if (trimmed.startsWith(prefix) && trimmed.length > prefix.length) {
     return trimmed.slice(prefix.length);
   }
   return trimmed;

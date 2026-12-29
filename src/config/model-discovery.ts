@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
-import { writeFileAtomic } from "./atomic";
+import { canonicalTargetPath, writeFileAtomic } from "./atomic";
 import { readConfigDocument } from "./management";
 import {
   MODELS_LOCK_VERSION,
@@ -884,25 +884,82 @@ async function fetchCatalogPayload(
   });
 }
 
-function safeSnapshotLabel(snapshot: string | undefined): string | undefined {
-  if (snapshot === undefined) return undefined;
-  if (path.isAbsolute(snapshot)) return path.basename(snapshot);
-  return snapshot;
+type CatalogUrlValidation =
+  | { ok: true; url: string }
+  | { ok: false; error: string };
+
+function validateCatalogUrl(raw: string): CatalogUrlValidation {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw.trim());
+  } catch {
+    return { ok: false, error: "invalid catalog url" };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false, error: "catalog url must use http or https" };
+  }
+  if (parsed.username.length > 0 || parsed.password.length > 0) {
+    return { ok: false, error: "catalog url must not include credentials" };
+  }
+  return { ok: true, url: parsed.toString() };
 }
 
-function safeCatalogUrl(url: string): string {
-  const trimmed = url.trim();
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.username.length > 0 || parsed.password.length > 0) {
-      parsed.username = "";
-      parsed.password = "";
-      return parsed.toString();
-    }
-  } catch {
-    // Keep a sanitized literal below.
+type SnapshotPathValidation =
+  | { ok: true; path: string; label: string }
+  | { ok: false; error: string };
+
+function isContainedRelativePath(root: string, candidate: string): boolean {
+  const relative = path.relative(root, candidate);
+  return (
+    relative.length > 0 &&
+    relative !== ".." &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  );
+}
+
+function validateCatalogSnapshotPath(
+  coreDir: string,
+  snapshot: string,
+): SnapshotPathValidation {
+  const trimmed = snapshot.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.includes("\0") ||
+    path.isAbsolute(trimmed) ||
+    path.win32.isAbsolute(trimmed)
+  ) {
+    return { ok: false, error: "invalid snapshot path" };
   }
-  return sanitizeDiscoveryError(trimmed, 240);
+  const segments = trimmed
+    .split(/[\\/]+/)
+    .filter((segment) => segment.length > 0);
+  if (segments.length === 0 || segments.some((segment) => segment === "..")) {
+    return {
+      ok: false,
+      error: "snapshot path must stay within core directory",
+    };
+  }
+  const root = path.resolve(coreDir);
+  const resolved = path.resolve(root, trimmed);
+  if (!isContainedRelativePath(root, resolved)) {
+    return {
+      ok: false,
+      error: "snapshot path must stay within core directory",
+    };
+  }
+  if (existsSync(resolved)) {
+    const canonicalRoot = canonicalTargetPath(root);
+    const canonicalSnapshot = canonicalTargetPath(resolved);
+    if (!isContainedRelativePath(canonicalRoot, canonicalSnapshot)) {
+      return {
+        ok: false,
+        error: "snapshot path must stay within core directory",
+      };
+    }
+  }
+  const label = path.relative(root, resolved).split(path.sep).join("/");
+  return { ok: true, path: resolved, label };
 }
 
 /**
@@ -1120,28 +1177,49 @@ async function discoverCliProvider(params: {
     };
   }
 
-  const catalogUrl = isNonEmptyString(catalogConfig["url"])
+  const rawCatalogUrl = isNonEmptyString(catalogConfig["url"])
     ? catalogConfig["url"].trim()
     : undefined;
   const snapshotConfig = isNonEmptyString(catalogConfig["snapshot"])
     ? catalogConfig["snapshot"].trim()
     : DEFAULT_OPENCODE_GO_CATALOG_SNAPSHOT;
-  const snapshotLabel = safeSnapshotLabel(snapshotConfig);
   const catalogMetadata: ModelsLockCatalogMetadata = {
     attempted_at: generatedAt,
   };
-  if (catalogUrl !== undefined) {
-    catalogMetadata["url"] = safeCatalogUrl(catalogUrl);
-  }
-  if (snapshotLabel !== undefined) {
-    catalogMetadata["snapshot"] = snapshotLabel;
-  }
 
+  let catalogUrl: string | undefined;
   let liveError: string | undefined;
-  let liveCatalog: ParsedCatalog | undefined;
-  if (catalogUrl === undefined) {
+  if (rawCatalogUrl === undefined) {
     liveError = "catalog url not configured";
   } else {
+    const validatedUrl = validateCatalogUrl(rawCatalogUrl);
+    if (validatedUrl.ok) {
+      catalogUrl = validatedUrl.url;
+      catalogMetadata["url"] = validatedUrl.url;
+    } else {
+      liveError = validatedUrl.error;
+    }
+  }
+
+  let snapshotPath: string | undefined;
+  let snapshotError: string | undefined;
+  if (snapshotConfig === undefined) {
+    snapshotError = "snapshot not configured";
+  } else {
+    const validatedSnapshot = validateCatalogSnapshotPath(
+      coreDir,
+      snapshotConfig,
+    );
+    if (validatedSnapshot.ok) {
+      snapshotPath = validatedSnapshot.path;
+      catalogMetadata["snapshot"] = validatedSnapshot.label;
+    } else {
+      snapshotError = validatedSnapshot.error;
+    }
+  }
+
+  let liveCatalog: ParsedCatalog | undefined;
+  if (liveError === undefined && catalogUrl !== undefined) {
     try {
       const payload = await fetchCatalogPayload(
         catalogUrl,
@@ -1182,25 +1260,25 @@ async function discoverCliProvider(params: {
 
   const liveFailure = liveError ?? "catalog fetch failed";
   let snapshotCatalog: ParsedCatalog | undefined;
-  let snapshotError: string | undefined;
-  if (snapshotConfig === undefined) {
-    snapshotError = "snapshot not configured";
-  } else {
-    const snapshotPath = path.resolve(coreDir, snapshotConfig);
+  if (snapshotError === undefined && snapshotPath !== undefined) {
+    let raw: string | undefined;
     try {
-      const raw = readFileSync(snapshotPath, "utf8");
-      const parsed: unknown = JSON.parse(raw);
-      snapshotCatalog = parseCatalogPayload(parsed, providerId, "snapshot");
-    } catch (error) {
-      const code = errorCodeOf(error);
-      if (code === "ENOENT") {
-        snapshotError = "snapshot unavailable";
-      } else if (error instanceof SyntaxError) {
-        snapshotError = "snapshot parse failed";
-      } else {
-        snapshotError = sanitizeDiscoveryError(
-          `snapshot unavailable: ${sanitizeDiscoveryError(error)}`,
-        );
+      raw = readFileSync(snapshotPath, "utf8");
+    } catch {
+      snapshotError = "snapshot unavailable";
+    }
+    if (raw !== undefined) {
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        snapshotCatalog = parseCatalogPayload(parsed, providerId, "snapshot");
+      } catch (error) {
+        if (error instanceof SyntaxError) {
+          snapshotError = "snapshot parse failed";
+        } else {
+          snapshotError = sanitizeDiscoveryError(
+            `snapshot unavailable: ${sanitizeDiscoveryError(error)}`,
+          );
+        }
       }
     }
   }
@@ -1706,6 +1784,7 @@ export async function refreshModels(
     process.env;
 
   const lockPath = modelsLockPath(coreDir);
+  const lockTargetPath = canonicalTargetPath(lockPath);
   const lockState = readModelsLock(coreDir, { now: generatedDate });
   const existingLock = lockState.lock;
 
@@ -1809,7 +1888,7 @@ export async function refreshModels(
   const candidateBytes = Buffer.from(serialized, "utf8");
   let existingBytes: Buffer | undefined;
   try {
-    existingBytes = readFileSync(lockPath);
+    existingBytes = readFileSync(lockTargetPath);
   } catch {
     existingBytes = undefined;
   }
@@ -1817,8 +1896,8 @@ export async function refreshModels(
     existingBytes === undefined || !existingBytes.equals(candidateBytes);
 
   if (!dryRun && changed) {
-    const directory = path.dirname(lockPath);
-    writeFileAtomic(lockPath, candidateBytes, {
+    const directory = path.dirname(lockTargetPath);
+    writeFileAtomic(lockTargetPath, candidateBytes, {
       createParent: !existsSync(directory),
     });
   }

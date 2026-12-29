@@ -9,8 +9,8 @@ export function isHarnessProfileId(value: unknown): value is HarnessProfileId {
 
 /**
  * Validate a `core/`-relative prompt addendum path. Returns the normalized
- * POSIX path (under `opencode/`) or null when the path is empty, absolute, or
- * escapes the allowed directory.
+ * POSIX path (under `opencode/`) or null when the path is empty, absolute,
+ * directory-like (trailing slash), or escapes the allowed directory.
  */
 export function normalizeProfileAddendumPath(value: string): string | null {
   const trimmed = value.trim();
@@ -28,6 +28,7 @@ export function normalizeProfileAddendumPath(value: string): string | null {
     normalized === ".." ||
     normalized.startsWith("../") ||
     normalized.startsWith("/") ||
+    normalized.endsWith("/") ||
     !normalized.startsWith("opencode/")
   ) {
     return null;

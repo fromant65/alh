@@ -234,9 +234,11 @@ function validateCoreCandidate(
 function validateJsonCandidate(backupBytes: Buffer): void {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(backupBytes.toString("utf8"));
+    parsed = Bun.JSONC.parse(backupBytes.toString("utf8"));
   } catch {
-    throw new Error("candidate validation failed: backup is not valid JSON");
+    throw new Error(
+      "candidate validation failed: backup is not valid JSON/JSONC",
+    );
   }
   if (!isPlainObject(parsed)) {
     throw new Error(

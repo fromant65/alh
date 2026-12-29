@@ -440,7 +440,10 @@ describe("backups CLI list", () => {
     expectCliError(runConfig(["backups", "list", "--bogus"]), /unknown option/i);
     expectCliError(runConfig(["backups", "list", "extra"]), /argument|positional/i);
     expectCliError(runConfig(["backups", "list", "--core"]), /core|value/i);
-    expectCliError(runConfig(["backups"]), /backup|command|missing/i);
+    const missing = runConfig(["backups"]);
+    expect(missing.status).toBe(2);
+    expect(missing.stdout).toBe("");
+    expect(missing.stderr).toContain("usage: alh <command> [options]");
   });
 });
 
@@ -979,6 +982,75 @@ describe("backups restore OpenCode JSON config", () => {
     expect(noopOutput.changed).toBe(false);
     expect(noopOutput.diff).toBe("");
     expect("backupPath" in noopOutput).toBe(false);
+  });
+
+  test("JSONC backup created by install-open-code restores exact bytes via CLI", () => {
+    const dir = makeTempDir("alh-restore-jsonc-");
+    const configPath = path.join(dir, "opencode.json");
+    const jsoncText = [
+      "{",
+      "  // Comments and trailing commas come from the original OpenCode file.",
+      '  "default_agent": "gentle-orchestrator",',
+      "  /* block comment */",
+      '  "providers": {',
+      '    "local": { "apiKey": "jsonc-secret-value", },',
+      "  },",
+      "}",
+      "",
+    ].join("\n");
+    const jsoncBytes = Buffer.from(jsoncText);
+    writeFileSync(configPath, jsoncBytes);
+    chmodSync(configPath, 0o600);
+
+    const installed = installAlhOpenCodeConfig({
+      configPath,
+      coreDir: path.join(root, "core"),
+    });
+    expect(installed.changed).toBe(true);
+    expect(typeof installed.backupPath).toBe("string");
+    const records = listBackups({
+      backupRoot: stateBackupRoot(),
+      targetPaths: [configPath],
+    });
+    expect(records).toHaveLength(1);
+    const source = records[0]!;
+    expect(readFileSync(source.backupPath).equals(jsoncBytes)).toBe(true);
+    expect(readFileSync(configPath, "utf8")).not.toContain("// Comments");
+
+    const dry = runConfig([
+      "backups",
+      "restore",
+      source.id,
+      "--config",
+      configPath,
+      "--dry-run",
+    ]);
+    expect(dry.status).toBe(0);
+    expect(dry.stderr).toBe("");
+    expect(dry.stdout).not.toContain("jsonc-secret-value");
+    expect(JSON.parse(dry.stdout).changed).toBe(true);
+    expect(readFileSync(configPath, "utf8")).not.toContain("// Comments");
+
+    const applied = runConfig([
+      "backups",
+      "restore",
+      source.id,
+      "--config",
+      configPath,
+    ]);
+    expect(applied.status).toBe(0);
+    expect(applied.stderr).toBe("");
+    expect(applied.stdout).not.toContain("jsonc-secret-value");
+    const output = JSON.parse(applied.stdout) as any;
+    expect(output.changed).toBe(true);
+    expect(output.afterSha256).toBe(source.sha256);
+    expect(readFileSync(configPath).equals(jsoncBytes)).toBe(true);
+    expect(statSync(configPath).mode & 0o7777).toBe(0o600);
+    expect(
+      readdirSync(dir).filter(
+        (name) => name.includes(".bak-pre-alh-") || name.includes(".tmp"),
+      ),
+    ).toEqual([]);
   });
 
   test("JSON restore rejects non-object or invalid JSON backups without mutating the target", () => {

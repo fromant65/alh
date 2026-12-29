@@ -40,7 +40,7 @@ function tempPathFor(filePath: string): string {
 function writeTempFile(tempPath: string, bytes: Buffer, mode: number | undefined): void {
   let fd: number | undefined;
   try {
-    fd = openSync(tempPath, "wx", 0o666);
+    fd = openSync(tempPath, "wx", mode !== undefined ? mode & 0o600 : 0o666);
     writeFileSync(fd, bytes);
     if (mode !== undefined) {
       fchmodSync(fd, mode & 0o7777);

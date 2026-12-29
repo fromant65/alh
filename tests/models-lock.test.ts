@@ -13,6 +13,7 @@ import * as path from "node:path";
 import {
   MODELS_LOCK_STALE_AFTER_MS,
   MODELS_LOCK_VERSION,
+  canonicalLockedModelId,
   lockDiscoveredModelIds,
   modelsLockPath,
   readModelsLock,
@@ -603,6 +604,13 @@ describe("models resolver merge behavior", () => {
       "p1/bare-id",
       "p1/explicit-id",
     ]);
+  });
+
+  test("strips at most one leading provider prefix from locked model ids", () => {
+    expect(canonicalLockedModelId("p1", "  p1/alpha  ")).toBe("p1/alpha");
+    expect(canonicalLockedModelId("p1", "p1/p1/alpha")).toBe("p1/p1/alpha");
+    expect(canonicalLockedModelId("p1", "p1/")).toBe("p1/p1/");
+    expect(canonicalLockedModelId("p1", "alpha")).toBe("p1/alpha");
   });
 
   test("ignores non-models runtime observations and does not synthesize Strata aliases", () => {

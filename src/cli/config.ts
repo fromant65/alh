@@ -168,9 +168,6 @@ function runConfigBackupsCommand(args: readonly string[]): number {
   const rest = args.slice(1);
   if (subcommand === "list") return runBackupsListCommand(rest);
   if (subcommand === "restore") return runBackupsRestoreCommand(rest);
-  if (subcommand === undefined) {
-    throw new Error("unknown config backups command: (missing)");
-  }
   process.stderr.write(USAGE);
   return 2;
 }
@@ -473,15 +470,7 @@ export function runConfigCommand(
     if (!process.stdin.isTTY || !process.stdout.isTTY) {
       throw new Error("config tui requires an interactive terminal (TTY)");
     }
-    void runConfigTui({ coreDir }).then(
-      () => {},
-      (error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        process.stderr.write(`error: ${message}\n`);
-        process.exitCode = 1;
-      },
-    );
-    return 0;
+    return runConfigTui({ coreDir }).then(() => 0);
   }
   if (subcommand === "set-role") {
     return runSetRoleCommand(rest);

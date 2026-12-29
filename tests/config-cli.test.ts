@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { PassThrough } from "node:stream";
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
@@ -16,6 +17,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { parse, stringify } from "yaml";
 import { listBackups } from "../src/config/backups";
+import { runConfigCommand } from "../src/cli/config";
 
 const root = path.resolve(import.meta.dir, "..");
 const fixturesCore = path.join(import.meta.dir, "fixtures", "core");
@@ -2298,8 +2300,80 @@ describe("config argument parsing", () => {
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("usage: alh <command> [options]");
   });
+
+  test("missing config backups subcommand writes usage and exits 2", () => {
+    const result = runConfig(["backups"]);
+    expect(result.status).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("usage: alh <command> [options]");
+  });
 });
 
+
+describe("config tui command wiring", () => {
+  test("config tui returns the TUI promise and resolves after the TUI exits", async () => {
+    const dir = makeCoreFixture();
+    const input = new PassThrough() as PassThrough & {
+      isTTY?: boolean;
+      setRawMode?: (mode: boolean) => void;
+    };
+    input.isTTY = true;
+    input.setRawMode = () => {};
+    const output = new PassThrough() as PassThrough & {
+      isTTY?: boolean;
+      columns?: number;
+      rows?: number;
+    };
+    output.isTTY = true;
+    output.columns = 100;
+    output.rows = 30;
+    let rendered = "";
+    output.on("data", (chunk: Buffer | string) => {
+      rendered += chunk.toString();
+    });
+
+    const originalStdin = Object.getOwnPropertyDescriptor(process, "stdin")!;
+    const originalStdout = Object.getOwnPropertyDescriptor(process, "stdout")!;
+    Object.defineProperty(process, "stdin", {
+      value: input,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(process, "stdout", {
+      value: output,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const result = runConfigCommand(["tui", "--core", dir]);
+      expect(result).toBeInstanceOf(Promise);
+      let resolved = false;
+      const promise = (result as Promise<number>).then((code) => {
+        resolved = true;
+        return code;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(resolved).toBe(false);
+      input.write("\r");
+      input.write("\x1b");
+      input.write("q");
+      const code = await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          setTimeout(() => reject(new Error("TUI did not resolve")), 2_000);
+        }),
+      ]);
+      expect(code).toBe(0);
+      expect(resolved).toBe(true);
+      expect(rendered).toContain("\x1b[?1049h");
+      expect(rendered).toContain("\x1b[?1049l");
+    } finally {
+      Object.defineProperty(process, "stdin", originalStdin);
+      Object.defineProperty(process, "stdout", originalStdout);
+    }
+  });
+});
 
 describe("config set-profile and set-profile-model", () => {
   test("set-profile dry-run, apply with backup, no-op, and active readback", () => {

@@ -14,6 +14,7 @@ import * as path from "node:path";
 import { parse, stringify } from "yaml";
 import { listBackups } from "../src/config/backups";
 import { setModel, setProfile } from "../src/config/management";
+import { normalizeProfileAddendumPath } from "../src/config/profiles";
 import { validateConfigDocuments, validateCoreDir } from "../src/config/validation";
 
 const fixturesCore = path.join(import.meta.dir, "fixtures", "core");
@@ -455,6 +456,43 @@ describe("profiles validation", () => {
     const unknown = validateCoreDir(unknownDir);
     expect(unknown.ok).toBe(true);
     expect(unknown.findings).toEqual([]);
+  });
+
+  test("rejects directory-like addendum paths while accepting prompt files", () => {
+    expect(normalizeProfileAddendumPath("opencode/")).toBeNull();
+    expect(normalizeProfileAddendumPath("opencode//")).toBeNull();
+    expect(normalizeProfileAddendumPath("opencode/./")).toBeNull();
+    expect(normalizeProfileAddendumPath("opencode/profiles/valid.md")).toBe(
+      "opencode/profiles/valid.md",
+    );
+
+    const dir = makeCoreFixture();
+    rewriteYaml(dir, "profiles.yaml", (doc) => {
+      doc.profiles.parallel.orchestrator_prompt_addendum = "opencode/";
+    });
+    const invalid = validateCoreDir(dir);
+    expect(invalid.ok).toBe(false);
+    expect(
+      invalid.findings.some(
+        (entry) =>
+          entry.code === "profiles.invalid_addendum" &&
+          entry.path === "profiles.parallel.orchestrator_prompt_addendum",
+      ),
+    ).toBe(true);
+
+    mkdirSync(path.join(dir, "opencode", "profiles"), { recursive: true });
+    writeText(
+      dir,
+      "opencode/profiles/valid.md",
+      "# Valid addendum\n\nKeep responses concise.\n",
+    );
+    rewriteYaml(dir, "profiles.yaml", (doc) => {
+      doc.profiles.parallel.orchestrator_prompt_addendum =
+        "opencode/profiles/valid.md";
+    });
+    const valid = validateCoreDir(dir);
+    expect(valid.ok).toBe(true);
+    expect(valid.findings).toEqual([]);
   });
 
   test("validates orchestrator addendum paths and file existence", () => {

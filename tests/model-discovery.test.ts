@@ -2,11 +2,14 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -921,6 +924,186 @@ describe("opencode-go catalog discovery", () => {
       lockState.lock!.providers["opencode-go"]!.models![0]!.display_name,
     ).toBe("Fallback Model");
   });
+  test("rejects non-http catalog URLs without fetching and falls back to snapshot", async () => {
+    const dir = writeCore();
+    writeSnapshot(dir, {
+      _meta: { fetched_at: "2026-12-14T10:20:38Z" },
+      data: [catalogEntry("snap-model", { name: "Snapshot Model" })],
+    });
+    const provider = withCatalog(
+      {
+        type: "opencode",
+        enabled: true,
+        discovery: {
+          method: "cli",
+          command: "opencode models",
+          filter_prefix: "opencode-go/",
+        },
+      },
+      {
+        url: "file:///etc/hosts",
+        snapshot: "catalog/go.catalog.json",
+      },
+    );
+    const coreDir = writeCore({ dir, provider });
+    let fetchCalls = 0;
+    const result = await refreshModels({
+      coreDir,
+      now: FIXED_NOW,
+      runCommand: async () => runnerResult("opencode-go/snap-model\n"),
+      fetch: async () => {
+        fetchCalls += 1;
+        throw new Error("fetch must not run for non-http catalog urls");
+      },
+    });
+
+    expect(fetchCalls).toBe(0);
+    expect(result.ok).toBe(false);
+    const summary = result.providers["opencode-go"]!;
+    expect(summary.status).toBe("partial");
+    expect(summary.source).toBe("snapshot");
+    expect(summary.error).toMatch(/catalog url/i);
+    expect(summary.error).not.toContain("/etc/hosts");
+    expect(summary.error).not.toContain("file:");
+    expect(summary.catalog).not.toHaveProperty("url");
+    expect(summary.catalog).toMatchObject({
+      status: "fallback",
+      source: "snapshot",
+      snapshot: "catalog/go.catalog.json",
+    });
+    const serialized = JSON.stringify(result);
+    const lockText = readFileSync(modelsLockPath(dir), "utf8");
+    expect(serialized).not.toContain("/etc/hosts");
+    expect(lockText).not.toContain("/etc/hosts");
+    const state = readModelsLock(dir, { now: FIXED_NOW });
+    expect(state.valid).toBe(true);
+    expect(state.lock!.providers["opencode-go"]!.models![0]).toMatchObject({
+      display_name: "Snapshot Model",
+      source: "snapshot",
+    });
+  });
+
+  test("rejects credential-bearing catalog URLs without fetching or leaking secrets", async () => {
+    const dir = writeCore();
+    writeSnapshot(dir, {
+      data: [catalogEntry("cred-model", { name: "Credential Fallback" })],
+    });
+    const provider = withCatalog(
+      {
+        type: "opencode",
+        enabled: true,
+        discovery: {
+          method: "cli",
+          command: "opencode models",
+          filter_prefix: "opencode-go/",
+        },
+      },
+      {
+        url: "https://alice:s3cr3t-token@catalog.example.test/v1/models",
+        snapshot: "catalog/go.catalog.json",
+      },
+    );
+    const coreDir = writeCore({ dir, provider });
+    let fetchCalls = 0;
+    const result = await refreshModels({
+      coreDir,
+      now: FIXED_NOW,
+      runCommand: async () => runnerResult("opencode-go/cred-model\n"),
+      fetch: async () => {
+        fetchCalls += 1;
+        throw new Error("fetch must not run for credential catalog urls");
+      },
+    });
+
+    expect(fetchCalls).toBe(0);
+    expect(result.ok).toBe(false);
+    const summary = result.providers["opencode-go"]!;
+    expect(summary.status).toBe("partial");
+    expect(summary.source).toBe("snapshot");
+    expect(summary.error).toMatch(/credential/i);
+    expect(summary.catalog).not.toHaveProperty("url");
+    const serialized = JSON.stringify(result);
+    const lockText = readFileSync(modelsLockPath(dir), "utf8");
+    for (const secret of [
+      "alice",
+      "s3cr3t-token",
+      "catalog.example.test",
+    ]) {
+      expect(serialized).not.toContain(secret);
+      expect(lockText).not.toContain(secret);
+      expect(summary.error).not.toContain(secret);
+    }
+  });
+
+  test("rejects traversal and absolute snapshot paths without reading outside coreDir", async () => {
+    for (const mode of ["traversal", "absolute"] as const) {
+      const outer = makeTempDir("alh-snapshot-outside-");
+      const coreDir = path.join(outer, "nested", "core");
+      const outsidePath = path.join(outer, "outside.json");
+      writeText(
+        outsidePath,
+        JSON.stringify({
+          data: [
+            catalogEntry("outside-model", {
+              name: "Outside Snapshot Name",
+            }),
+          ],
+        }),
+      );
+      const snapshot =
+        mode === "traversal" ? "../../outside.json" : outsidePath;
+      const provider = withCatalog(
+        {
+          type: "opencode",
+          enabled: true,
+          discovery: {
+            method: "cli",
+            command: "opencode models",
+            filter_prefix: "opencode-go/",
+          },
+        },
+        {
+          url: "https://catalog.example.test/v1/models",
+          snapshot,
+        },
+      );
+      writeCore({ dir: coreDir, provider });
+
+      const result = await refreshModels({
+        coreDir,
+        now: FIXED_NOW,
+        runCommand: async () => runnerResult("opencode-go/outside-model\n"),
+        fetch: async () => ({
+          ok: false,
+          status: 503,
+          json: async () => ({}),
+        }),
+      });
+
+      expect(result.ok).toBe(false);
+      const summary = result.providers["opencode-go"]!;
+      expect(summary.status).toBe("partial");
+      expect(summary.source).toBeUndefined();
+      expect(summary.error).toMatch(/snapshot/i);
+      expect(summary.error).not.toContain(outsidePath);
+      expect(summary.error).not.toContain("outside.json");
+      expect(summary.catalog).not.toHaveProperty("snapshot");
+      expect(summary.model_ids).toEqual(["opencode-go/outside-model"]);
+      const serialized = JSON.stringify(result);
+      expect(serialized).not.toContain("Outside Snapshot Name");
+      expect(serialized).not.toContain(outsidePath);
+      expect(serialized).not.toContain("outside.json");
+      const lockText = readFileSync(modelsLockPath(coreDir), "utf8");
+      expect(lockText).not.toContain("Outside Snapshot Name");
+      expect(lockText).not.toContain(outsidePath);
+      expect(lockText).not.toContain("outside.json");
+      const state = readModelsLock(coreDir, { now: FIXED_NOW });
+      expect(state.valid).toBe(true);
+      expect(state.lock!.providers["opencode-go"]!.models).toEqual([
+        { id: "opencode-go/outside-model", provider_model_id: "outside-model" },
+      ]);
+    }
+  });
 });
 
 describe("model discovery persistence semantics", () => {
@@ -1033,6 +1216,61 @@ describe("model discovery persistence semantics", () => {
       "providers.yaml",
     ]);
     expect(listTempFiles(dir)).toEqual([]);
+  });
+
+  test("refresh updates a symlinked models.lock target without replacing the symlink", async () => {
+    const dir = makeTempDir();
+    const targetDir = makeTempDir("alh-models-lock-target-");
+    const targetPath = path.join(targetDir, "shared-models.lock");
+    writeFileSync(targetPath, '{"version":1,"providers":{}}\n');
+    const linkPath = modelsLockPath(dir);
+    symlinkSync(targetPath, linkPath);
+    const coreDir = writeCore({
+      dir,
+      provider: {
+        type: "opencode",
+        enabled: true,
+        discovery: {
+          method: "cli",
+          command: "opencode models",
+          filter_prefix: "opencode-go/",
+        },
+      },
+    });
+
+    const result = await refreshModels({
+      coreDir,
+      now: FIXED_NOW,
+      runCommand: async () => runnerResult("opencode-go/model-a\n"),
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.changed).toBe(true);
+    expect(result.lockPath).toBe(linkPath);
+    expect(lstatSync(linkPath).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(linkPath)).toBe(targetPath);
+    const state = readModelsLock(dir, { now: FIXED_NOW });
+    expect(state.valid).toBe(true);
+    expect(state.lock!.providers["opencode-go"]!.models).toEqual([
+      { id: "opencode-go/model-a", provider_model_id: "model-a" },
+    ]);
+    expect(readFileSync(targetPath, "utf8")).toBe(
+      readFileSync(linkPath, "utf8"),
+    );
+    expect(listTempFiles(dir)).toEqual([]);
+    expect(listTempFiles(targetDir)).toEqual([]);
+
+    const second = await refreshModels({
+      coreDir,
+      now: FIXED_NOW,
+      runCommand: async () => runnerResult("opencode-go/model-a\n"),
+    });
+    expect(second.changed).toBe(false);
+    expect(second.lockPath).toBe(linkPath);
+    expect(lstatSync(linkPath).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(linkPath)).toBe(targetPath);
+    expect(listTempFiles(dir)).toEqual([]);
+    expect(listTempFiles(targetDir)).toEqual([]);
   });
 
   test("atomic write leaves no temporary files after an error", async () => {

@@ -438,7 +438,7 @@ describe("config TUI home and navigation", () => {
 
     view = press(app, "ENTER");
     expect(view).toContain("alh config > Roles");
-    expect(view).toContain("Active profile: sequential");
+    expect(view).toContain("Active profile: deep");
     expect(view).toContain("orchestrator");
     expect(view).toContain("tier=lead");
     expect(view).toContain("active=true");
@@ -523,12 +523,12 @@ describe("config TUI home and navigation", () => {
 });
 
 describe("config TUI roles info (read-only)", () => {
-  test("shows active profile, all roles with effective sequential models, markers, and purpose text", () => {
+  test("shows active profile, all roles with effective deep models, markers, and purpose text", () => {
     const dir = makeCoreFixture();
     const app = createConfigTui({ coreDir: dir });
     let view = openRoles(app);
     expect(view).toContain("alh config > Roles");
-    expect(view).toContain("Active profile: sequential");
+    expect(view).toContain("Active profile: deep");
     expect(view).toContain("Read-only");
     expect(view).not.toContain("ENTER edit");
     expect(view).not.toContain("Preview & apply");
@@ -569,15 +569,15 @@ describe("config TUI roles info (read-only)", () => {
     }
   });
 
-  test("resolves effective models for the parallel profile and falls back to role model_ref when omitted", () => {
+  test("resolves effective models for the batch profile and falls back to role model_ref when omitted", () => {
     const dir = makeCoreFixture();
     rewriteYaml(dir, "profiles.yaml", (doc) => {
-      doc.active = "parallel";
+      doc.active = "batch";
     });
-    const parallelApp = createConfigTui({ coreDir: dir });
-    openRoles(parallelApp);
-    let view = renderApp(parallelApp, 120, 60);
-    expect(view).toContain("Active profile: parallel");
+    const batchApp = createConfigTui({ coreDir: dir });
+    openRoles(batchApp);
+    let view = renderApp(batchApp, 120, 60);
+    expect(view).toContain("Active profile: batch");
     expect(view).toContain(
       "builder tier=exec active=true effective_model=strata/strata-qwen4-256k-p4",
     );
@@ -592,7 +592,7 @@ describe("config TUI roles info (read-only)", () => {
     );
 
     rewriteYaml(dir, "profiles.yaml", (doc) => {
-      delete doc.profiles.parallel.models.builder;
+      delete doc.profiles.batch.models.builder;
     });
     const fallbackApp = createConfigTui({ coreDir: dir });
     openRoles(fallbackApp);
@@ -634,12 +634,12 @@ describe("config TUI roles info (read-only)", () => {
 
     const undefinedDir = makeCoreFixture();
     rewriteYaml(undefinedDir, "profiles.yaml", (doc) => {
-      doc.active = "parallel";
-      delete doc.profiles.parallel;
+      doc.active = "batch";
+      delete doc.profiles.batch;
     });
     const undefinedApp = createConfigTui({ coreDir: undefinedDir });
     expect(openRoles(undefinedApp)).toContain(
-      "Active profile: parallel (unknown)",
+      "Active profile: batch (unknown)",
     );
   });
 
@@ -695,7 +695,7 @@ describe("config TUI roles info (read-only)", () => {
     for (const line of lines) {
       expect(Array.from(line).length).toBeLessThanOrEqual(40);
     }
-    expect(view).toContain("Active profile: sequential");
+    expect(view).toContain("Active profile: deep");
     expect(selectedLine(view)).toContain("orchestrator");
 
     view = press(app, "DOWN", 40, 12);
@@ -709,7 +709,7 @@ describe("config TUI roles info (read-only)", () => {
     for (const line of tinyLines) {
       expect(Array.from(line).length).toBeLessThanOrEqual(40);
     }
-    expect(tiny).toContain("Active profile: sequential");
+    expect(tiny).toContain("Active profile: deep");
     expect(selectedLine(tiny)).toContain("verifier");
     expect(tiny).not.toContain("Preview & apply");
   });
@@ -1608,8 +1608,8 @@ describe("config TUI profiles flow", () => {
 
     let view = openProfiles(app);
     expect(view).toContain("alh config > Profiles");
-    expect(view).toContain("sequential (active)");
-    expect(view).toContain("parallel");
+    expect(view).toContain("deep (active)");
+    expect(view).toContain("batch");
     expect(view).toContain("local_inference=1m");
     expect(view).toContain("local_inference=p4-256k");
     expect(view).toContain("roles=10");
@@ -1619,7 +1619,7 @@ describe("config TUI profiles flow", () => {
     expect(view).toContain("Profiles (2)");
 
     view = openProfileEdit(createConfigTui({ coreDir: dir }), 0);
-    expect(view).toContain("alh config > Profiles > Edit sequential");
+    expect(view).toContain("alh config > Profiles > Edit deep");
     expect(view).toContain("Local inference (derived): 1m");
     expect(view).toContain("install-open-code");
     expect(view).toContain("local model reload may be required");
@@ -1631,16 +1631,16 @@ describe("config TUI profiles flow", () => {
     expect(view).toContain("Preview & apply");
     expect(view).not.toContain("Type ");
 
-    const parallelApp = createConfigTui({ coreDir: dir });
-    view = openProfileEdit(parallelApp, 1);
-    expect(view).toContain("alh config > Profiles > Edit parallel");
+    const batchApp = createConfigTui({ coreDir: dir });
+    view = openProfileEdit(batchApp, 1);
+    expect(view).toContain("alh config > Profiles > Edit batch");
     expect(view).toContain("Local inference (derived): p4-256k");
     expect(view).toContain("Active: no");
     expect(view).toContain("builder: strata/strata-qwen4-256k-p4");
 
-    view = press(parallelApp, "ESCAPE");
+    view = press(batchApp, "ESCAPE");
     expect(view).toContain("alh config > Profiles");
-    view = press(parallelApp, "ESCAPE");
+    view = press(batchApp, "ESCAPE");
     expect(view).toContain("alh config - Home");
   });
 
@@ -1662,7 +1662,7 @@ describe("config TUI profiles flow", () => {
     view = press(app, "DOWN");
     expect(selectedLine(view)).toContain("llama/muse-glimmer-1.5");
     view = press(app, "ESCAPE");
-    expect(view).toContain("alh config > Profiles > Edit parallel");
+    expect(view).toContain("alh config > Profiles > Edit batch");
     expect(view).toContain("builder: strata/strata-qwen4-256k-p4");
 
     view = press(app, "ENTER");
@@ -1678,15 +1678,15 @@ describe("config TUI profiles flow", () => {
     expect(view).toContain("alh config > Preview profiles.yaml");
     expect(view).toContain("--- a/profiles.yaml");
     expect(view).toContain("+++ b/profiles.yaml");
-    expect(view).toContain("-active: sequential");
-    expect(view).toContain("+active: parallel");
+    expect(view).toContain("-active: deep");
+    expect(view).toContain("+active: batch");
     expect(view).toContain("-      builder: strata/strata-qwen4-256k-p4");
     expect(view).toContain("+      builder: llama/muse-glimmer-1.5");
     expect(readText(dir, "profiles.yaml")).toBe(beforeText);
     expect(coreBackups(dir, "profiles.yaml")).toEqual([]);
 
     view = press(app, "char:n");
-    expect(view).toContain("alh config > Profiles > Edit parallel");
+    expect(view).toContain("alh config > Profiles > Edit batch");
     expect(readText(dir, "profiles.yaml")).toBe(beforeText);
 
     view = press(app, "ENTER");
@@ -1701,10 +1701,10 @@ describe("config TUI profiles flow", () => {
     const afterText = readText(dir, "profiles.yaml");
     expect(afterText).toContain("# core/profiles.yaml (fixture)");
     const updated = parse(afterText) as any;
-    expect(updated.active).toBe("parallel");
-    expect(updated.profiles.parallel.models.builder).toBe("llama/muse-glimmer-1.5");
-    expect(updated.profiles.sequential.models.builder).toBe("strata/strata-qwen4-1m");
-    expect(view).toContain("parallel (active)");
+    expect(updated.active).toBe("batch");
+    expect(updated.profiles.batch.models.builder).toBe("llama/muse-glimmer-1.5");
+    expect(updated.profiles.deep.models.builder).toBe("strata/strata-qwen4-1m");
+    expect(view).toContain("batch (active)");
 
     const noOpApp = createConfigTui({ coreDir: dir });
     let noOpView = openProfileEdit(noOpApp, 1);
@@ -1740,9 +1740,9 @@ describe("config TUI profiles flow", () => {
 
     view = press(app, "char:y");
     expect(view).toContain("Applied profiles.yaml");
-    expect(view).toContain("sequential (active)");
+    expect(view).toContain("deep (active)");
     const updated = parse(readText(dir, "profiles.yaml")) as any;
-    expect(updated.profiles.sequential.models.builder).toBe(
+    expect(updated.profiles.deep.models.builder).toBe(
       "strata/strata-qwen4-256k-p4",
     );
     expect(coreBackups(dir, "profiles.yaml").length).toBe(1);
@@ -1907,7 +1907,7 @@ describe("config TUI merged models, cache status, and refresh flow", () => {
     let view = openProfiles(app);
     expect(view).toContain("alh config > Profiles");
     view = press(app, "ENTER");
-    expect(view).toContain("alh config > Profiles > Edit sequential");
+    expect(view).toContain("alh config > Profiles > Edit deep");
     press(app, "DOWN");
     press(app, "DOWN");
     view = press(app, "ENTER");
@@ -1930,7 +1930,7 @@ describe("config TUI merged models, cache status, and refresh flow", () => {
     expect(view).toContain("Applied profiles.yaml");
     expect(view).toContain("provision: alh config install-open-code");
     const updated = parse(readText(dir, "profiles.yaml")) as any;
-    expect(updated.profiles.sequential.models.builder).toBe(
+    expect(updated.profiles.deep.models.builder).toBe(
       "opencode-go/deepseek-v4-mini",
     );
     const result = runCli(["config", "validate", "--core", dir]);

@@ -1,10 +1,10 @@
 import * as path from "node:path";
 
-export const HARNESS_PROFILE_IDS = ["sequential", "parallel"] as const;
+export const HARNESS_PROFILE_IDS = ["deep", "batch"] as const;
 export type HarnessProfileId = (typeof HARNESS_PROFILE_IDS)[number];
 
 export function isHarnessProfileId(value: unknown): value is HarnessProfileId {
-  return value === "sequential" || value === "parallel";
+  return value === "deep" || value === "batch";
 }
 
 /**

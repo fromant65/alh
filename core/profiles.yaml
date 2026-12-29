@@ -6,9 +6,9 @@
 # `orchestrator_prompt_addendum` es una ruta relativa a este core y solo puede apuntar bajo `opencode/`.
 version: 1
 status: draft
-active: sequential
+active: deep
 profiles:
-  sequential:
+  deep:
     models:
       orchestrator: opencode-go/deepseek-v4.1-flash
       builder: strata/strata-qwen4-1m
@@ -20,8 +20,8 @@ profiles:
       verifier-security: opencode-go/deepseek-v4.1-flash
       builder-test-author: strata/strata-qwen4-1m
       verifier-plan-review: opencode-go/deepseek-v4.1-flash
-  parallel:
-    orchestrator_prompt_addendum: opencode/profiles/parallel-orchestrator.md
+  batch:
+    orchestrator_prompt_addendum: opencode/profiles/batch-orchestrator.md
     models:
       orchestrator: opencode-go/deepseek-v4.1-flash
       builder: strata/strata-qwen4-256k-p4

@@ -85,12 +85,12 @@ function writeMinimalCore(
   ].join(newline);
   const profiles = [
     "version: 1",
-    "active: sequential",
+    "active: deep",
     "profiles:",
-    "  sequential:",
+    "  deep:",
     "    models:",
     "      r1: m1",
-    "  parallel:",
+    "  batch:",
     "    models:",
     "      r1: m1",
     "",

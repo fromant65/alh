@@ -290,17 +290,17 @@ function writeCustomProfiles(
   core: string,
   options: {
     active?: string;
-    sequential?: Record<string, string>;
-    parallel?: Record<string, string>;
+    deep?: Record<string, string>;
+    batch?: Record<string, string>;
     addendum?: string;
   } = {},
 ): void {
-  const active = options.active ?? "sequential";
+  const active = options.active ?? "deep";
   const lines = ["version: 1", `active: ${active}`, "profiles:"];
-  for (const profileId of ["sequential", "parallel"] as const) {
-    const models = profileId === "sequential" ? options.sequential ?? {} : options.parallel ?? {};
+  for (const profileId of ["deep", "batch"] as const) {
+    const models = profileId === "deep" ? options.deep ?? {} : options.batch ?? {};
     lines.push(`  ${profileId}:`);
-    if (profileId === "parallel" && options.addendum !== undefined) {
+    if (profileId === "batch" && options.addendum !== undefined) {
       lines.push(`    orchestrator_prompt_addendum: ${options.addendum}`);
     }
     const entries = Object.entries(models);
@@ -604,18 +604,18 @@ describe("buildAlhAgents", () => {
     }
   });
 
-  test("sequential profile model overrides apply without an orchestrator addendum", () => {
+  test("deep profile model overrides apply without an orchestrator addendum", () => {
     const core = makeCustomCore(customRolesYaml(DEFAULT_ROLE_MODELS));
     writeCustomProfiles(core, {
-      active: "sequential",
-      sequential: {
-        orchestrator: "profile/seq-orchestrator",
-        builder: "profile/seq-builder",
+      active: "deep",
+      deep: {
+        orchestrator: "profile/deep-orchestrator",
+        builder: "profile/deep-builder",
       },
     });
     const { agents } = buildAlhAgents(core);
-    expect(agents["alh-orchestrator"]!.model).toBe("profile/seq-orchestrator");
-    expect(agents["alh-builder"]!.model).toBe("profile/seq-builder");
+    expect(agents["alh-orchestrator"]!.model).toBe("profile/deep-orchestrator");
+    expect(agents["alh-builder"]!.model).toBe("profile/deep-builder");
     expect(agents["alh-verifier"]!.model).toBe(DEFAULT_ROLE_MODELS.verifier);
     expect(agents["alh-researcher"]!.model).toBe(DEFAULT_ROLE_MODELS.researcher);
     expect(agents["alh-architect"]!.model).toBe(DEFAULT_ROLE_MODELS.architect);
@@ -624,29 +624,29 @@ describe("buildAlhAgents", () => {
     );
   });
 
-  test("parallel profile projects its models and appends the addendum only to the orchestrator", () => {
+  test("batch profile projects its models and appends the addendum only to the orchestrator", () => {
     const core = makeCustomCore(customRolesYaml(DEFAULT_ROLE_MODELS));
     mkdirSync(path.join(core, "opencode", "profiles"), { recursive: true });
-    const addendum = "## Parallel profile\n\n- Prefer atomic tasks.\n";
+    const addendum = "## Batch profile\n\n- Prefer atomic tasks.\n";
     writeFileSync(
-      path.join(core, "opencode", "profiles", "parallel-orchestrator.md"),
+      path.join(core, "opencode", "profiles", "batch-orchestrator.md"),
       addendum,
     );
     writeCustomProfiles(core, {
-      active: "parallel",
-      parallel: {
-        orchestrator: "profile/par-orchestrator",
-        builder: "profile/par-builder",
-        verifier: "profile/par-verifier",
-        researcher: "profile/par-researcher",
+      active: "batch",
+      batch: {
+        orchestrator: "profile/batch-orchestrator",
+        builder: "profile/batch-builder",
+        verifier: "profile/batch-verifier",
+        researcher: "profile/batch-researcher",
       },
-      addendum: "opencode/profiles/parallel-orchestrator.md",
+      addendum: "opencode/profiles/batch-orchestrator.md",
     });
     const { agents } = buildAlhAgents(core);
-    expect(agents["alh-orchestrator"]!.model).toBe("profile/par-orchestrator");
-    expect(agents["alh-builder"]!.model).toBe("profile/par-builder");
-    expect(agents["alh-verifier"]!.model).toBe("profile/par-verifier");
-    expect(agents["alh-researcher"]!.model).toBe("profile/par-researcher");
+    expect(agents["alh-orchestrator"]!.model).toBe("profile/batch-orchestrator");
+    expect(agents["alh-builder"]!.model).toBe("profile/batch-builder");
+    expect(agents["alh-verifier"]!.model).toBe("profile/batch-verifier");
+    expect(agents["alh-researcher"]!.model).toBe("profile/batch-researcher");
     expect(agents["alh-architect"]!.model).toBe(DEFAULT_ROLE_MODELS.architect);
     expect(agents["alh-orchestrator"]!.system).toBe(
       `prompt from custom core: orchestrator.md\n\n${addendum.trimEnd()}\n`,
@@ -656,7 +656,7 @@ describe("buildAlhAgents", () => {
       expect(agents[id]!.system).toBe(
         `prompt from custom core: ${PROMPT_FILES[id]}\n`,
       );
-      expect(agents[id]!.system).not.toContain("Parallel profile");
+      expect(agents[id]!.system).not.toContain("Batch profile");
     }
   });
 
@@ -681,15 +681,31 @@ describe("buildAlhAgents", () => {
         name: "invalid active profile",
         setup: (core) => writeFileSync(
           path.join(core, "profiles.yaml"),
-          "version: 1\nactive: fast\nprofiles:\n  sequential:\n    models: {}\n",
+          "version: 1\nactive: fast\nprofiles:\n  deep:\n    models: {}\n",
         ),
-        pattern: /invalid active profile.*profiles\.yaml/i,
+        pattern: /invalid active profile.*profiles\.yaml.*expected deep or batch/i,
+      },
+      {
+        name: "legacy sequential active profile",
+        setup: (core) => writeFileSync(
+          path.join(core, "profiles.yaml"),
+          "version: 1\nactive: sequential\nprofiles:\n  deep:\n    models: {}\n",
+        ),
+        pattern: /invalid active profile.*profiles\.yaml.*expected deep or batch/i,
+      },
+      {
+        name: "legacy parallel active profile",
+        setup: (core) => writeFileSync(
+          path.join(core, "profiles.yaml"),
+          "version: 1\nactive: parallel\nprofiles:\n  batch:\n    models: {}\n",
+        ),
+        pattern: /invalid active profile.*profiles\.yaml.*expected deep or batch/i,
       },
       {
         name: "missing profiles mapping",
         setup: (core) => writeFileSync(
           path.join(core, "profiles.yaml"),
-          "version: 1\nactive: sequential\n",
+          "version: 1\nactive: deep\n",
         ),
         pattern: /missing "profiles" mapping/i,
       },
@@ -697,15 +713,15 @@ describe("buildAlhAgents", () => {
         name: "missing active profile entry",
         setup: (core) => writeFileSync(
           path.join(core, "profiles.yaml"),
-          "version: 1\nactive: sequential\nprofiles:\n  parallel:\n    models: {}\n",
+          "version: 1\nactive: deep\nprofiles:\n  batch:\n    models: {}\n",
         ),
-        pattern: /missing profile "sequential"/i,
+        pattern: /missing profile "deep"/i,
       },
       {
         name: "missing models mapping",
         setup: (core) => writeFileSync(
           path.join(core, "profiles.yaml"),
-          "version: 1\nactive: sequential\nprofiles:\n  sequential: {}\n",
+          "version: 1\nactive: deep\nprofiles:\n  deep: {}\n",
         ),
         pattern: /missing "models" mapping/i,
       },
@@ -713,7 +729,7 @@ describe("buildAlhAgents", () => {
         name: "invalid model_ref",
         setup: (core) => writeFileSync(
           path.join(core, "profiles.yaml"),
-          "version: 1\nactive: sequential\nprofiles:\n  sequential:\n    models:\n      builder: ''\n",
+          "version: 1\nactive: deep\nprofiles:\n  deep:\n    models:\n      builder: ''\n",
         ),
         pattern: /invalid model_ref.*builder/i,
       },
@@ -721,7 +737,7 @@ describe("buildAlhAgents", () => {
         name: "invalid addendum path",
         setup: (core) => writeFileSync(
           path.join(core, "profiles.yaml"),
-          "version: 1\nactive: sequential\nprofiles:\n  sequential:\n    orchestrator_prompt_addendum: ../secrets.txt\n    models: {}\n",
+          "version: 1\nactive: deep\nprofiles:\n  deep:\n    orchestrator_prompt_addendum: ../secrets.txt\n    models: {}\n",
         ),
         pattern: /invalid orchestrator_prompt_addendum.*opencode\//i,
       },
@@ -729,7 +745,7 @@ describe("buildAlhAgents", () => {
         name: "missing addendum file",
         setup: (core) => writeFileSync(
           path.join(core, "profiles.yaml"),
-          "version: 1\nactive: sequential\nprofiles:\n  sequential:\n    orchestrator_prompt_addendum: opencode/profiles/missing.md\n    models: {}\n",
+          "version: 1\nactive: deep\nprofiles:\n  deep:\n    orchestrator_prompt_addendum: opencode/profiles/missing.md\n    models: {}\n",
         ),
         pattern: /missing or unreadable alh prompt addendum/i,
       },
@@ -743,7 +759,7 @@ describe("buildAlhAgents", () => {
           );
           writeFileSync(
             path.join(core, "profiles.yaml"),
-            "version: 1\nactive: sequential\nprofiles:\n  sequential:\n    orchestrator_prompt_addendum: opencode/profiles/empty.md\n    models: {}\n",
+            "version: 1\nactive: deep\nprofiles:\n  deep:\n    orchestrator_prompt_addendum: opencode/profiles/empty.md\n    models: {}\n",
           );
         },
         pattern: /empty alh prompt addendum/i,
@@ -1673,20 +1689,20 @@ describe("alh config install-open-code CLI", () => {
 
 
 describe("profile installer projection", () => {
-  test("installs parallel profile models and orchestrator addendum idempotently", () => {
+  test("installs batch profile models and orchestrator addendum idempotently", () => {
     const core = makeCustomCore(customRolesYaml(DEFAULT_ROLE_MODELS));
     mkdirSync(path.join(core, "opencode", "profiles"), { recursive: true });
     writeFileSync(
-      path.join(core, "opencode", "profiles", "parallel-orchestrator.md"),
-      "## Parallel profile\n\nPrefer atomic tasks.\n",
+      path.join(core, "opencode", "profiles", "batch-orchestrator.md"),
+      "## Batch profile\n\nPrefer atomic tasks.\n",
     );
     writeCustomProfiles(core, {
-      active: "parallel",
-      parallel: {
+      active: "batch",
+      batch: {
         orchestrator: "opencode-go/deepseek-v4.1-pro",
         builder: "strata/strata-qwen4-256k-p4",
       },
-      addendum: "opencode/profiles/parallel-orchestrator.md",
+      addendum: "opencode/profiles/batch-orchestrator.md",
     });
     const dir = tempDir("alh-opencode-profile-install-");
     const configPath = path.join(dir, "opencode.json");

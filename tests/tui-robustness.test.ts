@@ -401,7 +401,7 @@ describe("preview compare-and-swap", () => {
     );
     const app = createConfigTui({ coreDir: dir });
     openRoles(app);
-    expect(renderApp(app)).toContain("Active profile: sequential");
+    expect(renderApp(app)).toContain("Active profile: deep");
     press(app, "ENTER");
     press(app, "DOWN");
     press(app, "ENTER");
@@ -774,7 +774,7 @@ describe("navigation, small screens, compaction, and invalid tier", () => {
     const roleApp = createConfigTui({ coreDir: dir });
     openRoles(roleApp);
     const roleView = press(roleApp, "DOWN", 40, 6);
-    expect(roleView).toContain("Active profile: sequential");
+    expect(roleView).toContain("Active profile: deep");
     expect(selectedLine(roleView)).toContain("builder");
     expect(roleView).not.toContain("Preview & apply");
     expectAsciiFrameFits(roleView, 40, 6);

@@ -1,6 +1,6 @@
-## Parallel profile: atomic task decomposition
+## Batch profile: atomic task decomposition
 
-The harness is running in the parallel profile. Local worker capacity is split across multiple smaller-context slots, so favor smaller atomic tasks over large long-running assignments.
+The harness is running in the batch profile. Local worker capacity is split across multiple smaller-context slots, so favor smaller atomic tasks over large long-running assignments.
 
 - Decompose multi-step work into bounded, self-contained tasks that each fit comfortably within one worker slot context budget. Prefer several atomic tasks with explicit acceptance criteria and a clear handoff over one giant task.
 - Keep context resets intentional: give each task only the context it needs and ask the builder to return a concise structured handoff so the next task can start from a clean context.

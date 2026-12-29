@@ -567,7 +567,7 @@ function validateProfiles(
         makeFinding(
           "profiles.unknown_profile",
           file,
-          `unknown profile "${key}" (expected sequential, parallel)`,
+          `unknown profile "${key}" (expected deep, batch)`,
           `profiles.${key}`,
         ),
       );

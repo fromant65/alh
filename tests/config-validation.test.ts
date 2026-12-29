@@ -256,7 +256,7 @@ describe("discovered model validation", () => {
         "opencode-go/future-model";
     });
     rewriteYaml(dir, "profiles.yaml", (doc) => {
-      doc.profiles.sequential.models.builder = "opencode-go/future-model";
+      doc.profiles.deep.models.builder = "opencode-go/future-model";
     });
     rewriteYaml(dir, "models.yaml", (doc) => {
       const hy4 = doc.models.find((entry: any) => entry.id === "opencode-go/hy4-flash");
@@ -288,7 +288,7 @@ describe("discovered model validation", () => {
           "opencode-go/future-model";
       });
       rewriteYaml(dir, "profiles.yaml", (doc) => {
-        doc.profiles.sequential.models.builder = "opencode-go/future-model";
+        doc.profiles.deep.models.builder = "opencode-go/future-model";
       });
       return dir;
     };
@@ -386,7 +386,7 @@ describe("discovered model validation", () => {
     expect(() =>
       setProfile({
         coreDir: dir,
-        profileId: "parallel",
+        profileId: "batch",
         models: { builder: "opencode-go/future-model" },
         dryRun: true,
       }),
@@ -394,7 +394,7 @@ describe("discovered model validation", () => {
     writeLockFile(dir, discoveredLock());
     const preview = setProfile({
       coreDir: dir,
-      profileId: "parallel",
+      profileId: "batch",
       models: { builder: "opencode-go/future-model" },
       dryRun: true,
     });
@@ -415,9 +415,9 @@ describe("profiles validation", () => {
   test("reports shape, required profile, active, role, and model errors", () => {
     const dir = makeCoreFixture();
     rewriteYaml(dir, "profiles.yaml", (doc) => {
-      delete doc.profiles.sequential;
-      doc.profiles.parallel.models.ghostRole = "strata/strata-qwen4-1m";
-      doc.profiles.parallel.models.builder = "opencode-go/ghost-model";
+      delete doc.profiles.deep;
+      doc.profiles.batch.models.ghostRole = "strata/strata-qwen4-1m";
+      doc.profiles.batch.models.builder = "opencode-go/ghost-model";
     });
     const result = validateCoreDir(dir);
     expect(result.ok).toBe(false);
@@ -439,10 +439,73 @@ describe("profiles validation", () => {
     expect(result.findings.some((finding) => finding.code === "profiles.unknown_profile")).toBe(true);
   });
 
+  test("rejects legacy profile keys and active values with clear errors", () => {
+    const legacyKeysDir = makeCoreFixture();
+    rewriteYaml(legacyKeysDir, "profiles.yaml", (doc) => {
+      doc.active = "sequential";
+      doc.profiles.sequential = doc.profiles.deep;
+      delete doc.profiles.deep;
+      doc.profiles.parallel = doc.profiles.batch;
+      delete doc.profiles.batch;
+    });
+    const legacyKeys = validateCoreDir(legacyKeysDir);
+    expect(legacyKeys.ok).toBe(false);
+    expect(
+      legacyKeys.findings.some(
+        (entry) =>
+          entry.code === "profiles.unknown_profile" &&
+          entry.path === "profiles.sequential" &&
+          /expected deep, batch/i.test(entry.message),
+      ),
+    ).toBe(true);
+    expect(
+      legacyKeys.findings.some(
+        (entry) =>
+          entry.code === "profiles.unknown_profile" &&
+          entry.path === "profiles.parallel",
+      ),
+    ).toBe(true);
+    expect(
+      legacyKeys.findings.some(
+        (entry) =>
+          entry.code === "profiles.missing_profile" &&
+          entry.path === "profiles.deep",
+      ),
+    ).toBe(true);
+    expect(
+      legacyKeys.findings.some(
+        (entry) =>
+          entry.code === "profiles.missing_profile" &&
+          entry.path === "profiles.batch",
+      ),
+    ).toBe(true);
+    expect(
+      legacyKeys.findings.some(
+        (entry) =>
+          entry.code === "profiles.invalid_active" &&
+          /active profile "sequential"/i.test(entry.message),
+      ),
+    ).toBe(true);
+
+    const legacyActiveDir = makeCoreFixture();
+    rewriteYaml(legacyActiveDir, "profiles.yaml", (doc) => {
+      doc.active = "parallel";
+    });
+    const legacyActive = validateCoreDir(legacyActiveDir);
+    expect(legacyActive.ok).toBe(false);
+    expect(
+      legacyActive.findings.some(
+        (entry) =>
+          entry.code === "profiles.invalid_active" &&
+          /active profile "parallel"/i.test(entry.message),
+      ),
+    ).toBe(true);
+  });
+
   test("allows mixed local inference profiles and unknown derived profiles without combination errors", () => {
     const mixedDir = makeCoreFixture();
     rewriteYaml(mixedDir, "profiles.yaml", (doc) => {
-      doc.profiles.sequential.models.builder = "strata/strata-qwen4-256k-p4";
+      doc.profiles.deep.models.builder = "strata/strata-qwen4-256k-p4";
     });
     const mixed = validateCoreDir(mixedDir);
     expect(mixed.ok).toBe(true);
@@ -468,7 +531,7 @@ describe("profiles validation", () => {
 
     const dir = makeCoreFixture();
     rewriteYaml(dir, "profiles.yaml", (doc) => {
-      doc.profiles.parallel.orchestrator_prompt_addendum = "opencode/";
+      doc.profiles.batch.orchestrator_prompt_addendum = "opencode/";
     });
     const invalid = validateCoreDir(dir);
     expect(invalid.ok).toBe(false);
@@ -476,7 +539,7 @@ describe("profiles validation", () => {
       invalid.findings.some(
         (entry) =>
           entry.code === "profiles.invalid_addendum" &&
-          entry.path === "profiles.parallel.orchestrator_prompt_addendum",
+          entry.path === "profiles.batch.orchestrator_prompt_addendum",
       ),
     ).toBe(true);
 
@@ -487,7 +550,7 @@ describe("profiles validation", () => {
       "# Valid addendum\n\nKeep responses concise.\n",
     );
     rewriteYaml(dir, "profiles.yaml", (doc) => {
-      doc.profiles.parallel.orchestrator_prompt_addendum =
+      doc.profiles.batch.orchestrator_prompt_addendum =
         "opencode/profiles/valid.md";
     });
     const valid = validateCoreDir(dir);
@@ -498,7 +561,7 @@ describe("profiles validation", () => {
   test("validates orchestrator addendum paths and file existence", () => {
     const badPathDir = makeCoreFixture();
     rewriteYaml(badPathDir, "profiles.yaml", (doc) => {
-      doc.profiles.parallel.orchestrator_prompt_addendum = "../secrets.txt";
+      doc.profiles.batch.orchestrator_prompt_addendum = "../secrets.txt";
     });
     const badPath = validateCoreDir(badPathDir);
     expect(badPath.ok).toBe(false);
@@ -506,13 +569,13 @@ describe("profiles validation", () => {
       badPath.findings.some(
         (entry) =>
           entry.code === "profiles.invalid_addendum" &&
-          entry.path === "profiles.parallel.orchestrator_prompt_addendum",
+          entry.path === "profiles.batch.orchestrator_prompt_addendum",
       ),
     ).toBe(true);
 
     const missingFileDir = makeCoreFixture();
     rewriteYaml(missingFileDir, "profiles.yaml", (doc) => {
-      doc.profiles.parallel.orchestrator_prompt_addendum =
+      doc.profiles.batch.orchestrator_prompt_addendum =
         "opencode/profiles/missing.md";
     });
     const missingFile = validateCoreDir(missingFileDir);
@@ -529,18 +592,18 @@ describe("profiles validation", () => {
     mkdirSync(path.join(validDir, "opencode", "profiles"), { recursive: true });
     writeText(
       validDir,
-      "opencode/profiles/parallel-orchestrator.md",
-      "## Parallel profile\n\nPrefer atomic tasks.\n",
+      "opencode/profiles/batch-orchestrator.md",
+      "## Batch profile\n\nPrefer atomic tasks.\n",
     );
     rewriteYaml(validDir, "profiles.yaml", (doc) => {
-      doc.profiles.parallel.orchestrator_prompt_addendum =
-        "opencode/profiles/parallel-orchestrator.md";
+      doc.profiles.batch.orchestrator_prompt_addendum =
+        "opencode/profiles/batch-orchestrator.md";
     });
     const valid = validateCoreDir(validDir);
     expect(valid.ok).toBe(true);
     expect(valid.findings).toEqual([]);
 
-    writeText(validDir, "opencode/profiles/parallel-orchestrator.md", "   \n");
+    writeText(validDir, "opencode/profiles/batch-orchestrator.md", "   \n");
     const empty = validateCoreDir(validDir);
     expect(empty.ok).toBe(false);
     expect(
@@ -559,15 +622,15 @@ describe("profiles management", () => {
     const dir = makeCoreFixture();
     const before = readBytes(dir, "profiles.yaml");
     const beforeText = before.toString("utf8");
-    const dryRun = setProfile({ coreDir: dir, active: "parallel", dryRun: true });
+    const dryRun = setProfile({ coreDir: dir, active: "batch", dryRun: true });
     expect(dryRun.changed).toBe(true);
     expect(dryRun.file).toBe(path.join(dir, "profiles.yaml"));
-    expect(dryRun.diff).toContain("-active: sequential");
-    expect(dryRun.diff).toContain("+active: parallel");
+    expect(dryRun.diff).toContain("-active: deep");
+    expect(dryRun.diff).toContain("+active: batch");
     expect(readBytes(dir, "profiles.yaml").equals(before)).toBe(true);
     expect(backupNames(dir, "profiles.yaml")).toEqual([]);
 
-    const applied = setProfile({ coreDir: dir, active: "parallel" });
+    const applied = setProfile({ coreDir: dir, active: "batch" });
     expect(applied.changed).toBe(true);
     expect(typeof applied.backupPath).toBe("string");
     expect(existsSync(applied.backupPath!)).toBe(true);
@@ -575,14 +638,14 @@ describe("profiles management", () => {
     expect(backupNames(dir, "profiles.yaml")).toEqual([]);
     const afterText = readText(dir, "profiles.yaml");
     expect(afterText).toContain("# core/profiles.yaml (fixture)");
-    expect(parse(afterText).active).toBe("parallel");
+    expect(parse(afterText).active).toBe("batch");
     expect(afterText.split("\n")).toEqual(
       beforeText
         .split("\n")
-        .map((line) => (line === "active: sequential" ? "active: parallel" : line)),
+        .map((line) => (line === "active: deep" ? "active: batch" : line)),
     );
 
-    const noOp = setProfile({ coreDir: dir, active: "parallel" });
+    const noOp = setProfile({ coreDir: dir, active: "batch" });
     expect(noOp.changed).toBe(false);
     expect(noOp.diff).toBe("");
     expect(noOp.beforeSha256).toBe(noOp.afterSha256);
@@ -600,7 +663,7 @@ describe("profiles management", () => {
 
     const dryRun = setProfile({
       coreDir: dir,
-      profileId: "parallel",
+      profileId: "batch",
       models: { builder: "llama/muse-glimmer-1.5" },
       dryRun: true,
     });
@@ -611,7 +674,7 @@ describe("profiles management", () => {
 
     const applied = setProfile({
       coreDir: dir,
-      profileId: "parallel",
+      profileId: "batch",
       models: { builder: "llama/muse-glimmer-1.5" },
     });
     expect(applied.changed).toBe(true);
@@ -626,13 +689,13 @@ describe("profiles management", () => {
     expect(afterBuilderLine).toBeGreaterThan(0);
     expect(afterLines[afterBuilderLine]).toBe("      builder: llama/muse-glimmer-1.5");
     const doc = parse(afterText) as any;
-    expect(doc.profiles.parallel.models.builder).toBe("llama/muse-glimmer-1.5");
-    expect(doc.profiles.parallel.models.verifier).toBe("strata/strata-qwen4-256k-p4");
-    expect(doc.profiles.sequential.models.builder).toBe("strata/strata-qwen4-1m");
+    expect(doc.profiles.batch.models.builder).toBe("llama/muse-glimmer-1.5");
+    expect(doc.profiles.batch.models.verifier).toBe("strata/strata-qwen4-256k-p4");
+    expect(doc.profiles.deep.models.builder).toBe("strata/strata-qwen4-1m");
 
     const noOp = setProfile({
       coreDir: dir,
-      profileId: "parallel",
+      profileId: "batch",
       models: { builder: "llama/muse-glimmer-1.5" },
     });
     expect(noOp.changed).toBe(false);
@@ -641,14 +704,14 @@ describe("profiles management", () => {
     const combinedDir = makeCoreFixture();
     const combined = setProfile({
       coreDir: combinedDir,
-      active: "parallel",
-      profileId: "parallel",
+      active: "batch",
+      profileId: "batch",
       models: { builder: "llama/muse-glimmer-1.5" },
     });
     expect(combined.changed).toBe(true);
     const combinedDoc = parse(readText(combinedDir, "profiles.yaml")) as any;
-    expect(combinedDoc.active).toBe("parallel");
-    expect(combinedDoc.profiles.parallel.models.builder).toBe("llama/muse-glimmer-1.5");
+    expect(combinedDoc.active).toBe("batch");
+    expect(combinedDoc.profiles.batch.models.builder).toBe("llama/muse-glimmer-1.5");
     expect(coreBackups(combinedDir, "profiles.yaml").length).toBe(1);
   });
 
@@ -657,32 +720,32 @@ describe("profiles management", () => {
     rewriteYaml(dir, "profiles.yaml", (doc) => {
       delete doc.active;
     });
-    const activeResult = setProfile({ coreDir: dir, active: "parallel" });
+    const activeResult = setProfile({ coreDir: dir, active: "batch" });
     expect(activeResult.changed).toBe(true);
-    expect(parse(readText(dir, "profiles.yaml")).active).toBe("parallel");
+    expect(parse(readText(dir, "profiles.yaml")).active).toBe("batch");
 
     rewriteYaml(dir, "profiles.yaml", (doc) => {
-      delete doc.profiles.parallel.models.architect;
+      delete doc.profiles.batch.models.architect;
     });
     const beforeText = readText(dir, "profiles.yaml");
     const result = setProfile({
       coreDir: dir,
-      profileId: "parallel",
+      profileId: "batch",
       models: { architect: "opencode-go/deepseek-v4.1-flash" },
     });
     expect(result.changed).toBe(true);
     const afterText = readText(dir, "profiles.yaml");
     expect(afterText).toContain("      architect: opencode-go/deepseek-v4.1-flash");
-    expect(parse(afterText).profiles.parallel.models.architect).toBe(
+    expect(parse(afterText).profiles.batch.models.architect).toBe(
       "opencode-go/deepseek-v4.1-flash",
     );
     expect(validateCoreDir(dir).ok).toBe(true);
     expect(beforeText).toContain("      architect: opencode-go/deepseek-v4.1-flash");
-    const parallelArchitectBefore = beforeText
+    const batchArchitectBefore = beforeText
       .split("\n")
-      .slice(beforeText.split("\n").indexOf("  parallel:"))
+      .slice(beforeText.split("\n").indexOf("  batch:"))
       .join("\n");
-    expect(parallelArchitectBefore).not.toContain("      architect: opencode-go/deepseek-v4.1-flash");
+    expect(batchArchitectBefore).not.toContain("      architect: opencode-go/deepseek-v4.1-flash");
   });
 
   test("setProfile rejects invalid input and invalid candidates without writing", () => {
@@ -691,27 +754,47 @@ describe("profiles management", () => {
     expect(() => setProfile({ coreDir: dir })).toThrow(/requires/);
     expect(() =>
       setProfile({ coreDir: dir, active: "fast" as any }),
-    ).toThrow(/sequential or parallel/);
+    ).toThrow(/deep or batch/);
+    expect(() =>
+      setProfile({ coreDir: dir, active: "sequential" as any }),
+    ).toThrow(/deep or batch/);
+    expect(() =>
+      setProfile({ coreDir: dir, active: "parallel" as any }),
+    ).toThrow(/deep or batch/);
     expect(() =>
       setProfile({ coreDir: dir, models: { builder: "x" } }),
     ).toThrow(/profile id/);
     expect(() =>
-      setProfile({ coreDir: dir, profileId: "parallel", models: { "": "x" } }),
+      setProfile({
+        coreDir: dir,
+        profileId: "sequential" as any,
+        models: { builder: "x" },
+      }),
+    ).toThrow(/deep or batch/);
+    expect(() =>
+      setProfile({
+        coreDir: dir,
+        profileId: "parallel" as any,
+        models: { builder: "x" },
+      }),
+    ).toThrow(/deep or batch/);
+    expect(() =>
+      setProfile({ coreDir: dir, profileId: "batch", models: { "": "x" } }),
     ).toThrow(/role id/);
     expect(() =>
-      setProfile({ coreDir: dir, profileId: "parallel", models: { builder: "  " } }),
+      setProfile({ coreDir: dir, profileId: "batch", models: { builder: "  " } }),
     ).toThrow(/non-empty/);
     expect(() =>
       setProfile({
         coreDir: dir,
-        profileId: "parallel",
+        profileId: "batch",
         models: { "ghost-role": "opencode-go/deepseek-v4.1-flash" },
       }),
     ).toThrow(/candidate validation failed|unknown role/i);
     expect(() =>
       setProfile({
         coreDir: dir,
-        profileId: "parallel",
+        profileId: "batch",
         models: { builder: "opencode-go/ghost-model" },
       }),
     ).toThrow(/candidate validation failed|unknown model/i);
@@ -720,12 +803,12 @@ describe("profiles management", () => {
 
     const missingProfileDir = makeCoreFixture();
     rewriteYaml(missingProfileDir, "profiles.yaml", (doc) => {
-      delete doc.profiles.sequential;
+      delete doc.profiles.deep;
     });
     expect(() =>
       setProfile({
         coreDir: missingProfileDir,
-        profileId: "sequential",
+        profileId: "deep",
         models: { builder: "strata/strata-qwen4-1m" },
       }),
     ).toThrow(/profile not found|profiles/);
@@ -737,7 +820,7 @@ describe("profiles management", () => {
       doc.catalog.active_min = 99;
     });
     const before = readBytes(dir, "profiles.yaml");
-    expect(() => setProfile({ coreDir: dir, active: "sequential" })).toThrow(
+    expect(() => setProfile({ coreDir: dir, active: "deep" })).toThrow(
       /candidate validation failed|active_count|active role count/i,
     );
     expect(readBytes(dir, "profiles.yaml").equals(before)).toBe(true);

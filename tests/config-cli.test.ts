@@ -223,16 +223,16 @@ describe("config read-only commands", () => {
         check: (document: any) => {
           expect(document.version).toBe(1);
           expect(document.status).toBe("draft");
-          expect(document.active).toBe("sequential");
+          expect(document.active).toBe("deep");
           expect(Object.keys(document.profiles).sort()).toEqual([
-            "parallel",
-            "sequential",
+            "batch",
+            "deep",
           ]);
-          expect(document.profiles.sequential.models.orchestrator).toBe(
+          expect(document.profiles.deep.models.orchestrator).toBe(
             "opencode-go/deepseek-v4.1-flash",
           );
-          expect(Object.keys(document.profiles.sequential.models).length).toBe(10);
-          expect(document.profiles.parallel.models.builder).toBe(
+          expect(Object.keys(document.profiles.deep.models).length).toBe(10);
+          expect(document.profiles.batch.models.builder).toBe(
             "strata/strata-qwen4-256k-p4",
           );
         },
@@ -2381,7 +2381,7 @@ describe("config set-profile and set-profile-model", () => {
     const before = readBytes(dir, "profiles.yaml");
     const dry = runConfig([
       "set-profile",
-      "parallel",
+      "batch",
       "--core",
       dir,
       "--dry-run",
@@ -2392,13 +2392,13 @@ describe("config set-profile and set-profile-model", () => {
     expect(dryOutput.changed).toBe(true);
     expect(dryOutput.dryRun).toBe(true);
     expect(dryOutput.file).toBe(path.join(dir, "profiles.yaml"));
-    expect(dryOutput.diff).toContain("-active: sequential");
-    expect(dryOutput.diff).toContain("+active: parallel");
+    expect(dryOutput.diff).toContain("-active: deep");
+    expect(dryOutput.diff).toContain("+active: batch");
     expect("backupPath" in dryOutput).toBe(false);
     expect(readBytes(dir, "profiles.yaml").equals(before)).toBe(true);
     expect(coreBackups(dir, "profiles.yaml").length).toBe(0);
 
-    const real = runConfig(["set-profile", "parallel", "--core", dir]);
+    const real = runConfig(["set-profile", "batch", "--core", dir]);
     expect(real.status).toBe(0);
     expect(real.stderr).toBe("");
     const output = JSON.parse(real.stdout) as any;
@@ -2408,19 +2408,29 @@ describe("config set-profile and set-profile-model", () => {
     expect(existsSync(output.backupPath)).toBe(true);
     expect(backupNames(dir, "profiles.yaml")).toEqual([]);
     expect(coreBackups(dir, "profiles.yaml").length).toBe(1);
-    expect((parse(readText(dir, "profiles.yaml")) as any).active).toBe("parallel");
+    expect((parse(readText(dir, "profiles.yaml")) as any).active).toBe("batch");
     expect(readText(dir, "profiles.yaml")).toContain("# core/profiles.yaml (fixture)");
 
     const read = runConfig(["profiles", "--core", dir]);
     expect(read.status).toBe(0);
-    expect((JSON.parse(read.stdout) as any).document.active).toBe("parallel");
+    expect((JSON.parse(read.stdout) as any).document.active).toBe("batch");
 
-    const noOp = runConfig(["set-profile", "parallel", "--core", dir]);
+    const noOp = runConfig(["set-profile", "batch", "--core", dir]);
     expect(noOp.status).toBe(0);
     const noOpOutput = JSON.parse(noOp.stdout) as any;
     expect(noOpOutput.changed).toBe(false);
     expect(noOpOutput.diff).toBe("");
     expect(coreBackups(dir, "profiles.yaml").length).toBe(1);
+
+    const backToDeep = runConfig(["set-profile", "deep", "--core", dir]);
+    expect(backToDeep.status).toBe(0);
+    expect(backToDeep.stderr).toBe("");
+    const backToDeepOutput = JSON.parse(backToDeep.stdout) as any;
+    expect(backToDeepOutput.changed).toBe(true);
+    expect(backToDeepOutput.diff).toContain("-active: batch");
+    expect(backToDeepOutput.diff).toContain("+active: deep");
+    expect((parse(readText(dir, "profiles.yaml")) as any).active).toBe("deep");
+    expect(coreBackups(dir, "profiles.yaml").length).toBe(2);
   });
 
   test("set-profile-model dry-run and apply update only one profile role model", () => {
@@ -2429,7 +2439,7 @@ describe("config set-profile and set-profile-model", () => {
     const beforeLines = beforeText.split("\n");
     const dry = runConfig([
       "set-profile-model",
-      "parallel",
+      "batch",
       "builder",
       "--core",
       dir,
@@ -2447,7 +2457,7 @@ describe("config set-profile and set-profile-model", () => {
 
     const real = runConfig([
       "set-profile-model",
-      "parallel",
+      "batch",
       "builder",
       `--model=llama/muse-glimmer-1.5`,
       "--core",
@@ -2472,15 +2482,15 @@ describe("config set-profile and set-profile-model", () => {
     expect(afterBuilder).toBe(beforeBuilder);
     expect(afterLines.length).toBe(beforeLines.length);
     const doc = parse(afterText) as any;
-    expect(doc.profiles.parallel.models.builder).toBe("llama/muse-glimmer-1.5");
-    expect(doc.profiles.parallel.models.verifier).toBe("strata/strata-qwen4-256k-p4");
-    expect(doc.profiles.sequential.models.builder).toBe("strata/strata-qwen4-1m");
+    expect(doc.profiles.batch.models.builder).toBe("llama/muse-glimmer-1.5");
+    expect(doc.profiles.batch.models.verifier).toBe("strata/strata-qwen4-256k-p4");
+    expect(doc.profiles.deep.models.builder).toBe("strata/strata-qwen4-1m");
     expect(backupNames(dir, "profiles.yaml")).toEqual([]);
     expect(coreBackups(dir, "profiles.yaml").length).toBe(1);
 
     const noOp = runConfig([
       "set-profile-model",
-      "parallel",
+      "batch",
       "builder",
       "--model",
       "llama/muse-glimmer-1.5",
@@ -2496,9 +2506,17 @@ describe("config set-profile and set-profile-model", () => {
     const dir = makeCoreFixture();
     const before = readBytes(dir, "profiles.yaml");
     expectCliError(runConfig(["set-profile"]), /missing required profile id/i);
-    expectCliError(runConfig(["set-profile", "fast", "--core", dir]), /sequential or parallel/i);
+    expectCliError(runConfig(["set-profile", "fast", "--core", dir]), /deep or batch/i);
     expectCliError(
-      runConfig(["set-profile", "parallel", "extra", "--core", dir]),
+      runConfig(["set-profile", "sequential", "--core", dir]),
+      /deep or batch/i,
+    );
+    expectCliError(
+      runConfig(["set-profile", "parallel", "--core", dir]),
+      /deep or batch/i,
+    );
+    expectCliError(
+      runConfig(["set-profile", "batch", "extra", "--core", dir]),
       /expected exactly one profile id|got 2/i,
     );
     expectCliError(
@@ -2506,13 +2524,13 @@ describe("config set-profile and set-profile-model", () => {
       /missing required profile id/i,
     );
     expectCliError(
-      runConfig(["set-profile-model", "parallel", "--core", dir, "--model", "x"]),
+      runConfig(["set-profile-model", "batch", "--core", dir, "--model", "x"]),
       /missing required role id/i,
     );
     expectCliError(
       runConfig([
         "set-profile-model",
-        "parallel",
+        "batch",
         "builder",
         "extra",
         "--core",
@@ -2532,16 +2550,40 @@ describe("config set-profile and set-profile-model", () => {
         "--model",
         "x",
       ]),
-      /sequential or parallel/i,
+      /deep or batch/i,
     );
     expectCliError(
-      runConfig(["set-profile-model", "parallel", "builder", "--core", dir]),
-      /requires --model/i,
+      runConfig([
+        "set-profile-model",
+        "sequential",
+        "builder",
+        "--core",
+        dir,
+        "--model",
+        "x",
+      ]),
+      /deep or batch/i,
     );
     expectCliError(
       runConfig([
         "set-profile-model",
         "parallel",
+        "builder",
+        "--core",
+        dir,
+        "--model",
+        "x",
+      ]),
+      /deep or batch/i,
+    );
+    expectCliError(
+      runConfig(["set-profile-model", "batch", "builder", "--core", dir]),
+      /requires --model/i,
+    );
+    expectCliError(
+      runConfig([
+        "set-profile-model",
+        "batch",
         "builder",
         "--core",
         dir,
@@ -2553,7 +2595,7 @@ describe("config set-profile and set-profile-model", () => {
     expectCliError(
       runConfig([
         "set-profile-model",
-        "parallel",
+        "batch",
         "builder",
         "--core",
         dir,
@@ -2565,7 +2607,7 @@ describe("config set-profile and set-profile-model", () => {
     expectCliError(
       runConfig([
         "set-profile-model",
-        "parallel",
+        "batch",
         "ghost-role",
         "--core",
         dir,

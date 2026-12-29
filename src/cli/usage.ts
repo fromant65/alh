@@ -53,9 +53,9 @@ commands:
                           update model compaction or fallbacks with diff preview and backup
   config set-provider-enabled <provider-id> [--core <dir>] --enabled <true|false> [--dry-run] [--no-backup]
                           enable or disable a provider with diff preview and backup
-  config set-profile <sequential|parallel> [--core <dir>] [--dry-run] [--no-backup]
+  config set-profile <deep|batch> [--core <dir>] [--dry-run] [--no-backup]
                           select the active harness profile with diff preview and backup
-  config set-profile-model <sequential|parallel> <role-id> [--core <dir>] --model <ref> [--dry-run] [--no-backup]
+  config set-profile-model <deep|batch> <role-id> [--core <dir>] --model <ref> [--dry-run] [--no-backup]
                           update a role model_ref for a harness profile with diff preview and backup
   config backups list [--core <dir>] [--all]
                           list stored config backups as JSON (core targets by default)
